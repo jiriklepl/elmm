@@ -1,5 +1,6 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <filesystem>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
@@ -54,4 +55,16 @@ TEST_CASE("staggered grid sizes and coordinates", "[config]") {
   CHECK(g.p.wm_bottom);
   CHECK(g.p.ghost_vel[2].ax[2].rule == AxisRule::MirrorFace);
   CHECK(g.p.ghost_vel[0].ax[2].rule == AxisRule::MirrorCell);
+}
+
+TEST_CASE("a missing les.conf is rejected", "[config]") {
+  // ELMM leaves its model selectors uninitialised without the file (see README, quirks)
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / "elmm_test_no_les";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  for (const auto& f : fs::directory_iterator(std::string(ELMM_CASES_DIR) + "/channel"))
+    if (f.path().filename() != "les.conf") fs::copy(f.path(), dir / f.path().filename());
+  CHECK_THROWS(Config::load(dir.string()));
+  fs::remove_all(dir);
 }

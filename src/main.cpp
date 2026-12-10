@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
     sim.finalize();
     const auto& s = sim.stats();
     std::printf(" Initialization wall clock time: %.2f s\n", s.init_seconds);
-    std::printf(" Total wall clock time for time steps: %.3f s (%ld steps, %.1f us/step)\n", s.wall_seconds, s.steps,
+    std::printf(" Total wall clock time for time steps: %.6f s (%ld steps, %.1f us/step)\n", s.wall_seconds, s.steps,
                 s.steps ? 1e6 * s.wall_seconds / double(s.steps) : 0.0);
     return s.status == 3 ? 2 : 0;
   } catch (const std::exception& e) {

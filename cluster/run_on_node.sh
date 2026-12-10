@@ -138,7 +138,13 @@ if [[ "$runtime" == auto ]]; then
 fi
 echo "runtime: $runtime"
 if [[ "$runtime" == apptainer ]]; then
-    exec apptainer exec --nv --bind "$repo,$cache,$output" "$sif" bash "$repo/cluster/job.sh" "${job_args[@]}"
+    # --cleanenv: sbatch exports the submitting shell's environment (modules,
+    # LD_LIBRARY_PATH, CC/FC), which must not leak into the image's toolchain.
+    env_args=(--cleanenv)
+    [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]] && env_args+=(--env "CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES")
+    [[ -n "${SLURMD_NODENAME:-}" ]] && env_args+=(--env "SLURMD_NODENAME=$SLURMD_NODENAME")
+    exec apptainer exec --nv "${env_args[@]}" --bind "$repo,$cache,$output" "$sif" \
+        bash "$repo/cluster/job.sh" "${job_args[@]}"
 fi
 if type module > /dev/null 2>&1; then
     module load cuda > /dev/null 2>&1 || true

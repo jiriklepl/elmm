@@ -145,7 +145,7 @@ __device__ real wm_point(real& ustar, real tx, real ty, real comp_t, real dist, 
   const real vel = sqrt(tx * tx + ty * ty);
   if (vel != 0) ustar = z0 > 0 ? wm_rough_ustar(ustar, vel, dist, z0, nu) : wm_flat_ustar(ustar, vel, dist, nu);
   if (ustar < 0) ustar = 0;
-  const real eps = sqrt(real(FLT_EPSILON));
+  const real eps = sqrt(sizeof(real) == 4 ? real(FLT_EPSILON) : real(DBL_EPSILON));  // sqrt(epsilon(1._knd))
   real flux = 0;
   if (vel > eps) flux = (comp_t / vel) * (ustar * ustar) * rdz;
   return bottom ? -flux : flux;  // MINUSZ is an odd direction -> negated

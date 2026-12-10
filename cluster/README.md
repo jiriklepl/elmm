@@ -57,9 +57,12 @@ Results go to `results/NODE-TIMESTAMP-…/` unless `-o DIR` is given:
 - `case/` (the configuration both runs used), `fortran/runN/`, `gpu/runN/` (outputs and
   logs) and `slurm-JOBID.out`.
 
+The Fortran run is pinned with `OMP_PROC_BIND=close` and `OMP_PLACES=cores` unless
+these variables are already set.
+
 Both programs report the wall time of their time loop ("Total wall clock time for
-time steps"). The speedup compares those, not process times: initialization and
-output writing are excluded.
+time steps"). The speedup compares those, not process times: initialization and the
+final output files are excluded, while per-step outputs (frames) are included in both.
 
 ## Builds and the cache
 
@@ -69,7 +72,9 @@ The cache (`--cache`, default `REPO/.cache`) holds:
 - the builds (`build/`):
   - Fortran: one build per precision / flags variant;
   - elmm-gpu: an incremental CMake build per variant and GPU architecture, so changes
-    in this repository are rebuilt automatically.
+    in this repository are rebuilt automatically;
+  - both are also keyed by the CPU model (the Fortran build uses `-march=native`) and
+    the compiler versions, so container and native runs do not share build directories.
 
 Concurrent jobs share the cache through file locks. Delete `build/` to force clean
 rebuilds.

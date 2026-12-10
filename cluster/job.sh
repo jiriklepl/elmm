@@ -34,6 +34,10 @@ src="$cache/src"
 for d in elmm PoisFFT poisson-solver VkFFT cxxopts; do
     [[ -d "$src/$d" ]] || { echo "missing $src/$d; run cluster/fetch-sources.sh $cache on a host with network" >&2; exit 2; }
 done
+for tool in "${FC:-gfortran}" "${CXX:-c++}" nvcc nvidia-smi cmake git flock python3; do
+    command -v "$tool" > /dev/null || { echo "missing tool: $tool (use the Apptainer image or load modules)" >&2; exit 2; }
+done
+python3 -c 'import numpy' 2> /dev/null || { echo "python3 needs NumPy for the comparison" >&2; exit 2; }
 mkdir -p "$out" "$cache/build"
 log() { printf '[%(%H:%M:%S)T] %s\n' -1 "$*"; }
 
@@ -46,8 +50,10 @@ log "case $case_dir, precision $precision, grid ${grid:-as configured}, steps ${
 # ---- build the Fortran reference (sources are pinned: build once per variant) ----
 elmm_rev="$(git -C "$src/elmm" rev-parse --short=12 HEAD)"
 script_rev="$(sha1sum "$repo/tools/build_elmm_reference.sh" | cut -c1-8)"
-cpu_tag="$(grep -m1 'model name' /proc/cpuinfo | sha1sum | cut -c1-6)"  # the build uses -march=native
-fdir="$cache/build/elmm-$elmm_rev-$script_rev-$variant-cpu$cpu_tag"
+# Builds are specific to the CPU (-march=native) and to the toolchain (container vs. native modules).
+env_tag="$( { grep -m1 'model name' /proc/cpuinfo; "${FC:-gfortran}" --version | head -1
+              "${CXX:-c++}" --version | head -1; nvcc --version | tail -1; } | sha1sum | cut -c1-8)"
+fdir="$cache/build/elmm-$elmm_rev-$script_rev-$variant-$env_tag"
 (
     flock 9
     if [[ ! -x "$fdir/ELMM" ]]; then
@@ -59,13 +65,15 @@ fdir="$cache/build/elmm-$elmm_rev-$script_rev-$variant-cpu$cpu_tag"
 ) 9> "$fdir.lock"
 
 # ---- build elmm-gpu (incremental CMake build per variant and GPU architecture) ----
-gdir="$cache/build/gpu-$variant-sm$cc"
+gdir="$cache/build/gpu-$variant-sm$cc-$env_tag"
+double=OFF; [[ "$precision" == dp ]] && double=ON
+fast_math=OFF; ((fast)) && fast_math=ON
 (
     flock 9
     log "building elmm-gpu ($variant, sm_$cc) in $gdir"
     cmake -S "$repo" -B "$gdir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="$cc" \
-        -DELMM_BUILD_TESTS=OFF -DELMM_DOUBLE_PRECISION=$([[ $precision == dp ]] && echo ON || echo OFF) \
-        -DELMM_FAST_MATH=$( ((fast)) && echo ON || echo OFF) -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+        -DELMM_BUILD_TESTS=OFF -DELMM_DOUBLE_PRECISION="$double" \
+        -DELMM_FAST_MATH="$fast_math" -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
         -DFETCHCONTENT_SOURCE_DIR_POISSON_SOLVER="$src/poisson-solver" \
         -DFETCHCONTENT_SOURCE_DIR_VKFFT="$src/VkFFT" -DFETCHCONTENT_SOURCE_DIR_CXXOPTS="$src/cxxopts" \
         > "$gdir.configure.log" 2>&1 || { tail -30 "$gdir.configure.log"; exit 1; }

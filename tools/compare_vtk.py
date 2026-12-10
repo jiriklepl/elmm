@@ -13,7 +13,8 @@ import numpy as np
 
 
 def read_vtk(path):
-    data = open(path, "rb").read()
+    with open(path, "rb") as f:
+        data = f.read()
     pos = 0
 
     def line():

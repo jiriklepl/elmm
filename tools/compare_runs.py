@@ -19,7 +19,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from compare_vtk import read_vtk  # noqa: E402
+from compare_vtk import read_vtk
 
 LOOP_RE = re.compile(r"Total wall clock time for time steps:\s*([0-9.Ee+-]+)")
 
@@ -42,7 +42,7 @@ def step_count(log):
     m = re.search(r"\((\d+) steps", text)  # elmm-gpu summary line
     if m:
         return int(m.group(1))
-    return len(re.findall(r"^\s*tstep:", text, flags=re.M))  # ELMM prints one line per step
+    return len(re.findall(r"^\s*tstep:", text, flags=re.MULTILINE))  # ELMM prints one line per step
 
 
 def field_errors(ref_file, gpu_file):

@@ -33,7 +33,7 @@ def set_time_stepping(path: Path, steps, end_time):
     for key, val in (("max_number_of_time_steps", steps), ("end_time", end_time)):
         if val is None:
             continue
-        text = re.sub(rf"^\s*!?\s*{key}\s*=.*\n", "", text, flags=re.M)
+        text = re.sub(rf"^\s*!?\s*{key}\s*=.*\n", "", text, flags=re.MULTILINE)
         text = re.sub(r"time_stepping\s*\(", f"time_stepping(\n  {key} = {val},", text, count=1)
     path.write_text(text)
 

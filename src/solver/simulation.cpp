@@ -92,14 +92,21 @@ void Simulation::allocate() {
   ts_host_.allocate(std::size_t(ts_cap_));
 
   frames_.n = int(cfg_.frames.size());
-  const int fcap = opt_.batch + 1;
   for (int f = 0; f < frames_.n; ++f) {
+    // Ring capacity = most frames one batch can produce: one per step, and no
+    // more than the frame times crossed while time advances by batch * dt_max.
+    const auto& fr = cfg_.frames[f];
+    long fcap = opt_.batch + 1;
+    if (fr.nframes > 1 && fr.end > fr.start && cfg_.ts.dt_max > 0) {
+      const double interval = (fr.end - fr.start) / double(fr.nframes - 1);
+      fcap = std::min<long>(fcap, long(opt_.batch * double(cfg_.ts.dt_max) / interval) + 2);
+    }
     const std::size_t np = std::size_t(out_->frame_plane_size(f));
     frame_data_.emplace_back(std::size_t(fcap) * 4 * np);
     frame_times_.emplace_back(std::size_t(fcap));
     frame_host_.emplace_back(std::size_t(fcap) * 4 * np);
     frame_times_host_.emplace_back(std::size_t(fcap));
-    frames_.f[f] = FrameDesc{cfg_.frames[f].direction, out_->frame_index(f), fcap, frame_data_.back().get(),
+    frames_.f[f] = FrameDesc{fr.direction, out_->frame_index(f), int(fcap), frame_data_.back().get(),
                              frame_times_.back().get()};
   }
   frames_written_.assign(frames_.n, -1);
@@ -295,7 +302,13 @@ void Simulation::run() {
   stream_.sync();
   const auto t0 = Clock::now();
   while (!st_host_[0].stop) {
-    launch_batch(opt_.batch);
+    // Steps launched after the run has stopped are skipped on the device, but
+    // their Poisson solves (library kernels) still execute; avoid most of them
+    // by not launching beyond the step limit / the estimated end of the run.
+    const StepState& s = st_host_[0];
+    long n = std::min<long>(opt_.batch, s.max_steps - s.step);
+    if (s.step > 0 && s.dt > 0) n = std::min<long>(n, long((s.end_time - s.time) / double(s.dt)) + 2);
+    launch_batch(int(std::max<long>(n, 1)));
     drain(true);
   }
   stats_.wall_seconds = seconds_since(t0);
@@ -322,10 +335,10 @@ void Simulation::finalize() {
   const int cur = int(st_host_[0].step % 2);
   HostField U = download(u_[cur][0]), V = download(u_[cur][1]), W = download(u_[cur][2]), P = download(pr_);
   {  // FixPressureToReference: zero mean over the top layer (applied lazily, see projection kernel)
-    real ref = 0;
+    double sum = 0;
     for (int j = 1; j <= gp_.ny; ++j)
-      for (int i = 1; i <= gp_.nx; ++i) ref += P(i, j, gp_.nz);
-    ref /= real(gp_.nx * gp_.ny);
+      for (int i = 1; i <= gp_.nx; ++i) sum += P(i, j, gp_.nz);
+    const real ref = real(sum / (double(gp_.nx) * gp_.ny));
     for (auto& x : P.v) x -= ref;
   }
   out_->write_final_fields(U, V, W, P);

@@ -179,7 +179,16 @@ All comparisons are against the Fortran ELMM built from the same sources; see
    - window means of u* agree to within 0.05 %;
    - the time-averaged U(z) profile agrees to 6e-4;
    - 2573 vs 2574 steps.
-5. `ctest` covers:
+5. **Configuration variants**, each compared with ELMM over 10 steps (single precision,
+   rel. L2 of the velocities ≤ 1e-5):
+   - a grid that is not a multiple of the kernel block sizes (100×44×37);
+   - periodic z;
+   - sigma model without the explicit filter;
+   - laminar (`type=none`, no wall model);
+   - Coriolis force with a pressure gradient in y;
+   - rough walls (`z0 > 0`);
+   - time averages (complete and unfinished windows) and frames.
+6. `ctest` covers:
    - the parsers and the channel configuration;
    - RNG bit-exactness;
    - ghost scatter vs gather;
@@ -278,3 +287,9 @@ reference, and are worth reporting upstream.
 4. **`bound_Uin` with periodic z** copies planes `nz-1:nz` instead of `1:2` (ghosts
    only).
 5. **Frame flags** carry over between consecutive `vtk_frame_domain` objects.
+
+One quirk is *not* reproduced: without a `les.conf`, `get_les` returns before applying
+its defaults, so the model selectors stay at -1. ELMM then creates wall-model points
+but never computes their fluxes (uninitialised values replace the wall viscous flux).
+elmm-gpu rejects a case without `les.conf`; use `subgrid_model(type=none)` for a
+laminar run.

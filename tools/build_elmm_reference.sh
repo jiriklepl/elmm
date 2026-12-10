@@ -51,8 +51,9 @@ compile() {  # compile one unit; prints nothing on success
         pthreads_c) "$CC" "${cflags[@]}" -c "$src/pthreads.c" -o "$obj/$f.o" ;;
         lapack) "$FC" "${flags[@]}" -c "$src/lapack.f" -o "$obj/$f.o" ;;
         alternate_ieee_isnan)  # SConstruct builds this one without optimisation
-            "$FC" $(printf '%s\n' "${flags[@]}" | grep -v -e '^-O' -e '^-flto' -e '^-ffast-math') \
-                -O0 -c "$src/$f.f90" -o "$obj/$f.o" ;;
+            local plain=()
+            mapfile -t plain < <(printf '%s\n' "${flags[@]}" | grep -v -e '^-O' -e '^-flto' -e '^-ffast-math')
+            "$FC" "${plain[@]}" -O0 -c "$src/$f.f90" -o "$obj/$f.o" ;;
         geometricshapes)  # gfortran >= 15 rejects polymorphic results of pure functions (unused here)
             sed -E 's/^  elemental function (Translation_Init|Scaling_Init|LinearTransform_Init)/  impure elemental function \1/' \
                 "$src/$f.f90" > "$obj/${f}_patched.f90"

@@ -121,8 +121,9 @@ ELMM_HD void store_with_ghosts(real* __restrict__ f, const Layout& L, const Ghos
   if (hi && hj && hk) f[L(ii, jj, kk)] = v * (si * sj * sk);
 }
 
-// Gathers the value of (possibly ghost) point (i,j,k) from the interior.
-// Returns false (and v = 0) for wall-face ghosts that are identically zero.
+// Gather form: interior source index of a (possibly ghost) index i along one
+// axis. `sign` accumulates the sign of the copy over the axes and becomes 0 for
+// wall-face ghosts that are identically zero.
 ELMM_HD int axis_source(const AxisMap& m, int i, real& sign) {
   const int n = m.n;
   if (i >= 1 && i <= n) return i;

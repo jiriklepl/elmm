@@ -164,7 +164,13 @@ void read_boundconds(Config& c, const std::string& file) {
 
 void read_les(Config& c, const std::string& file) {
   int sgs = -1, filter = -1, wm = -1;
-  if (conf::file_exists(file)) {
+  // ELMM's get_les returns before applying its defaults when the file is missing,
+  // leaving all three selectors at -1: wall-model points are then created but
+  // their fluxes never computed (uninitialised). Require the file instead.
+  if (!conf::file_exists(file))
+    unsupported("missing les.conf (ELMM's behaviour without it is undefined; "
+                "use subgrid_model(type=none) for a laminar run)");
+  {
     for (const TreeObject& o : conf::parse_tree_file(file)) {
       const std::string name = downcase(o.name);
       if (name == "subgrid_model") {
