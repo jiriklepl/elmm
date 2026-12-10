@@ -1,0 +1,148 @@
+#pragma once
+
+#include "core/precision.hpp"
+
+#ifdef __CUDACC__
+#define ELMM_HD __host__ __device__ __forceinline__
+#else
+#define ELMM_HD inline
+#endif
+
+namespace elmm {
+
+// ----------------------------------------------------------------------------
+// Memory layout shared by every 3D field.
+//
+// Fields are dense, first-index-fastest arrays (Fortran order) with `g` ghost
+// layers on every side of the *pressure* grid interior [1..nx]x[1..ny]x[1..nz].
+// Indices are Fortran-like: interior starts at 1, ghosts are 1-g..0 and n+1..n+g.
+// Staggered velocity components use the same allocation (their interior extent
+// may be one smaller, e.g. Wnz = nz-1 for walls in z), exactly like ELMM's
+// U(-2:Unx+3,...) arrays. A uniform layout lets every kernel share index
+// arithmetic and lets the Poisson solver consume the arrays in place.
+// ----------------------------------------------------------------------------
+struct Layout {
+  int nx = 0, ny = 0, nz = 0;  // pressure-grid interior extents
+  int g = 0;                   // ghost layers
+  int sj = 0, sk = 0;          // strides of j and k (i has stride 1)
+  int offset = 0;              // linear index of (i,j,k) = (0,0,0)
+  long size = 0;               // total number of elements
+
+  static Layout make(int nx, int ny, int nz, int g) {
+    Layout L;
+    L.nx = nx;
+    L.ny = ny;
+    L.nz = nz;
+    L.g = g;
+    L.sj = nx + 2 * g;
+    L.sk = L.sj * (ny + 2 * g);
+    L.offset = (g - 1) * (1 + L.sj + L.sk);
+    L.size = static_cast<long>(L.sk) * (nz + 2 * g);
+    return L;
+  }
+
+  ELMM_HD int operator()(int i, int j, int k) const { return offset + i + j * sj + k * sk; }
+  ELMM_HD int ext_x() const { return nx + 2 * g; }
+  ELMM_HD int ext_y() const { return ny + 2 * g; }
+  ELMM_HD int ext_z() const { return nz + 2 * g; }
+};
+
+// ----------------------------------------------------------------------------
+// Ghost-cell rules along one axis.
+//
+// A boundary condition maps every ghost index to an interior "source" index
+// and a sign (or to a fixed zero for wall-normal velocity on the wall face).
+// Kernels use these rules to *scatter* each freshly computed interior value to
+// its ghost images, which replaces most of ELMM's separate Bound* sweeps.
+// For velocity, ELMM applies x, then y, then z BCs; with pure index/sign maps
+// the composition is order independent, so scattering reproduces BoundUVW.
+// ----------------------------------------------------------------------------
+enum class AxisRule : int {
+  Periodic = 0,     // u(i) = u(i +- n)
+  MirrorCell = 1,   // cell-centred (tangential) no-slip: u(0) = -u(1), u(-1) = -u(2), ...
+  MirrorFace = 2,   // face-located (normal) no-slip: u(0) = 0, u(-1) = -u(1), ...
+  CopyCell = 3,     // Neumann copy at cell centres: u(0) = u(1), u(-1) = u(2), ...
+};
+
+struct AxisMap {
+  int n = 0;  // interior extent along the axis
+  AxisRule rule = AxisRule::Periodic;
+  int ghost = 0;  // number of ghost layers to fill
+};
+
+// The (at most one) ghost image of interior index i along an axis
+// (requires n >= 2*ghost). Returns false if the point has no image.
+ELMM_HD bool axis_image(const AxisMap& m, int i, int& img, real& sign) {
+  const int n = m.n, g = m.ghost;
+  switch (m.rule) {
+    case AxisRule::Periodic:
+      sign = real(1);
+      if (i <= g) { img = i + n; return true; }
+      if (i >= n + 1 - g) { img = i - n; return true; }
+      return false;
+    case AxisRule::MirrorCell:
+    case AxisRule::CopyCell:
+      sign = m.rule == AxisRule::MirrorCell ? real(-1) : real(1);
+      if (i <= g) { img = 1 - i; return true; }
+      if (i >= n + 1 - g) { img = 2 * n + 1 - i; return true; }
+      return false;
+    case AxisRule::MirrorFace:
+      sign = real(-1);
+      if (i <= g - 1) { img = -i; return true; }
+      if (i >= n + 2 - g) { img = 2 * (n + 1) - i; return true; }
+      return false;
+  }
+  return false;
+}
+
+// Ghost rules of one field (one AxisMap per axis).
+struct GhostSpec {
+  AxisMap ax[3];
+};
+
+// Writes value v computed at interior point (i,j,k) to the point itself and all
+// of its ghost images (faces, edges and corners). Written without arrays so that
+// everything stays in registers (no local-memory stack frame).
+ELMM_HD void store_with_ghosts(real* __restrict__ f, const Layout& L, const GhostSpec& gs, int i, int j,
+                               int k, real v) {
+  f[L(i, j, k)] = v;
+  int ii, jj, kk;
+  real si, sj, sk;
+  const bool hi = axis_image(gs.ax[0], i, ii, si);
+  const bool hj = axis_image(gs.ax[1], j, jj, sj);
+  const bool hk = axis_image(gs.ax[2], k, kk, sk);
+  if (!(hi || hj || hk)) return;  // interior point far from the boundaries
+  if (hi) f[L(ii, j, k)] = v * si;
+  if (hj) f[L(i, jj, k)] = v * sj;
+  if (hk) f[L(i, j, kk)] = v * sk;
+  if (hi && hj) f[L(ii, jj, k)] = v * (si * sj);
+  if (hi && hk) f[L(ii, j, kk)] = v * (si * sk);
+  if (hj && hk) f[L(i, jj, kk)] = v * (sj * sk);
+  if (hi && hj && hk) f[L(ii, jj, kk)] = v * (si * sj * sk);
+}
+
+// Gathers the value of (possibly ghost) point (i,j,k) from the interior.
+// Returns false (and v = 0) for wall-face ghosts that are identically zero.
+ELMM_HD int axis_source(const AxisMap& m, int i, real& sign) {
+  const int n = m.n;
+  if (i >= 1 && i <= n) return i;
+  switch (m.rule) {
+    case AxisRule::Periodic:
+      return i < 1 ? i + n : i - n;
+    case AxisRule::MirrorCell:
+      sign = -sign;
+      return i < 1 ? 1 - i : 2 * n + 1 - i;
+    case AxisRule::CopyCell:
+      return i < 1 ? 1 - i : 2 * n + 1 - i;
+    case AxisRule::MirrorFace:
+      if (i == 0 || i == n + 1) {
+        sign = real(0);
+        return 1;
+      }
+      sign = -sign;
+      return i < 1 ? -i : 2 * (n + 1) - i;
+  }
+  return i;
+}
+
+}  // namespace elmm

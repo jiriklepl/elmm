@@ -1,0 +1,172 @@
+// GPU kernel tests: ghost-cell scatter vs. gather consistency, the Poisson
+// solver against the discrete Laplacian, and the projection step.
+
+#include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <random>
+#include <vector>
+
+#include "config/config.hpp"
+#include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "physics/kernels.hpp"
+#include "physics/poisson.hpp"
+
+using namespace elmm;
+
+namespace {
+
+Config small_channel(int nx, int ny, int nz) {
+  Config c = Config::load(std::string(ELMM_CASES_DIR) + "/channel");
+  c.nx = nx;
+  c.ny = ny;
+  c.nz = nz;
+  return c;
+}
+
+std::vector<real> random_interior(const GridParams& gp, const int* n, unsigned seed) {
+  std::mt19937 gen(seed);
+  std::uniform_real_distribution<real> d(-1, 1);
+  std::vector<real> f(std::size_t(gp.L.size), real(0));
+  for (int k = 1; k <= n[2]; ++k)
+    for (int j = 1; j <= n[1]; ++j)
+      for (int i = 1; i <= n[0]; ++i) f[std::size_t(gp.L(i, j, k))] = d(gen);
+  return f;
+}
+
+__global__ void scatter_kernel(GridParams gp, const real* src, real* u, real* v, real* w) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x + 1, j = blockIdx.y + 1, k = blockIdx.z + 1;
+  const Layout& L = gp.L;
+  real* f[3] = {u, v, w};
+  const int* n[3] = {gp.Un, gp.Vn, gp.Wn};
+  for (int c = 0; c < 3; ++c)
+    if (i <= n[c][0] && j <= n[c][1] && k <= n[c][2])
+      store_with_ghosts(f[c], L, gp.ghost_vel[c], i, j, k, src[c * L.size + L(i, j, k)]);
+}
+
+StepState* active_state() {
+  static DeviceBuffer<StepState> st(1);
+  StepState s{};
+  s.active = 1;
+  CUDA_CHECK(cudaMemcpy(st.get(), &s, sizeof s, cudaMemcpyHostToDevice));
+  return st.get();
+}
+
+}  // namespace
+
+TEST_CASE("ghost scatter reproduces BoundUVW (gather)", "[kernels]") {
+  const Config c = small_channel(16, 12, 10);
+  const GridParams gp = HostGrid::make(c).p;
+  const std::size_t n = std::size_t(gp.L.size);
+  const int* ns[3] = {gp.Un, gp.Vn, gp.Wn};
+  std::vector<real> src;
+  for (int comp = 0; comp < 3; ++comp) {
+    auto f = random_interior(gp, ns[comp], 7 + comp);
+    src.insert(src.end(), f.begin(), f.end());
+  }
+  DeviceBuffer<real> d_src(3 * n), g[3], s[3];
+  d_src.upload(src.data(), src.size());
+  for (int comp = 0; comp < 3; ++comp) {
+    g[comp].allocate(n);
+    g[comp].upload(src.data() + comp * n, n);
+    s[comp].allocate(n);
+    s[comp].zero();
+  }
+  launch_fill_velocity_ghosts(gp, Vel{g[0].get(), g[1].get(), g[2].get()}, nullptr);
+  scatter_kernel<<<dim3(1, gp.ny, gp.nz), 32>>>(gp, d_src.get(), s[0].get(), s[1].get(), s[2].get());
+  CUDA_CHECK(cudaDeviceSynchronize());
+  for (int comp = 0; comp < 3; ++comp) {
+    std::vector<real> a(n), b(n);
+    g[comp].download(a.data(), n);
+    s[comp].download(b.data(), n);
+    long mismatches = 0;
+    // compare over ELMM's allocation of the component: 1-g .. n_c+g
+    for (int k = 1 - gp.L.g; k <= ns[comp][2] + gp.L.g; ++k)
+      for (int j = 1 - gp.L.g; j <= ns[comp][1] + gp.L.g; ++j)
+        for (int i = 1 - gp.L.g; i <= ns[comp][0] + gp.L.g; ++i)
+          if (a[std::size_t(gp.L(i, j, k))] != b[std::size_t(gp.L(i, j, k))]) ++mismatches;
+    INFO("component " << comp);
+    CHECK(mismatches == 0);
+  }
+}
+
+TEST_CASE("Poisson solver inverts the 2nd-order Laplacian (periodic x,y; Neumann z)", "[kernels]") {
+  const Config c = small_channel(32, 16, 24);
+  const GridParams gp = HostGrid::make(c).p;
+  const Layout& L = gp.L;
+  const int n3[3] = {gp.nx, gp.ny, gp.nz};
+  auto rhs = random_interior(gp, n3, 3);
+  double mean = 0;
+  for (int k = 1; k <= gp.nz; ++k)
+    for (int j = 1; j <= gp.ny; ++j)
+      for (int i = 1; i <= gp.nx; ++i) mean += rhs[std::size_t(L(i, j, k))];
+  mean /= double(gp.nx) * gp.ny * gp.nz;
+  for (int k = 1; k <= gp.nz; ++k)
+    for (int j = 1; j <= gp.ny; ++j)
+      for (int i = 1; i <= gp.nx; ++i) rhs[std::size_t(L(i, j, k))] -= real(mean);  // compatibility
+
+  PoissonSolver solver(c, gp);
+  DeviceBuffer<real> d_rhs(std::size_t(L.size)), d_phi(std::size_t(L.size));
+  d_rhs.upload(rhs.data(), rhs.size());
+  d_phi.zero();
+  solver.solve(d_phi.get(), d_rhs.get(), nullptr);
+  CUDA_CHECK(cudaDeviceSynchronize());
+  std::vector<real> phi(std::size_t(L.size));
+  d_phi.download(phi.data(), phi.size());
+
+  auto P = [&](int i, int j, int k) {
+    i = (i - 1 + gp.nx) % gp.nx + 1;
+    j = (j - 1 + gp.ny) % gp.ny + 1;
+    k = std::clamp(k, 1, gp.nz);  // staggered Neumann: phi(0) = phi(1)
+    return double(phi[std::size_t(L(i, j, k))]);
+  };
+  double err = 0, ref = 0;
+  for (int k = 1; k <= gp.nz; ++k)
+    for (int j = 1; j <= gp.ny; ++j)
+      for (int i = 1; i <= gp.nx; ++i) {
+        const double lap = (P(i + 1, j, k) - 2 * P(i, j, k) + P(i - 1, j, k)) / (gp.dx * gp.dx) +
+                           (P(i, j + 1, k) - 2 * P(i, j, k) + P(i, j - 1, k)) / (gp.dy * gp.dy) +
+                           (P(i, j, k + 1) - 2 * P(i, j, k) + P(i, j, k - 1)) / (gp.dz * gp.dz);
+        err = std::max(err, std::abs(lap - rhs[std::size_t(L(i, j, k))]));
+        ref = std::max(ref, std::abs(double(rhs[std::size_t(L(i, j, k))])));
+      }
+  INFO("max residual " << err << " vs max rhs " << ref);
+  CHECK(err < 1e-3 * ref);
+}
+
+TEST_CASE("projection makes the velocity discretely divergence free", "[kernels]") {
+  const Config c = small_channel(32, 16, 24);
+  const GridParams gp = HostGrid::make(c).p;
+  const Layout& L = gp.L;
+  const std::size_t n = std::size_t(L.size);
+  const int* ns[3] = {gp.Un, gp.Vn, gp.Wn};
+  DeviceBuffer<real> u[3], pr(n), phi(n), rhs(n);
+  for (int comp = 0; comp < 3; ++comp) {
+    auto f = random_interior(gp, ns[comp], 11 + comp);
+    u[comp].allocate(n);
+    u[comp].upload(f.data(), n);
+  }
+  pr.zero();
+  phi.zero();
+  const Vel v{u[0].get(), u[1].get(), u[2].get()};
+  StepState* st = active_state();
+  PoissonSolver solver(c, gp);
+  auto max_div = [&] {
+    launch_fill_velocity_ghosts(gp, v, nullptr);
+    launch_divergence(gp, v, rhs.get(), 0, st, nullptr);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    std::vector<real> r(n);
+    rhs.download(r.data(), n);
+    double m = 0;
+    for (int k = 1; k <= gp.nz; ++k)
+      for (int j = 1; j <= gp.ny; ++j)
+        for (int i = 1; i <= gp.nx; ++i) m = std::max(m, std::abs(double(r[std::size_t(L(i, j, k))])));
+    return m;
+  };
+  const double before = max_div();
+  solver.solve(phi.get(), rhs.get(), nullptr);
+  launch_projection(gp, v, pr.get(), phi.get(), 0, true, st, nullptr);
+  const double after = max_div();
+  INFO("max divergence before " << before << ", after " << after);
+  CHECK(after < 1e-4 * before);
+}

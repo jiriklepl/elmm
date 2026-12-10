@@ -1,0 +1,85 @@
+// elmm-gpu: GPU (CUDA) reimplementation of the ELMM LES model.
+//
+// Usage:  elmm-gpu [--case DIR] [--output DIR] [options]
+// The case directory holds ELMM configuration files (main.conf, grid.conf, ...).
+
+#include <cuda_runtime.h>
+
+#include <cstdio>
+#include <cxxopts.hpp>
+#include <exception>
+#include <filesystem>
+
+#include "config/config.hpp"
+#include "core/cuda_utils.hpp"
+#include "solver/simulation.hpp"
+
+int main(int argc, char** argv) {
+  cxxopts::Options options("elmm-gpu", "GPU reimplementation of the ELMM large-eddy simulation model");
+  // clang-format off
+  options.add_options()
+    ("c,case", "case directory with ELMM *.conf files", cxxopts::value<std::string>()->default_value("."))
+    ("o,output", "output directory (default: <case>/output/)", cxxopts::value<std::string>())
+    ("b,batch", "time steps per host synchronisation", cxxopts::value<int>()->default_value("64"))
+    ("max-steps", "override the maximum number of time steps", cxxopts::value<long>())
+    ("end-time", "override the end time", cxxopts::value<double>())
+    ("rng-threads", "emulate the random streams of an ELMM run with this many OpenMP threads",
+       cxxopts::value<int>()->default_value("1"))
+    ("stg-dt", "time step of the initial turbulence generator: 'aliased' (ELMM/gfortran) or 'dtmin'",
+       cxxopts::value<std::string>()->default_value("aliased"))
+    ("no-graphs", "launch kernels individually instead of CUDA graphs")
+    ("no-output", "do not write output files")
+    ("q,quiet", "do not print per-step lines")
+    ("d,device", "CUDA device index", cxxopts::value<int>()->default_value("0"))
+    ("h,help", "print help");
+  // clang-format on
+
+  try {
+    auto args = options.parse(argc, argv);
+    if (args.count("help")) {
+      std::puts(options.help().c_str());
+      return 0;
+    }
+    CUDA_CHECK(cudaSetDevice(args["device"].as<int>()));
+    {
+      cudaDeviceProp prop{};
+      CUDA_CHECK(cudaGetDeviceProperties(&prop, args["device"].as<int>()));
+      std::printf(" Device: %s (sm_%d%d, %d SMs)\n", prop.name, prop.major, prop.minor, prop.multiProcessorCount);
+    }
+
+    const std::string case_dir = args["case"].as<std::string>();
+    elmm::RunOptions opt;
+    opt.output_dir = args.count("output") ? args["output"].as<std::string>()
+                                          : (std::filesystem::path(case_dir) / "output").string() + "/";
+    opt.batch = args["batch"].as<int>();
+    if (args.count("max-steps")) opt.max_steps = args["max-steps"].as<long>();
+    if (args.count("end-time")) opt.end_time = args["end-time"].as<double>();
+    opt.rng_threads = args["rng-threads"].as<int>();
+    const std::string stg_dt = args["stg-dt"].as<std::string>();
+    if (stg_dt != "aliased" && stg_dt != "dtmin") throw std::runtime_error("--stg-dt must be 'aliased' or 'dtmin'");
+    opt.stg_dt_aliased = stg_dt == "aliased";
+    opt.use_graphs = !args.count("no-graphs");
+    opt.write_outputs = !args.count("no-output");
+    opt.quiet = args.count("quiet") > 0;
+
+    std::printf(" Reading parameters...\n");
+    const elmm::Config cfg = elmm::Config::load(case_dir);
+    cfg.print_summary();
+
+    elmm::Simulation sim(cfg, opt);
+    std::printf(" Setting up initial conditions...\n");
+    sim.initialize();
+    std::printf(" Computing...\n");
+    sim.run();
+    std::printf(" Saving results...\n");
+    sim.finalize();
+    const auto& s = sim.stats();
+    std::printf(" Initialization wall clock time: %.2f s\n", s.init_seconds);
+    std::printf(" Total wall clock time for time steps: %.3f s (%ld steps, %.1f us/step)\n", s.wall_seconds, s.steps,
+                s.steps ? 1e6 * s.wall_seconds / double(s.steps) : 0.0);
+    return s.status == 3 ? 2 : 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "Error: %s\n", e.what());
+    return 1;
+  }
+}

@@ -1,0 +1,273 @@
+# elmm-gpu
+
+A C++/CUDA reimplementation of the time loop of [ELMM](https://bitbucket.org/LadaF/elmm)
+(Extended Large-eddy Microscale Model, Fortran) for NVIDIA GPUs. It reads unmodified
+ELMM case directories and writes ELMM-compatible output files. It uses
+[poisson-solver](https://github.com/jiriklepl/poisson-solver), the GPU port of
+PoisFFT, for the pressure equation.
+
+This is a performance proof of concept. It covers the code path of the `channel`
+example exactly (see [Supported configuration subset](#supported-configuration-subset))
+and rejects anything else with an explicit error.
+
+| case `channel` (128×64×64, 2.5k steps to t=50) | time loop | per step |
+|---|---|---|
+| ELMM (gfortran 16, `-O3 -fopenmp`, single precision, 10 threads) | 142.6 s | 55.4 ms |
+| elmm-gpu on RTX 3060 Ti (development GPU) | 4.37 s | 1.73 ms (**~32×**) |
+
+The production target is an RTX PRO 6000 (Blackwell, sm_120). Its large L2 cache
+holds the whole working set of this case (~65 MB), so per-step costs there are
+dominated by kernel count and latency rather than DRAM bandwidth. The design below
+optimises for that; see [Performance](#performance).
+
+## Build
+
+Requirements: CMake ≥ 3.28, a C++20 compiler, CUDA Toolkit (tested with 13.5),
+OpenSSL Crypto (needed by poisson-solver). cxxopts, Catch2, poisson-solver and
+VkFFT are fetched automatically.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release        # default architectures: 86;120
+cmake --build build -j
+ctest --test-dir build                                 # unit + regression tests
+```
+
+Options:
+- `-DCMAKE_CUDA_ARCHITECTURES=120` builds for the target only.
+- `-DELMM_DOUBLE_PRECISION=ON` builds in double precision. ELMM's release build is
+  single precision, and both GPUs have 1/64-rate FP64.
+- `-DFETCHCONTENT_SOURCE_DIR_POISSON_SOLVER=<checkout>` uses a local poisson-solver.
+
+## Run
+
+```bash
+build/src/elmm-gpu -c cases/channel                    # writes cases/channel/output/
+build/src/elmm-gpu -c cases/channel -o out/ --max-steps 100 -q
+```
+
+| option | meaning |
+|---|---|
+| `-c, --case DIR` | ELMM case directory (`main.conf`, `grid.conf`, ...) |
+| `-o, --output DIR` | output directory (default `<case>/output/`) |
+| `-b, --batch N` | time steps per host synchronisation (default 64) |
+| `--max-steps N`, `--end-time T` | override `time_stepping.conf` |
+| `--rng-threads N` | reproduce the random initial field of an ELMM run with `OMP_NUM_THREADS=N` (default 1) |
+| `--stg-dt aliased\|dtmin` | time step of the initial turbulence generator (see [ELMM quirks](#elmm-quirks-reproduced-on-purpose)) |
+| `--no-graphs` | launch kernels individually instead of CUDA graphs (debugging) |
+| `--no-output`, `-q` | benchmarking: no files, no per-step lines |
+
+Output files have the same names and byte layout as ELMM's: `out.vtk`, `U/V/W.vtk`,
+`avg.vtk`, `U/V/Wavg.vtk`, `frame-<label>-<n>.vtk`, `frame-<label>-times.txt`,
+`times.unf` and `Retau.unf`. The console prints the same `tstep:`/`dt:` lines, in
+batches.
+
+## Source layout
+
+```
+src/
+  main.cpp                    CLI (cxxopts)
+  config/                     ELMM's 3 config formats -> typed Config (+ validation of the supported subset)
+  core/                       precision, CUDA RAII helpers, field Layout + ghost-cell rules, grid geometry
+  init/                       bit-exact ports of ELMM's RNG (xoroshiro128+ / ziggurat) and the synthetic
+                              turbulence generator used for the turbulent initial conditions
+  physics/
+    momentum_kernels.cu       sigma SGS, wall model, 4th-order advection, explicit filter, fused momentum update
+    pressure_kernels.cu       divergence, projection, ghost filling
+    step_kernels.cu           step begin/end bookkeeping, time averages, frames
+    poisson.{hpp,cpp}         wrapper over poisson-solver (FFT/DCT, FD2 eigenvalues)
+    state.hpp                 device-resident step state (dt, time, output triggers, ...)
+  io/                         byte-compatible legacy-VTK writer, ELMM output files
+  solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching, outputs
+tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regression)
+cases/channel/                the ELMM `channel` example
+tools/                        reference-run script and VTK/statistics comparison tools
+docs/ANALYSIS.md              analysis of the ELMM code path and the mapping to the GPU kernels
+```
+
+## Design
+
+The details of what ELMM executes for the channel case are in
+[docs/ANALYSIS.md](docs/ANALYSIS.md). The main design decisions:
+
+**Data layout.**
+- Every field is a dense, first-index-fastest array with 3 ghost layers around the
+  pressure grid. The interior is indexed from 1, exactly as ELMM's
+  `U(-2:Unx+3,...)`.
+- All fields share one `Layout`, so kernels share index arithmetic.
+- `poisson-solver` consumes the pressure-sized arrays directly (ghost widths 3/3).
+
+**Ghost cells by scattering.**
+- For the supported boundary conditions (periodic, no-slip walls) every ghost value
+  is a signed copy of one interior value, or zero on a wall face.
+- The kernel that computes a value therefore also writes all its ghost images
+  (`store_with_ghosts`). This replaces ELMM's separate `BoundUVW` / `BoundViscosity`
+  / `Bound_Pr` sweeps.
+- A test checks that the result equals the gather form (`BoundUVW`).
+
+**Kernels per Runge–Kutta stage.**
+
+| # | kernel | ELMM routines |
+|---|---|---|
+| 1 | `stage_prologue` | `SubgridModel` (sigma) + `BoundViscosity`, `ComputeUVWFluxesWM`, `CD4divU/V/W` + ghosts, `TimeStepLength` (stage 1). These only need the stage-start velocity, so they share one launch with block-uniform roles. |
+| 2 | `filter_xy` | x and y passes of `Filter3ord` (shared-memory tiles) |
+| 3 | `momentum` | z pass of `Filter3ord`, `MomentumDiffusion_nobranch_2ord` with wall-model fluxes, RK3 combination, `PressureGrad`, `+U`, `BoundUVW(U2)` |
+| 4 | `divergence` | `PrePoisson` |
+| 5 | Poisson solve | `Poiss_PoisFFT` (poisson-solver: DCT-II in z, R2C FFT in x/y; 9 launches incl. pack/unpack) |
+| 6 | `projection` | `PostPoisson` (+ ghosts of the new velocity and pressure) |
+
+A full step adds a begin-step kernel and the end-of-step kernels: time advance, output
+decisions, wall u* sample and pressure reference, time averages, frames. That is
+about 46 graph nodes per step.
+
+**Momentum kernel threading.**
+- One thread per (point, component). The component is a template parameter and
+  blocks are component-uniform, so each thread issues one burst of independent loads.
+- The three components of one plane are adjacent in launch order, so they share
+  the viscosity and pressure loads through L2.
+- Stencils address relative to a centre pointer, so offsets compile to immediate
+  load offsets.
+
+**No host round trips.**
+- `dt`, time, step counter, stop condition, averaging weights and frame triggers live
+  in a device-resident `StepState`.
+- One complete time step is captured as a CUDA graph, in two instances because U and
+  U2 swap roles each step.
+- The host launches batches of steps without synchronising. Every kernel returns
+  immediately once the run has stopped, so a batch never overshoots `end_time`.
+- Between batches the host drains a ring of time-series samples (for the console and
+  `times.unf`/`Retau.unf`) and the frame slices written in that batch.
+- On the development machine (WSL2) a stream launch costs ~13 µs, against ~0.6 µs
+  per graph node.
+
+**Lazy pressure reference.**
+- ELMM shifts the pressure after every stage so that its mean over the top layer is
+  zero.
+- The pressure enters the dynamics only through differences, so the shift is applied
+  when pressure is output (frames, averages, final files). It is computed once per
+  step inside the end-of-step kernel instead of three reductions per step.
+
+**Precision.** `real` is `float` by default, like ELMM's release build, and
+`double` with `-DELMM_DOUBLE_PRECISION=ON`. Host code is compiled with
+`-ffp-contract=off` so the initial conditions reproduce ELMM's float arithmetic.
+
+## Validation
+
+All comparisons are against the Fortran ELMM built from the same sources; see
+`tools/run_reference.sh`, `tools/compare_vtk.py` and `tools/compare_stats.py`.
+
+1. **Initial conditions, single precision.** The STG/RNG port reproduces ELMM's
+   random initial field exactly: the normal deviates are bit-identical, and a test
+   checks this. After the initial projection (FFTW vs VkFFT) all fields agree to
+   ~1e-6 relative, and so does the wall friction velocity.
+2. **Double precision.** Both codes run in double precision. After 1 and 10 steps
+   the output fields (written as float32) agree to rel. L2 ~1e-10, at most one
+   float32 ULP. This confirms the algorithm, boundary conditions and operation
+   order are reproduced to rounding.
+3. **Single precision, short term.** After 10 steps velocities agree to rel. L2
+   ~5e-6, the `dt` sequence is identical, and Re_tau agrees to 2e-5.
+4. **Full run t = 0..50, statistics.** With the same random field as a 10-thread
+   ELMM run (`--rng-threads 10`):
+   - the wall u* history agrees to < 0.01 % up to t = 30, after which chaotic
+     divergence sets in (0.4 % at t = 50);
+   - window means of u* agree to within 0.05 %;
+   - the time-averaged U(z) profile agrees to 6e-4;
+   - 2573 vs 2574 steps.
+5. `ctest` covers:
+   - the parsers and the channel configuration;
+   - RNG bit-exactness;
+   - ghost scatter vs gather;
+   - the Poisson residual against the discrete Laplacian;
+   - divergence after projection;
+   - a 10-step end-to-end regression against ELMM values;
+   - graph vs eager execution being bit-identical.
+
+## Performance
+
+Per-stage kernel times on the RTX 3060 Ti (nsys, steady state, channel case):
+
+| kernel | µs |
+|---|---|
+| stage_prologue | 140 |
+| momentum | 93 |
+| projection | 71 |
+| filter_xy | 60 |
+| Poisson (2× DCT + 2× FFT, pack/unpack/divide) | 74 |
+| divergence | 24 |
+
+On the 3060 Ti (4 MB L2) every kernel except the prologue runs close to the measured
+DRAM bandwidth (~300 GB/s for stencil access). The prologue is instruction bound
+(advection and sigma).
+
+The optimisation steps, in order (ms/step on the 3060 Ti):
+
+| step | ms/step |
+|---|---|
+| first working version | 5.0 |
+| ghost scatter without local-memory arrays | 2.8 |
+| one thread per component | 2.5 |
+| fused prologue, interleaved components, lazy pressure reference | 2.15 |
+| relative stencil addressing | 1.83 |
+| further tuning | 1.71 |
+
+Scaling: a 256×128×128 channel (8× the cells) runs at 17.2 ms/step, i.e. throughput
+stays ~250–300 Mcell-steps/s. ELMM on the same machine needed 6.2 s/step for that
+grid; it slows down super-linearly here and was not investigated further.
+
+Expected behaviour on the RTX PRO 6000:
+- It has ~4.8× the bandwidth and ~7× the FP32 throughput, and its L2 holds the whole
+  channel working set. The bandwidth-bound kernels will therefore run from L2.
+- The fixed ~46 graph nodes per step and the small single-block kernels will
+  matter more there.
+
+Ideas not yet implemented:
+- Programmatic dependent launch (sm_90+) to overlap kernel tails.
+- Writing the divergence directly into poisson-solver's workspace, which removes
+  its pack/unpack kernels. This needs a small API addition to the library.
+- Shared-memory face fluxes in the advection kernel.
+
+## Supported configuration subset
+
+The `channel` path is implemented completely. Anything else is rejected at start-up.
+
+- **Grid:** uniform (no grid files). Boundary conditions are periodic in x and y, and
+  periodic or no-slip in z.
+- **Numerics:**
+  - `main.conf` advection method 4 (`CD4div`), `discretization_order` 2, explicit
+    diffusion;
+  - subgrid model `none` or `sigma`;
+  - wall model (smooth or rough) on the z walls;
+  - explicit filter on or off;
+  - imposed mean pressure gradients and Coriolis force.
+- **Initial conditions:** `ic(stg=(...))` with the constant profile.
+- **Time stepping:** variable time steps (CFL).
+- **Outputs:**
+  - `out.vtk`, `U/V/W.vtk`, time averages, 2D `vtk_frame_domain` slices (p, u);
+  - `times.unf`, `Retau.unf`.
+- **Not supported:**
+  - obstacles / immersed boundaries;
+  - inlets and outlets;
+  - scalars, temperature and moisture;
+  - 4th-order projection and diffusion;
+  - profiles, probes;
+  - MPI / multiple domains;
+  - restarts.
+
+## ELMM quirks reproduced on purpose
+
+These were found during the analysis. They are reproduced so that results match the
+reference, and are worth reporting upstream.
+
+1. **`les.conf`:** `wall_model(...)` objects are handled by `get_filter`
+   (`initial.f90`, `get_les`). `wall_model(type=default)` therefore enables the
+   explicit filter (`filtertype=1`, which also doubles the sigma filter width), while
+   the wall model is enabled anyway by default.
+2. **STG flux correction:** `turbinlet.f90` *adds* `(sum(Uin) - compat)/N`
+   (`call add(g%Uin, p)`), which doubles the deviation of the inlet flux instead of
+   removing it. Here it only affects the initial field.
+3. **Initial STG time step:** `InitialConditions` receives `time_stepping%dt` as its
+   dummy `dt` and also passes `time_stepping%dt` to the generator. This aliasing is
+   non-conforming Fortran. With gfortran the generator uses
+   `hypot(dx,dy)/U_scale`, which is our default (`--stg-dt aliased`).
+4. **`bound_Uin` with periodic z** copies planes `nz-1:nz` instead of `1:2` (ghosts
+   only).
+5. **Frame flags** carry over between consecutive `vtk_frame_domain` objects.

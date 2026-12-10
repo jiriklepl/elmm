@@ -1,0 +1,436 @@
+#include "config/config.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+
+#include "config/conf_parser.hpp"
+
+namespace elmm {
+
+namespace {
+
+using conf::downcase;
+using conf::parse_int;
+using conf::parse_logical;
+using conf::parse_real;
+using conf::split_list;
+using conf::TreeObject;
+
+[[noreturn]] void unsupported(const std::string& what) {
+  throw std::runtime_error("Unsupported configuration: " + what +
+                           " (see README.md, 'Supported configuration subset')");
+}
+
+std::string path_in(const std::string& dir, const std::string& f) { return dir + "/" + f; }
+
+template <class F>
+void with_field(const TreeObject& o, const char* name, F&& f) {
+  if (const auto* fld = o.find(name)) f(*fld);
+}
+
+std::array<real, 3> read_vec3(const std::string& v) {
+  auto items = split_list(v);
+  std::array<real, 3> r{0, 0, 0};
+  for (std::size_t i = 0; i < items.size() && i < 3; ++i) r[i] = static_cast<real>(parse_real(items[i]));
+  return r;
+}
+
+int side_index(const std::string& s0) {
+  const std::string s = downcase(s0);
+  if (s.empty()) throw std::runtime_error("empty side name");
+  switch (s[0]) {
+    case 'w': return West;
+    case 'e': return East;
+    case 's': return South;
+    case 'n': return North;
+    case 'b': return Bottom;
+    case 't': return Top;
+  }
+  throw std::runtime_error("unknown side '" + s0 + "'");
+}
+
+BcType bc_type_from(const std::string& s0) {
+  const std::string s = downcase(s0);
+  if (s == "periodic") return BcType::Periodic;
+  if (s == "noslip") return BcType::Noslip;
+  if (s == "freeslip") return BcType::Freeslip;
+  if (s == "dirichlet") return BcType::Dirichlet;
+  if (s == "neumann") return BcType::Neumann;
+  if (s == "turbulent_inlet") return BcType::TurbulentInlet;
+  if (s == "from_file") return BcType::InletFromFile;
+  if (s == "inlet_no_backflow") return BcType::InletNoBackflow;
+  if (s == "outlet_no_backflow") return BcType::OutletNoBackflow;
+  throw std::runtime_error("unknown boundary condition type '" + s0 + "'");
+}
+
+void read_stg(const TreeObject& o, StgConfig& g, int side) {
+  g.enabled = true;
+  std::string profile = "constant";
+  with_field(o, "profile", [&](auto& f) { profile = f.value; });
+  // ELMM compares case-sensitively; anything unknown falls back to constant.
+  if (profile == "log" || profile == "logarithmic") g.profile = 2;
+  else if (profile == "pow" || profile == "power" || profile == "power law" || profile == "power_law") g.profile = 3;
+  else if (profile == "file" || profile == "from file" || profile == "from_file") g.profile = 4;
+  else g.profile = 1;
+  with_field(o, "method", [&](auto& f) {
+    const auto m = downcase(f.value);
+    if (m != "xc" && m != "xiecastro" && m != "default") unsupported("stg method '" + f.value + "'");
+  });
+  with_field(o, "u_star", [&](auto& f) { g.u_star = real(parse_real(f.value)); });
+  with_field(o, "stress_gradeint", [&](auto& f) { g.stress_gradient = real(parse_real(f.value)); });
+  with_field(o, "u_ref", [&](auto& f) { g.U_ref = real(parse_real(f.value)); });
+  with_field(o, "z_ref", [&](auto& f) { g.z_ref = real(parse_real(f.value)); });
+  with_field(o, "z0", [&](auto& f) { g.z0 = real(parse_real(f.value)); });
+  with_field(o, "exponent", [&](auto& f) { g.power_exponent = real(parse_real(f.value)); });
+  with_field(o, "T_Lag", [&](auto& f) { g.T_lag = real(parse_real(f.value)); });
+  with_field(o, "L_y", [&](auto& f) { g.L_y = real(parse_real(f.value)); });
+  with_field(o, "L_z", [&](auto& f) { g.L_z = real(parse_real(f.value)); });
+  std::array<real, 6> stress{0, 0, 0, 0, 0, 0};
+  with_field(o, "stress", [&](auto& f) {
+    auto items = split_list(f.value);
+    for (std::size_t i = 0; i < items.size() && i < 6; ++i) stress[i] = real(parse_real(items[i]));
+  });
+  real uu = 0, vv = 0, ww = 0, uv = 0, uw = 0, vw = 0;
+  with_field(o, "uu", [&](auto& f) { uu = real(parse_real(f.value)); });
+  with_field(o, "vv", [&](auto& f) { vv = real(parse_real(f.value)); });
+  with_field(o, "ww", [&](auto& f) { ww = real(parse_real(f.value)); });
+  with_field(o, "uv", [&](auto& f) { uv = real(parse_real(f.value)); });
+  with_field(o, "uw", [&](auto& f) { uw = real(parse_real(f.value)); });
+  with_field(o, "vw", [&](auto& f) { vw = real(parse_real(f.value)); });
+  if (uu > 0 && vv > 0 && ww > 0) g.stress = {uu, vv, ww, uv, uw, vw};
+  else if (stress[0] > 0 && stress[1] > 0 && stress[2] > 0) g.stress = stress;
+  else if (g.profile != 4) throw std::runtime_error("stg: Reynolds stress must be given (stress=[...] or uu,vv,ww)");
+
+  std::array<real, 3> u_vec{0, 0, 0};
+  with_field(o, "Uinlet", [&](auto& f) { u_vec = read_vec3(f.value); });
+  const real un = std::sqrt(u_vec[0] * u_vec[0] + u_vec[1] * u_vec[1] + u_vec[2] * u_vec[2]);
+  if (un > 0) {
+    g.Uinlet_vec = u_vec;
+    g.Uinlet = un;
+    if (side <= 0) side = std::abs(u_vec[0]) >= std::abs(u_vec[1]) ? (u_vec[0] >= 0 ? West + 1 : East + 1)
+                                                                    : (u_vec[1] >= 0 ? South + 1 : North + 1);
+  }
+  // side uses ELMM numbering 1..6 here (0 = unknown -> +x)
+  g.direction = (side == 3 || side == 4) ? 2 : 1;
+  if (g.T_lag <= 0) throw std::runtime_error("stg: T_Lag must be positive");
+  if (g.L_y <= 0 || g.L_z <= 0) throw std::runtime_error("stg: L_y and L_z must be positive");
+}
+
+void read_boundconds(Config& c, const std::string& file) {
+  for (auto& b : c.btype) b = BcType::None;
+  for (const TreeObject& o : conf::parse_tree_file(file)) {
+    const std::string name = downcase(o.name);
+    if (name == "bc") {
+      std::vector<int> sides;
+      with_field(o, "side", [&](auto& f) { sides.push_back(side_index(f.value)); });
+      with_field(o, "sides", [&](auto& f) {
+        for (auto& s : split_list(f.value)) sides.push_back(side_index(s));
+      });
+      if (sides.empty()) throw std::runtime_error("bc() without side(s) in " + file);
+      BcType t = BcType::None;
+      with_field(o, "type", [&](auto& f) { t = bc_type_from(f.value); });
+      real z0 = 0;
+      with_field(o, "z0", [&](auto& f) { z0 = real(parse_real(f.value)); });
+      for (int s : sides) {
+        c.btype[s] = t;
+        if (z0 > 0) c.z0_side[s] = z0;
+      }
+      if (o.find("stg")) unsupported("turbulent inlet boundary (bc(..., stg=...))");
+      if (o.find("u")) unsupported("bc(u=...)");
+    } else if (name == "ic") {
+      std::array<real, 3> u_conf{0, 0, 0};
+      with_field(o, "Uinlet", [&](auto& f) { u_conf = read_vec3(f.value); });
+      if (const auto* stg = o.find("stg"); stg && stg->is_object()) {
+        int side = 0;  // no turbulent inlet sides are supported
+        const real un = std::sqrt(u_conf[0] * u_conf[0] + u_conf[1] * u_conf[1] + u_conf[2] * u_conf[2]);
+        if (un > 0) {
+          c.stg.Uinlet_vec = u_conf;
+          c.stg.Uinlet = un;
+          side = std::abs(u_conf[0]) >= std::abs(u_conf[1]) ? 1 : 3;
+        }
+        read_stg(stg->nested.front(), c.stg, side);
+      } else {
+        unsupported("initial conditions other than ic(stg=(...))");
+      }
+    } else {
+      unsupported("object '" + o.name + "' in boundconds.conf");
+    }
+  }
+  for (int s = 0; s < 6; ++s)
+    if (c.btype[s] == BcType::None) throw std::runtime_error("boundary condition missing for a side in " + file);
+}
+
+void read_les(Config& c, const std::string& file) {
+  int sgs = -1, filter = -1, wm = -1;
+  if (conf::file_exists(file)) {
+    for (const TreeObject& o : conf::parse_tree_file(file)) {
+      const std::string name = downcase(o.name);
+      if (name == "subgrid_model") {
+        static const char* names[] = {"none", "smagorinsky", "sigma", "vreman", "sigma_stability", "mts", "wale"};
+        with_field(o, "type", [&](auto& f) {
+          const std::string t = downcase(f.value);
+          for (int i = 0; i < 7; ++i)
+            if (t == names[i]) sgs = i;
+          if (sgs < 0) throw std::runtime_error("unknown subgrid model '" + f.value + "'");
+        });
+        with_field(o, "model_constant", [&](auto& f) {
+          const real cm = real(parse_real(f.value));
+          if (cm > 0 && sgs == 2) c.C_sigma = cm;
+          if (cm > 0 && sgs == 1) c.C_smagorinsky = cm;
+        });
+      } else if (name == "filter" || name == "wall_model") {
+        // NOTE: ELMM (initial.f90, get_les) dispatches *both* filter() and
+        // wall_model() objects to get_filter, so wall_model(type=default) enables
+        // the explicit filter and the wall model type keeps its default. We
+        // reproduce this to stay bit-compatible with the reference.
+        with_field(o, "type", [&](auto& f) {
+          const std::string t = downcase(f.value);
+          if (t == "none") filter = 0;
+          else if (t == "default") filter = 1;
+          else throw std::runtime_error("unknown filter/wall model type '" + f.value + "'");
+        });
+      } else {
+        throw std::runtime_error("unknown object '" + o.name + "' in " + file);
+      }
+    }
+  }
+  if (sgs == -1) sgs = 0;
+  if (filter == -1) filter = 0;
+  if (wm == -1) wm = sgs > 0 ? 1 : 0;
+  c.sgs = static_cast<SgsModel>(sgs);
+  c.filtertype = filter;
+  c.wallmodeltype = wm;
+}
+
+void read_time_stepping(Config& c, const std::string& file) {
+  auto& t = c.ts;
+  bool constant = false;
+  for (const TreeObject& o : conf::parse_tree_file(file)) {
+    if (o.name != "time_stepping") continue;
+    with_field(o, "max_number_of_time_steps", [&](auto& f) { t.max_steps = parse_int(f.value); });
+    with_field(o, "variable_time_steps", [&](auto& f) { t.variable = parse_logical(f.value); });
+    with_field(o, "constant_time_steps", [&](auto& f) { constant = parse_logical(f.value); });
+    with_field(o, "dt", [&](auto& f) { t.dt_constant = real(parse_real(f.value)); });
+    with_field(o, "dt_max", [&](auto& f) { t.dt_max = real(parse_real(f.value)); });
+    with_field(o, "dt_min", [&](auto& f) { t.dt_min = real(parse_real(f.value)); });
+    with_field(o, "CFL", [&](auto& f) { t.CFL = real(parse_real(f.value)); });
+    with_field(o, "CFL_max", [&](auto& f) { t.CFL_max = real(parse_real(f.value)); });
+    with_field(o, "start_time", [&](auto& f) { t.start_time = parse_real(f.value); });
+    with_field(o, "end_time", [&](auto& f) { t.end_time = parse_real(f.value); });
+    with_field(o, "U_scaling", [&](auto& f) { t.U_scaling = read_vec3(f.value); });
+    with_field(o, "U_max", [&](auto& f) { t.U_max = read_vec3(f.value); });
+    with_field(o, "U_min", [&](auto& f) { t.U_min = read_vec3(f.value); });
+  }
+  // derived quantities: initial.f90 get_time_stepping/init
+  const real dx = c.lx / real(c.nx), dy = c.ly / real(c.ny), dz = c.lz / real(c.nz);
+  if (t.dt_constant > 0) constant = true;
+  if (constant) t.variable = false;
+  if (t.variable) {
+    for (int i = 0; i < 3; ++i) {
+      t.U_max[i] = std::abs(t.U_max[i]);
+      t.U_min[i] = std::abs(t.U_min[i]);
+    }
+    if (std::max(std::max(t.U_max[0], t.U_max[1]), t.U_max[2]) <= 0 && t.dt_min <= 0)
+      throw std::runtime_error("time_stepping: dt_min or U_max must be set");
+    if (t.dt_max <= 0 && std::max(std::max(t.U_min[0], t.U_min[1]), t.U_min[2]) <= 0)
+      throw std::runtime_error("time_stepping: dt_max or U_min must be set");
+    if (t.CFL <= 0) throw std::runtime_error("time_stepping: CFL must be positive");
+    if (t.dt_min <= 0) t.dt_min = t.CFL / (t.U_max[0] / dx + t.U_max[1] / dy + t.U_max[2] / dz);
+    if (t.dt_max <= 0) t.dt_max = t.CFL / (t.U_min[0] / dx + t.U_min[1] / dy + t.U_min[2] / dz);
+  } else {
+    for (auto& u : t.U_scaling) u = std::abs(u);
+    if (t.dt_constant <= 0 && std::max(std::max(t.U_scaling[0], t.U_scaling[1]), t.U_scaling[2]) > 0) {
+      if (t.CFL <= 0) throw std::runtime_error("time_stepping: CFL must be positive with U_scaling");
+      t.dt_constant = t.CFL / (t.U_scaling[0] / dx + t.U_scaling[1] / dy + t.U_scaling[2] / dz);
+    } else if (t.dt_constant <= 0) {
+      throw std::runtime_error("time_stepping: dt or U_scaling must be positive");
+    }
+    t.enable_CFL_check = t.CFL_max > 0;
+  }
+}
+
+void read_frames(Config& c, const std::string& file) {
+  if (!conf::file_exists(file)) return;
+  FrameFlags flags;  // NOTE: like ELMM, flags carry over between consecutive domains
+  int ivtk = 0;
+  for (const TreeObject& o : conf::parse_tree_file(file)) {
+    const std::string name = downcase(o.name);
+    if (name != "vtk_frame_domain") {
+      unsupported("frame object '" + o.name + "'");
+    }
+    FrameDomainConfig d;
+    ++ivtk;
+    double interval = 0;
+    std::string direction;
+    int dimension = 0;
+    with_field(o, "label", [&](auto& f) { d.label = f.value; });
+    with_field(o, "direction", [&](auto& f) { direction = f.value; });
+    with_field(o, "dimension", [&](auto& f) { dimension = int(parse_int(f.value)); });
+    with_field(o, "position", [&](auto& f) { d.position = real(parse_real(f.value)); });
+    with_field(o, "start", [&](auto& f) { d.start = parse_real(f.value); });
+    with_field(o, "end", [&](auto& f) { d.end = parse_real(f.value); });
+    with_field(o, "n", [&](auto& f) { d.nframes = parse_int(f.value); });
+    with_field(o, "interval", [&](auto& f) { interval = parse_real(f.value); });
+    if (o.find("bbox")) unsupported("vtk_frame_domain bbox");
+    if (const auto* fl = o.find("flags"); fl && fl->is_object()) {
+      const auto& fo = fl->nested.front();
+      with_field(fo, "U", [&](auto& f) { flags.U = int(parse_int(f.value)); });
+      with_field(fo, "Pr", [&](auto& f) { flags.Pr = int(parse_int(f.value)); });
+      with_field(fo, "vorticity", [&](auto& f) { flags.vorticity = int(parse_int(f.value)); });
+      with_field(fo, "lambda2", [&](auto& f) { flags.lambda2 = int(parse_int(f.value)); });
+    }
+    if (flags.vorticity || flags.lambda2) unsupported("vorticity/lambda2 frames");
+    d.flags = flags;
+    if (d.label.empty()) d.label = std::string(1, char('a' + ivtk - 1));
+    if (dimension == 0) dimension = 2;
+    if (dimension != 2) unsupported("3D vtk_frame_domain");
+    d.dimension = dimension;
+    const std::string dl = downcase(direction);
+    if (!dl.empty() && dl[0] == 'x') d.direction = 1;
+    else if (!dl.empty() && dl[0] == 'y') d.direction = 2;
+    else if (!dl.empty() && dl[0] == 'z') d.direction = 3;
+    else if (!dl.empty()) d.direction = int(parse_int(dl));
+    else throw std::runtime_error("vtk_frame_domain: direction required for 2D frames");
+    if (d.nframes == 0 && interval > 0) {
+      d.nframes = long((d.end - d.start) / interval) + 1;
+      d.end = d.start + interval * double(d.nframes - 1);
+    }
+    c.frames.push_back(d);
+  }
+}
+
+void read_output(Config& c, const std::string& file) {
+  if (!conf::file_exists(file)) return;
+  auto kv = conf::parse_namelist_file(file, "output");
+  auto get = [&](const char* key, int& dst) {
+    if (auto it = kv.find(key); it != kv.end()) dst = int(parse_int(it->second));
+  };
+  get("store%u", c.out.U);
+  get("store%v", c.out.V);
+  get("store%w", c.out.W);
+  get("store%out", c.out.out);
+  get("store%avg", c.out.avg);
+  get("store%out_u", c.out.out_U);
+  get("store%out_pr", c.out.out_Pr);
+  get("store%out_prtype", c.out.out_Prtype);
+  get("store%out_viscosity", c.out.out_viscosity);
+  get("store%out_divergence", c.out.out_divergence);
+  get("store%avg_u", c.out.avg_U);
+  get("store%avg_pr", c.out.avg_Pr);
+  get("store%avg_prtype", c.out.avg_Prtype);
+  get("store%avg_uu_prime", c.out.avg_UU_prime);
+  get("store%ustar", c.out.ustar);
+  for (const auto& [k, v] : kv) {
+    static const char* known[] = {"store%u", "store%v", "store%w", "store%out", "store%avg", "store%out_u",
+                                  "store%out_pr", "store%out_prtype", "store%out_viscosity",
+                                  "store%out_divergence", "store%avg_u", "store%avg_pr", "store%avg_prtype",
+                                  "store%avg_uu_prime", "store%ustar"};
+    bool ok = false;
+    for (auto* kn : known) ok |= (k == kn);
+    if (!ok) std::fprintf(stderr, "Warning: output.conf entry '%s' is not supported and ignored.\n", k.c_str());
+  }
+  if (c.out.avg_UU_prime) unsupported("store%avg_UU_prime");
+  if (c.out.out_viscosity || c.out.out_divergence) unsupported("store%out_viscosity/out_divergence");
+}
+
+}  // namespace
+
+Config Config::load(const std::string& dir) {
+  Config c;
+  c.case_dir = dir;
+
+  for (const char* f : {"thermal.conf", "scalars.conf", "obstacles.conf", "pressure_solution.conf",
+                        "forcing.conf", "profiles.conf", "probes.conf", "stagframes.conf", "cmd.conf",
+                        "inlet.conf", "area_sources.conf", "moisture.conf"})
+    if (conf::file_exists(path_in(dir, f))) unsupported(std::string("presence of ") + f);
+
+  {  // main.conf
+    conf::GetFile g(path_in(dir, "main.conf"));
+    c.advection_method = int(g.next_int());
+    c.limiter_type = int(g.next_int());
+    c.limiter_parameter = real(g.next_real());
+    (void)g.next_int();  // masssourc: forced to 1 by ELMM (no effect without immersed boundaries)
+    c.steady = int(g.next_int());
+    c.task_type = int(g.next_int());
+    c.initcondsfromfile = int(g.next_int());
+    c.timeavg1 = g.next_real();
+    c.timeavg2 = g.next_real();
+    c.Re = real(g.next_real());
+  }
+  c.molecular_viscosity = c.Re > 0 ? real(1) / c.Re : real(0);
+
+  {  // grid.conf
+    conf::GetFile g(path_in(dir, "grid.conf"));
+    if (g.next_logical() || g.next_logical() || g.next_logical()) unsupported("grids read from files");
+    c.x0 = real(g.next_real());
+    c.y0 = real(g.next_real());
+    c.z0 = real(g.next_real());
+    c.lx = real(g.next_real());
+    c.ly = real(g.next_real());
+    c.lz = real(g.next_real());
+    c.nx = int(g.next_int());
+    c.ny = int(g.next_int());
+    c.nz = int(g.next_int());
+  }
+
+  if (conf::file_exists(path_in(dir, "large_scale.conf"))) {
+    conf::GetFile g(path_in(dir, "large_scale.conf"));
+    c.coriolis = real(g.next_real());
+    c.pr_gradient_x = real(g.next_real());
+    c.pr_gradient_y = real(g.next_real());
+    c.subsidence_gradient = real(g.next_real());
+  }
+
+  read_les(c, path_in(dir, "les.conf"));
+  read_boundconds(c, path_in(dir, "boundconds.conf"));
+  read_time_stepping(c, path_in(dir, "time_stepping.conf"));
+  read_frames(c, path_in(dir, "frames.conf"));
+  read_output(c, path_in(dir, "output.conf"));
+
+  // ---- validation of the supported subset ---------------------------------
+  if (c.advection_method != 4) unsupported("advection_method != 4 (only 4th-order CDS, CD4div, is ported)");
+  if (c.steady != 0) unsupported("steady simulations");
+  if (c.task_type != 0) unsupported("task_type != 0");
+  if (c.initcondsfromfile != 0) unsupported("initial conditions from files");
+  if (c.sgs != SgsModel::None && c.sgs != SgsModel::Sigma) unsupported("subgrid models other than none/sigma");
+  if (c.subsidence_gradient != 0) unsupported("subsidence");
+  for (int axis = 0; axis < 3; ++axis) {
+    const BcType a = c.btype[2 * axis], b = c.btype[2 * axis + 1];
+    const bool ok = (a == BcType::Periodic && b == BcType::Periodic) ||
+                    (a == BcType::Noslip && b == BcType::Noslip);
+    if (!ok) unsupported("boundary conditions other than periodic pairs or no-slip walls");
+    if (axis < 2 && a == BcType::Noslip) unsupported("no-slip walls in x or y (only z walls are ported)");
+  }
+  if (c.wallmodeltype > 0 && c.molecular_viscosity <= 0) {
+    for (int s = Bottom; s <= Top; ++s)
+      if (c.btype[s] == BcType::Noslip && c.z0_side[s] <= 0)
+        throw std::runtime_error("The wall model requires positive viscosity or roughness length.");
+  }
+  if (c.stg.enabled && c.stg.profile != 1) unsupported("STG profiles other than 'constant'");
+  if (!c.stg.enabled) unsupported("initial conditions without the synthetic turbulence generator");
+  if (!c.ts.variable) unsupported("constant time steps");
+  if (c.nx < 8 || c.ny < 8 || c.nz < 8) unsupported("grids smaller than 8 cells in any direction");
+  return c;
+}
+
+void Config::print_summary() const {
+  static const char* bcn[] = {"none", "noslip", "freeslip", "periodic", "dirichlet", "neumann",
+                              "?", "turbulent_inlet", "from_file", "?", "inlet_nb", "outlet_nb"};
+  static const char* sides[] = {"W", "E", "S", "N", "B", "T"};
+  std::printf(" Re= %g  nu= %g\n", double(Re), double(molecular_viscosity));
+  std::printf(" grid %d x %d x %d, origin (%g, %g, %g), size (%g, %g, %g)\n", nx, ny, nz, double(x0), double(y0),
+              double(z0), double(lx), double(ly), double(lz));
+  std::printf(" dxmin %g dymin %g dzmin %g\n", double(lx / nx), double(ly / ny), double(lz / nz));
+  std::printf(" Coriolis_parameter= %g  pr_gradient_x= %g  pr_gradient_y= %g\n", double(coriolis),
+              double(pr_gradient_x), double(pr_gradient_y));
+  std::printf(" Boundaries:");
+  for (int s = 0; s < 6; ++s) std::printf(" %s %s", sides[s], bcn[int(btype[s])]);
+  std::printf("\n subgrid model %d, filter %d, wall model %d, advection %d, discretization order %d\n",
+              int(sgs), filtertype, wallmodeltype, advection_method, discretization_order);
+  std::printf(" time: %g .. %g, CFL %g, dt_min %g, dt_max %g\n", ts.start_time, ts.end_time, double(ts.CFL),
+              double(ts.dt_min), double(ts.dt_max));
+}
+
+}  // namespace elmm

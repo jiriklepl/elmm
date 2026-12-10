@@ -1,0 +1,254 @@
+#include "init/stg.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+namespace elmm {
+
+namespace {
+const real PI = std::acos(real(-1));
+}
+
+real Array2::maxval() const {
+  real m = -std::numeric_limits<real>::max();
+  for (real x : v) m = std::max(m, x);
+  return m;
+}
+
+SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, const HostGrid& g, int rng_threads)
+    : c_(c), g_(g), streams_(rng::make_thread_streams(std::max(1, rng_threads))), T_lag_(c.stg.T_lag) {
+  const GridParams& p = g.p;
+  const StgConfig& s = c.stg;
+  if (s.direction != 1) throw std::runtime_error("STG: only x-directed generators are supported");
+  if (s.profile != 1) throw std::runtime_error("STG: only the constant mean profile is supported");
+
+  ny_ = p.ny;  // direction 1
+  nz_ = p.nz;
+  n_comp_y_[0] = p.Un[1];
+  n_comp_y_[1] = p.Vn[1];
+  n_comp_y_[2] = p.Wn[1];
+  n_comp_z_[0] = p.Un[2];
+  n_comp_z_[1] = p.Vn[2];
+  n_comp_z_[2] = p.Wn[2];
+
+  // ---- init_turbulence_profiles (Cholesky factor of the Reynolds stress) ----
+  const real R11 = s.stress[0], R22 = s.stress[1], R33 = s.stress[2];
+  const real R21 = s.stress[3], R31 = s.stress[4], R32 = s.stress[5];
+  for (auto& t : tt_) t.resize(static_cast<std::size_t>(nz_) + 1);
+  for (int k = 1; k <= nz_; ++k) {
+    const real ust = s.u_star * std::sqrt(std::max(real(1) + s.stress_gradient * g.zPr(k), real(1e-5)));
+    const real us2 = ust * ust;
+    const real t1 = std::sqrt(us2 * R11);
+    const real t2 = us2 * R21 / t1;
+    const real t3 = std::sqrt(us2 * R22 - t2 * t2);
+    const real t4 = us2 * R31 / t1;
+    const real t5 = (us2 * R32 - t2 * t4) / t3;
+    const real t6 = std::sqrt(us2 * R33 - t4 * t4 - t5 * t5);
+    tt_[0][k] = t1;
+    tt_[1][k] = t2;
+    tt_[2][k] = t3;
+    tt_[3][k] = t4;
+    tt_[4][k] = t5;
+    tt_[5][k] = t6;
+  }
+
+  // ---- init_mean_profiles (constant profile) ----
+  Uavg_ = Array2(-2, n_comp_y_[0] + 3, -2, n_comp_z_[0] + 3, real(0));
+  Vavg_ = Array2(-2, n_comp_y_[1] + 3, -2, n_comp_z_[1] + 3, real(0));
+  Wavg_ = Array2(-2, n_comp_y_[2] + 3, -2, n_comp_z_[2] + 3, real(0));
+  for (int k = 1; k <= nz_; ++k) {
+    for (int j = Uavg_.lo1; j <= Uavg_.hi1(); ++j) Uavg_(j, k) = s.Uinlet_vec[0];
+    for (int j = Vavg_.lo1; j <= Vavg_.hi1(); ++j) Vavg_(j, k) = s.Uinlet_vec[1];
+    for (int j = Wavg_.lo1; j <= Wavg_.hi1(); ++j) Wavg_(j, k) = s.Uinlet_vec[2];
+  }
+
+  // ---- filter sizes ----
+  auto nint = [](real x) { return static_cast<int>(std::lround(x)); };
+  const int filtny = std::min(std::max(nint(s.L_y / p.dy), 1), int(std::ceil(real(1) * real(p.ny) / real(3))));
+  const int filtnz = std::min(std::max(nint(s.L_z / p.dz), 1), int(std::ceil(real(1) * real(p.nz) / real(3))));
+  bigNy_ = 2 * filtny;
+  bigNz_ = 2 * filtnz;
+  jlo_ = -bigNy_ + 1;
+  jup_ = ny_ + bigNy_;
+  klo_ = -bigNz_ + 1;
+  kup_ = nz_ + bigNz_;
+  const std::size_t nR = static_cast<std::size_t>(jup_ - jlo_ + 1) * (kup_ - klo_ + 1);
+  for (auto& comp : R_)
+    for (auto& slot : comp) slot.assign(nR, real(0));
+  for (auto& comp : Psi_)
+    for (auto& slot : comp) slot.assign(static_cast<std::size_t>(ny_) * nz_, real(0));
+
+  fill_random(0);
+  fill_random(1);
+  periodic_copy();
+
+  // ---- filter kernel ----
+  std::vector<real> expsy(2 * bigNy_ + 1), expsz(2 * bigNz_ + 1);
+  real bysum = 0, bzsum = 0;
+  for (int i = -bigNy_; i <= bigNy_; ++i) {
+    expsy[i + bigNy_] = std::exp(-PI * real(std::abs(i)) / real(bigNy_));
+    bysum += expsy[i + bigNy_] * expsy[i + bigNy_];
+  }
+  bysum = std::sqrt(bysum);
+  for (auto& e : expsy) e = e / bysum;
+  for (int i = -bigNz_; i <= bigNz_; ++i) {
+    expsz[i + bigNz_] = std::exp(-PI * real(std::abs(i)) / real(bigNz_));
+    bzsum += expsz[i + bigNz_] * expsz[i + bigNz_];
+  }
+  bzsum = std::sqrt(bzsum);
+  for (auto& e : expsz) e = e / bzsum;
+  bfilt_.resize(expsy.size() * expsz.size());
+  for (int k = -bigNz_; k <= bigNz_; ++k)
+    for (int j = -bigNy_; j <= bigNy_; ++j)
+      bfilt_[static_cast<std::size_t>(j + bigNy_) + static_cast<std::size_t>(k + bigNz_) * expsy.size()] =
+          expsy[j + bigNy_] * expsz[k + bigNz_];
+
+  filter(0);
+
+  compat_ = 0;
+  for (int k = 1; k <= n_comp_z_[0]; ++k)
+    for (int j = 1; j <= n_comp_y_[0]; ++j) compat_ += Uavg_(j, k);
+
+  Uin = Array2(-2, n_comp_y_[0] + 3, -2, n_comp_z_[0] + 3, real(0));
+  Vin = Array2(-2, n_comp_y_[1] + 3, -2, n_comp_z_[1] + 3, real(0));
+  Win = Array2(-2, n_comp_y_[2] + 3, -2, n_comp_z_[2] + 3, real(0));
+}
+
+void SyntheticTurbulenceGenerator::fill_random(int slot) {
+  // !$omp do collapse(2) over (k, j) with libgomp's static schedule; every thread
+  // draws Ru, Rv, Rw per iteration from its own stream.
+  const long nj = jup_ - jlo_ + 1, nk = kup_ - klo_ + 1, n = nj * nk;
+  const int nt = static_cast<int>(streams_.size());
+  for (int t = 0; t < nt; ++t) {
+    long b, e;
+    rng::static_chunk(n, nt, t, b, e);
+    for (long it = b; it < e; ++it) {
+      const int k = klo_ + static_cast<int>(it / nj);
+      const int j = jlo_ + static_cast<int>(it % nj);
+      for (int c = 0; c < 3; ++c) R(c, slot, j, k) = static_cast<real>(rng::normal(streams_[t]));
+    }
+  }
+}
+
+void SyntheticTurbulenceGenerator::periodic_copy() {
+  if (c_.btype[South] == BcType::Periodic || c_.btype[North] == BcType::Periodic) {
+    for (int s = 0; s < 2; ++s)
+      for (int c = 0; c < 3; ++c)
+        for (int k = klo_; k <= kup_; ++k) {
+          for (int j = jlo_; j <= 0; ++j) R(c, s, j, k) = R(c, s, j + ny_, k);
+          for (int j = ny_ + 1; j <= jup_; ++j) R(c, s, j, k) = R(c, s, j - ny_, k);
+        }
+  }
+  if (c_.btype[Bottom] == BcType::Periodic || c_.btype[Top] == BcType::Periodic) {
+    for (int s = 0; s < 2; ++s)
+      for (int c = 0; c < 3; ++c) {
+        for (int k = klo_; k <= 0; ++k)
+          for (int j = jlo_; j <= jup_; ++j) R(c, s, j, k) = R(c, s, j, k + nz_);
+        for (int k = nz_ + 1; k <= kup_; ++k)
+          for (int j = jlo_; j <= jup_; ++j) R(c, s, j, k) = R(c, s, j, k - nz_);
+      }
+  }
+}
+
+void SyntheticTurbulenceGenerator::filter(int slot) {
+  const std::size_t bw = static_cast<std::size_t>(2 * bigNy_ + 1);
+  for (int c = 0; c < 3; ++c)
+    for (int k = 1; k <= nz_; ++k)
+      for (int j = 1; j <= ny_; ++j) {
+        real sum = 0;  // Fortran SUM: sequential, first index fastest
+        for (int kk = -bigNz_; kk <= bigNz_; ++kk)
+          for (int jj = -bigNy_; jj <= bigNy_; ++jj)
+            sum += bfilt_[static_cast<std::size_t>(jj + bigNy_) + static_cast<std::size_t>(kk + bigNz_) * bw] *
+                   R(c, slot, j + jj, k + kk);
+        Psi(c, slot, j, k) = sum;
+      }
+}
+
+void SyntheticTurbulenceGenerator::bound_inlet(int component, Array2& a) const {
+  const int ny = n_comp_y_[component - 1], nz = n_comp_z_[component - 1];
+  // bottom
+  if (c_.btype[Bottom] == BcType::Periodic) {
+    for (int j = 1; j <= ny; ++j) {
+      a(j, -1) = a(j, nz - 1);
+      a(j, 0) = a(j, nz);
+    }
+  } else {  // no-slip
+    for (int j = 1; j <= ny; ++j) {
+      if (component == 3) {
+        a(j, 0) = 0;
+        a(j, -1) = -a(j, 1);
+      } else {
+        a(j, -1) = -a(j, 2);
+        a(j, 0) = -a(j, 1);
+      }
+    }
+  }
+  // top
+  if (c_.btype[Top] == BcType::Periodic) {
+    for (int j = 1; j <= ny; ++j) {  // NOTE: ELMM copies nz-1:nz here (not 1:2); kept as is
+      a(j, nz + 1) = a(j, nz - 1);
+      a(j, nz + 2) = a(j, nz);
+    }
+  } else {
+    for (int j = 1; j <= ny; ++j) {
+      if (component == 3) {
+        a(j, nz + 1) = 0;
+        a(j, nz + 2) = -a(j, nz);
+      } else {
+        const real a1 = a(j, nz), a2 = a(j, nz - 1);
+        a(j, nz + 1) = -a1;
+        a(j, nz + 2) = -a2;
+      }
+    }
+  }
+  // south / north (periodic only, validated by the configuration)
+  for (int k = -1; k <= nz + 2; ++k) {
+    a(0, k) = a(ny, k);
+    a(-1, k) = a(ny - 1, k);
+  }
+  for (int k = -1; k <= nz + 2; ++k) {
+    a(ny + 1, k) = a(1, k);
+    a(ny + 2, k) = a(2, k);
+  }
+}
+
+void SyntheticTurbulenceGenerator::step(real dt) {
+  filter(1);
+  const real decay = std::exp(-PI * dt / (real(2) * T_lag_));
+  const real mix = std::sqrt(real(1) - std::exp(-PI * dt / T_lag_));
+  for (int c = 0; c < 3; ++c) {
+    auto& p1 = Psi_[c][0];
+    const auto& p2 = Psi_[c][1];
+    for (std::size_t i = 0; i < p1.size(); ++i) p1[i] = p1[i] * decay;
+    for (std::size_t i = 0; i < p1.size(); ++i) p1[i] = p1[i] + p2[i] * mix;
+  }
+  std::fill(Uin.v.begin(), Uin.v.end(), real(0));
+  std::fill(Vin.v.begin(), Vin.v.end(), real(0));
+  std::fill(Win.v.begin(), Win.v.end(), real(0));
+  for (int k = 1; k <= nz_; ++k)
+    for (int j = 1; j <= ny_; ++j) {
+      const real Ui = Psi(0, 0, j, k), Vi = Psi(1, 0, j, k), Wi = Psi(2, 0, j, k);
+      Uin(j, k) = Uavg_(j, k) + tt_[0][k] * Ui;
+      Vin(j, k) = Vavg_(j, k) + tt_[1][k] * Ui + tt_[2][k] * Vi;
+      Win(j, k) = Wavg_(j, k) + tt_[3][k] * Ui + tt_[4][k] * Vi + tt_[5][k] * Wi;
+    }
+  real psum = 0;
+  for (int k = 1; k <= n_comp_z_[0]; ++k)
+    for (int j = 1; j <= n_comp_y_[0]; ++j) psum += Uin(j, k);
+  // NOTE: ELMM *adds* (sum - compat)/N, which doubles rather than removes the
+  // deviation of the inlet flux; reproduced as is (only affects the initial field).
+  psum = psum - compat_;
+  psum = psum / real(n_comp_y_[0] * n_comp_z_[0]);
+  for (auto& x : Uin.v) x = x + psum;
+
+  bound_inlet(1, Uin);
+  bound_inlet(2, Vin);
+  bound_inlet(3, Win);
+
+  fill_random(1);
+  periodic_copy();
+}
+
+}  // namespace elmm

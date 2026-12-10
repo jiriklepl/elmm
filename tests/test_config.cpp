@@ -1,0 +1,57 @@
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "config/config.hpp"
+#include "core/grid.hpp"
+
+using namespace elmm;
+using Catch::Approx;
+
+TEST_CASE("channel example configuration", "[config]") {
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/channel");
+  CHECK(c.nx == 128);
+  CHECK(c.ny == 64);
+  CHECK(c.nz == 64);
+  CHECK(c.lx == Approx(12));
+  CHECK(c.x0 == Approx(-6));
+  CHECK(c.advection_method == 4);
+  CHECK(c.discretization_order == 2);
+  CHECK(c.molecular_viscosity == Approx(1.0 / 70000));
+  CHECK(c.pr_gradient_x == Approx(-0.002));
+  for (int s = West; s <= North; ++s) CHECK(c.btype[s] == BcType::Periodic);
+  CHECK(c.btype[Bottom] == BcType::Noslip);
+  CHECK(c.btype[Top] == BcType::Noslip);
+  CHECK(c.z0_side[Bottom] == 0);
+  CHECK(c.sgs == SgsModel::Sigma);
+  // ELMM quirk: wall_model(type=default) is parsed as a filter
+  CHECK(c.filtertype == 1);
+  CHECK(c.wallmodeltype == 1);
+  CHECK(c.ts.variable);
+  CHECK(c.ts.dt_min == Approx(0.0015625));
+  CHECK(c.ts.dt_max == Approx(0.046875));
+  CHECK(c.ts.end_time == 50);
+  CHECK(c.averaging());
+  REQUIRE(c.frames.size() == 2);
+  CHECK(c.frames[0].label == "z");
+  CHECK(c.frames[0].direction == 3);
+  CHECK(c.frames[0].nframes == 1001);
+  CHECK(c.frames[1].flags.Pr == 1);
+  CHECK(c.out.avg_U == 3);
+  CHECK(c.stg.enabled);
+  CHECK(c.stg.u_star == Approx(0.377));
+  CHECK(c.stg.stress[4] == Approx(-1));
+}
+
+TEST_CASE("staggered grid sizes and coordinates", "[config]") {
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/channel");
+  const HostGrid g = HostGrid::make(c);
+  CHECK(g.p.Un[0] == 128);  // periodic x: Unx = Prnx
+  CHECK(g.p.Vn[1] == 64);
+  CHECK(g.p.Wn[2] == 63);  // walls in z: Wnz = Prnz - 1
+  CHECK(g.xU(0) == Approx(-6));
+  CHECK(g.zW(64) == Approx(2));
+  CHECK(g.zPr(1) == Approx(0.015625));
+  CHECK(g.p.wm_bottom);
+  CHECK(g.p.ghost_vel[2].ax[2].rule == AxisRule::MirrorFace);
+  CHECK(g.p.ghost_vel[0].ax[2].rule == AxisRule::MirrorCell);
+}

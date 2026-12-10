@@ -1,0 +1,108 @@
+#pragma once
+
+#include <vector>
+
+#include "config/config.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
+
+namespace elmm {
+
+// 1D coordinate array with Fortran-style lower bound.
+struct Coord1D {
+  int lo = 0;
+  std::vector<real> v;
+  real operator()(int i) const { return v[static_cast<std::size_t>(i - lo)]; }
+};
+
+// Everything the kernels need to know about the grid, passed by value to kernels.
+struct GridParams {
+  Layout L;
+  int nx, ny, nz;  // pressure grid interior
+  int Un[3], Vn[3], Wn[3];  // staggered interior extents (x,y,z) of U, V, W
+  real dx, dy, dz;
+  bool periodic[3];
+  bool wall_bottom, wall_top;  // no-slip walls at z faces 0 / nz
+  bool wm_bottom, wm_top;      // wall model active on these walls
+  GhostSpec ghost_vel[3];      // U, V, W
+  GhostSpec ghost_nu;          // viscosity: 1 layer, periodic / Neumann copy
+  GhostSpec ghost_p;           // pressure: periodic images only (see projection kernel)
+};
+
+// Host-side grid description with coordinate arrays (computed in `real` precision
+// exactly as ELMM's InitBoundaryConditions does for uniform grids).
+struct HostGrid {
+  GridParams p;
+  real x0, y0, z0;
+  Coord1D xU, yV, zW;    // face coordinates, index range -3..n+3
+  Coord1D xPr, yPr, zPr; // cell-centre coordinates, index range -2..n+3
+
+  static HostGrid make(const Config& c, int ghosts = 3);
+};
+
+inline HostGrid HostGrid::make(const Config& c, int ghosts) {
+  HostGrid g;
+  GridParams& p = g.p;
+  p.nx = c.nx;
+  p.ny = c.ny;
+  p.nz = c.nz;
+  p.L = Layout::make(c.nx, c.ny, c.nz, ghosts);
+  p.dx = c.lx / real(c.nx);
+  p.dy = c.ly / real(c.ny);
+  p.dz = c.lz / real(c.nz);
+  for (int a = 0; a < 3; ++a) p.periodic[a] = c.btype[2 * a + 1] == BcType::Periodic;
+  p.wall_bottom = c.btype[Bottom] == BcType::Noslip;
+  p.wall_top = c.btype[Top] == BcType::Noslip;
+  p.wm_bottom = p.wall_bottom && c.wallmodeltype > 0;
+  p.wm_top = p.wall_top && c.wallmodeltype > 0;
+  const int n[3] = {c.nx, c.ny, c.nz};
+  // Unx = Prnx if East is periodic else Prnx-1 (initial.f90); same for Vny, Wnz.
+  for (int a = 0; a < 3; ++a) {
+    p.Un[a] = n[a];
+    p.Vn[a] = n[a];
+    p.Wn[a] = n[a];
+  }
+  if (!p.periodic[0]) p.Un[0] = n[0] - 1;
+  if (!p.periodic[1]) p.Vn[1] = n[1] - 1;
+  if (!p.periodic[2]) p.Wn[2] = n[2] - 1;
+
+  const int* comp_n[3] = {p.Un, p.Vn, p.Wn};
+  for (int c3 = 0; c3 < 3; ++c3)
+    for (int a = 0; a < 3; ++a) {
+      AxisMap& m = p.ghost_vel[c3].ax[a];
+      m.n = comp_n[c3][a];
+      m.ghost = ghosts;
+      m.rule = p.periodic[a] ? AxisRule::Periodic : (a == c3 ? AxisRule::MirrorFace : AxisRule::MirrorCell);
+    }
+  for (int a = 0; a < 3; ++a) {
+    p.ghost_nu.ax[a] = {n[a], p.periodic[a] ? AxisRule::Periodic : AxisRule::CopyCell, 1};
+    // Pressure: Bound_Pr periodic copies (2 layers); non-periodic sides use an
+    // extrapolation that the 2nd-order scheme never reads, so no images there.
+    p.ghost_p.ax[a] = {n[a], AxisRule::Periodic, p.periodic[a] ? 2 : 0};
+  }
+
+  g.x0 = c.x0;
+  g.y0 = c.y0;
+  g.z0 = c.z0;
+  auto faces = [](real origin, real d, int nn) {
+    Coord1D f;
+    f.lo = -3;
+    for (int i = -3; i <= nn + 3; ++i) f.v.push_back(real(i) * d + origin);
+    return f;
+  };
+  auto centres = [](const Coord1D& f, int nn) {
+    Coord1D cc;
+    cc.lo = -2;
+    for (int i = -2; i <= nn + 3; ++i) cc.v.push_back((f(i - 1) + f(i)) / real(2));
+    return cc;
+  };
+  g.xU = faces(c.x0, p.dx, c.nx);
+  g.yV = faces(c.y0, p.dy, c.ny);
+  g.zW = faces(c.z0, p.dz, c.nz);
+  g.xPr = centres(g.xU, c.nx);
+  g.yPr = centres(g.yV, c.ny);
+  g.zPr = centres(g.zW, c.nz);
+  return g;
+}
+
+}  // namespace elmm

@@ -1,0 +1,165 @@
+#include "io/outputs.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <stdexcept>
+
+#include "io/vtk.hpp"
+
+namespace elmm {
+
+namespace {
+std::vector<float> slice(const Coord1D& c, int from, int to) {
+  std::vector<float> v;
+  for (int i = from; i <= to; ++i) v.push_back(static_cast<float>(c(i)));
+  return v;
+}
+}  // namespace
+
+OutputWriter::OutputWriter(const Config& c, const HostGrid& g, std::string dir) : c_(c), g_(g), dir_(std::move(dir)) {
+  if (!dir_.empty() && dir_.back() != '/') dir_ += '/';
+  std::filesystem::create_directories(dir_);
+  // GridCoords (boundaries.f90): cell containing the position, nint() rounds half away from zero
+  for (const auto& f : c.frames) {
+    const GridParams& p = g.p;
+    int idx = 0;
+    if (f.direction == 1)
+      idx = std::clamp(int(std::lround((f.position - g.xU(0)) / p.dx + real(0.5))), 1, p.nx);
+    else if (f.direction == 2)
+      idx = std::clamp(int(std::lround((f.position - g.yV(0)) / p.dy + real(0.5))), 1, p.ny);
+    else
+      idx = std::clamp(int(std::lround((f.position - g.zW(0)) / p.dz + real(0.5))), 1, p.nz);
+    frame_index_.push_back(idx);
+  }
+}
+
+int OutputWriter::frame_plane_size(int d) const {
+  const auto& f = c_.frames[d];
+  const GridParams& p = g_.p;
+  return f.direction == 1 ? p.ny * p.nz : (f.direction == 2 ? p.nx * p.nz : p.nx * p.ny);
+}
+
+void OutputWriter::write_cell_vtk(const std::string& path, const HostField* Pr, bool ptype, const HostField* U,
+                                  const HostField* V, const HostField* W) const {
+  const GridParams& p = g_.p;
+  VtkFile f(path, slice(g_.xPr, 1, p.nx), slice(g_.yPr, 1, p.ny), slice(g_.zPr, 1, p.nz));
+  const std::size_t n = std::size_t(p.nx) * p.ny * p.nz;
+  std::vector<float> buf(n);
+  if (Pr) {
+    std::size_t t = 0;
+    for (int k = 1; k <= p.nz; ++k)
+      for (int j = 1; j <= p.ny; ++j)
+        for (int i = 1; i <= p.nx; ++i) buf[t++] = static_cast<float>((*Pr)(i, j, k));
+    f.scalars("p", buf.data(), n);
+  }
+  if (ptype) {  // no solid bodies are supported: all cells are fluid
+    std::fill(buf.begin(), buf.end(), 0.0f);
+    f.scalars("ptype", buf.data(), n);
+  }
+  if (U) {
+    std::vector<float> uvw(3 * n);
+    std::size_t t = 0;
+    for (int k = 1; k <= p.nz; ++k)
+      for (int j = 1; j <= p.ny; ++j)
+        for (int i = 1; i <= p.nx; ++i) {
+          uvw[t++] = static_cast<float>(((*U)(i, j, k) + (*U)(i - 1, j, k)) / real(2));
+          uvw[t++] = static_cast<float>(((*V)(i, j, k) + (*V)(i, j - 1, k)) / real(2));
+          uvw[t++] = static_cast<float>(((*W)(i, j, k) + (*W)(i, j, k - 1)) / real(2));
+        }
+    f.vectors("u", uvw.data(), n);
+  }
+}
+
+void OutputWriter::write_staggered(const std::string& path, const char* name, int comp, const HostField& F) const {
+  const GridParams& p = g_.p;
+  const int* n = comp == 0 ? p.Un : (comp == 1 ? p.Vn : p.Wn);
+  const Coord1D& cx = comp == 0 ? g_.xU : g_.xPr;
+  const Coord1D& cy = comp == 1 ? g_.yV : g_.yPr;
+  const Coord1D& cz = comp == 2 ? g_.zW : g_.zPr;
+  VtkFile f(path, slice(cx, 1, n[0]), slice(cy, 1, n[1]), slice(cz, 1, n[2]));
+  std::vector<float> buf;
+  buf.reserve(std::size_t(n[0]) * n[1] * n[2]);
+  for (int k = 1; k <= n[2]; ++k)
+    for (int j = 1; j <= n[1]; ++j)
+      for (int i = 1; i <= n[0]; ++i) buf.push_back(static_cast<float>(F(i, j, k)));
+  f.scalars(name, buf.data(), buf.size());
+}
+
+void OutputWriter::write_final_fields(const HostField& U, const HostField& V, const HostField& W,
+                                      const HostField& Pr) const {
+  const auto& o = c_.out;
+  if (o.out)
+    write_cell_vtk(dir_ + "out.vtk", o.out_Pr ? &Pr : nullptr, o.out_Prtype != 0, o.out_U ? &U : nullptr, &V, &W);
+  if (o.U) write_staggered(dir_ + "U.vtk", "U", 0, U);
+  if (o.V) write_staggered(dir_ + "V.vtk", "V", 1, V);
+  if (o.W) write_staggered(dir_ + "W.vtk", "W", 2, W);
+}
+
+void OutputWriter::write_averages(const HostField& U, const HostField& V, const HostField& W,
+                                  const HostField& Pr) const {
+  const auto& o = c_.out;
+  if (o.avg)
+    write_cell_vtk(dir_ + "avg.vtk", o.avg_Pr ? &Pr : nullptr, o.avg_Prtype != 0, (o.avg_U & 1) ? &U : nullptr, &V,
+                   &W);
+  if (o.avg_U & 2) {
+    write_staggered(dir_ + "Uavg.vtk", "U", 0, U);
+    write_staggered(dir_ + "Vavg.vtk", "V", 1, V);
+    write_staggered(dir_ + "Wavg.vtk", "W", 2, W);
+  }
+}
+
+void OutputWriter::write_frame(int d, long number, const real* data) const {
+  const auto& fr = c_.frames[d];
+  const GridParams& p = g_.p;
+  const int idx = frame_index_[d];
+  std::vector<float> x = fr.direction == 1 ? slice(g_.xPr, idx, idx) : slice(g_.xPr, 1, p.nx);
+  std::vector<float> y = fr.direction == 2 ? slice(g_.yPr, idx, idx) : slice(g_.yPr, 1, p.ny);
+  std::vector<float> z = fr.direction == 3 ? slice(g_.zPr, idx, idx) : slice(g_.zPr, 1, p.nz);
+  const std::string path = dir_ + "frame-" + fr.label + "-" + std::to_string(number) + ".vtk";
+  VtkFile f(path, x, y, z);
+  const std::size_t np = std::size_t(frame_plane_size(d));
+  std::vector<float> buf(4 * np);
+  for (std::size_t t = 0; t < 4 * np; ++t) buf[t] = static_cast<float>(data[t]);
+  if (fr.flags.Pr) f.scalars("p", buf.data(), np);
+  if (fr.flags.U) f.vectors("u", buf.data() + np, np);
+}
+
+void OutputWriter::write_frame_times(int d, const std::vector<double>& times) const {
+  const std::string path = dir_ + "frame-" + c_.frames[d].label + "-times.txt";
+  std::FILE* f = std::fopen(path.c_str(), "w");
+  if (!f) return;
+  for (std::size_t i = 0; i < times.size(); ++i) std::fprintf(f, "%8zu  %12.5E\n", i, times[i]);
+  std::fclose(f);
+}
+
+void OutputWriter::init_time_series() const {
+  std::FILE* f = std::fopen((dir_ + "times.unf").c_str(), "wb");
+  if (f) std::fclose(f);
+  if (c_.wallmodeltype > 0 && c_.out.ustar) {
+    f = std::fopen((dir_ + "Retau.unf").c_str(), "wb");
+    if (f) std::fclose(f);
+  }
+}
+
+void OutputWriter::append_time_series(const std::vector<TimeSeriesSample>& samples) const {
+  // ELMM writes these streams in its working precision (real(knd)).
+  std::vector<real> t, r;
+  for (const auto& s : samples) {
+    t.push_back(static_cast<real>(s.time));
+    const real us = s.ustar;
+    r.push_back(c_.molecular_viscosity > 0 ? us / c_.molecular_viscosity : real(0));
+    r.push_back(us);
+  }
+  auto append = [](const std::string& path, const std::vector<real>& v) {
+    std::FILE* f = std::fopen(path.c_str(), "ab");
+    if (!f) throw std::runtime_error("cannot open " + path);
+    if (!v.empty()) std::fwrite(v.data(), sizeof(real), v.size(), f);
+    std::fclose(f);
+  };
+  append(dir_ + "times.unf", t);
+  if (c_.wallmodeltype > 0 && c_.out.ustar) append(dir_ + "Retau.unf", r);
+}
+
+}  // namespace elmm

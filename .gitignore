@@ -1,0 +1,8 @@
+build*/
+ref/
+runs/
+*.vtk
+*.unf
+.cache/
+__pycache__/
+output/
