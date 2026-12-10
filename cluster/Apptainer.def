@@ -1,0 +1,24 @@
+Bootstrap: docker
+From: nvidia/cuda:12.8.1-devel-ubuntu24.04
+
+# Toolchain for building and comparing both implementations:
+#   Fortran ELMM: gfortran, FFTW (single/double/OpenMP), BLAS, LAPACK
+#   elmm-gpu:     CUDA 12.8 (sm_120 support), g++, CMake >= 4.0, OpenSSL (poisson-solver)
+#   comparison:   Python 3 with NumPy
+# The sources themselves are bound at run time (see cluster/run_on_node.sh).
+
+%post
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends ca-certificates git build-essential gfortran \
+        libfftw3-dev libopenblas-dev liblapack-dev libssl-dev \
+        python3 python3-numpy python3-pip time procps util-linux
+    python3 -m pip install --no-cache-dir --break-system-packages cmake==4.0.3
+    rm -rf /var/lib/apt/lists/*
+
+%environment
+    export LANG=C.UTF-8 LC_ALL=C.UTF-8
+    export PATH=/usr/local/cuda/bin:$PATH
+
+%help
+    Toolchain image for cluster/job.sh (ELMM Fortran vs. elmm-gpu comparison).

@@ -17,6 +17,7 @@ endif()
 option(ELMM_DOUBLE_PRECISION "Use double precision (default: single, as the ELMM release build)" OFF)
 option(ELMM_BUILD_TESTS "Build unit tests (Catch2)" ON)
 option(ELMM_LINEINFO "Add -lineinfo to CUDA code (profiling)" ON)
+option(ELMM_FAST_MATH "Compile CUDA code with --use_fast_math (FTZ, approximate div/sqrt/transcendentals)" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,6 +70,9 @@ target_compile_options(elmm_flags INTERFACE
   $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<BOOL:${ELMM_LINEINFO}>>:-lineinfo>)
 if(ELMM_DOUBLE_PRECISION)
   target_compile_definitions(elmm_flags INTERFACE ELMM_DOUBLE_PRECISION=1)
+endif()
+if(ELMM_FAST_MATH)
+  target_compile_options(elmm_flags INTERFACE $<$<COMPILE_LANGUAGE:CUDA>:--use_fast_math>)
 endif()
 
 add_subdirectory(src)

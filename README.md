@@ -15,6 +15,11 @@ and rejects anything else with an explicit error.
 | ELMM (gfortran 16, `-O3 -fopenmp`, single precision, 10 threads) | 142.6 s | 55.4 ms |
 | elmm-gpu on RTX 3060 Ti (development GPU) | 4.37 s | 1.73 ms (**~32×**) |
 
+The Fortran baseline above is a plain `-O3` build on a shared desktop. For a fair
+comparison on the target node, with ELMM's release flags (`--fast-fp`), see
+[cluster/README.md](cluster/README.md); it automates building and comparing both
+codes on a Slurm GPU node.
+
 The production target is an RTX PRO 6000 (Blackwell, sm_120). Its large L2 cache
 holds the whole working set of this case (~65 MB), so per-step costs there are
 dominated by kernel count and latency rather than DRAM bandwidth. The design below
@@ -37,6 +42,7 @@ Options:
 - `-DELMM_DOUBLE_PRECISION=ON` builds in double precision. ELMM's release build is
   single precision, and both GPUs have 1/64-rate FP64.
 - `-DFETCHCONTENT_SOURCE_DIR_POISSON_SOLVER=<checkout>` uses a local poisson-solver.
+- `-DELMM_FAST_MATH=ON` compiles the CUDA code with `--use_fast_math`.
 
 ## Run
 
@@ -80,7 +86,8 @@ src/
   solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching, outputs
 tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regression)
 cases/channel/                the ELMM `channel` example
-tools/                        reference-run script and VTK/statistics comparison tools
+tools/                        Fortran reference build/run, case overrides, comparison tools
+cluster/                      Slurm/Apptainer scripts comparing both codes on a GPU node
 docs/ANALYSIS.md              analysis of the ELMM code path and the mapping to the GPU kernels
 ```
 

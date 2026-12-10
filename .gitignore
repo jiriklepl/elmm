@@ -6,3 +6,5 @@ runs/
 .cache/
 __pycache__/
 output/
+results/
+*.sif

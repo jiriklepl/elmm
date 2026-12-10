@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Builds the Fortran reference ELMM (serial OpenMP build, like src/make_release)
+# with its bundled PoisFFT sources, without SCons.
+#
+# Usage: build_elmm_reference.sh --elmm DIR --poisfft DIR --out DIR
+#                                [--precision sp|dp] [--fast] [--jobs N]
+#   --fast  ELMM's release flags (SConstruct fast=yes lto=yes):
+#           -O3 -ffast-math -fno-protect-parens -funroll-loops -march=native -flto
+#           default: -O3 -march=native
+# Needs gfortran, gcc, FFTW (single, double, OpenMP), BLAS and LAPACK; extra
+# library directories can be given in LIBRARY_PATH.
+set -euo pipefail
+
+elmm="" poisfft="" out="" precision=sp fast=0 jobs="$(nproc)"
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --elmm) elmm="$2"; shift 2 ;;
+        --poisfft) poisfft="$2"; shift 2 ;;
+        --out) out="$2"; shift 2 ;;
+        --precision) precision="$2"; shift 2 ;;
+        --fast) fast=1; shift ;;
+        --jobs) jobs="$2"; shift 2 ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+done
+[[ -d "$elmm/src" && -d "$poisfft/src" && -n "$out" ]] || { echo "need --elmm, --poisfft and --out" >&2; exit 2; }
+[[ "$precision" == sp || "$precision" == dp ]] || { echo "precision must be sp or dp" >&2; exit 2; }
+
+FC="${FC:-gfortran}"
+CC="${CC:-gcc}"
+flags=(-cpp -fopenmp -ffree-line-length-0 -g -fbacktrace -DCUSTOMSB)
+if (( fast )); then
+    flags+=(-O3 -ffast-math -fno-protect-parens -funroll-loops -march=native -mtune=native -flto=auto)
+else
+    flags+=(-O3 -march=native -mtune=native)
+fi
+cflags=(-O3 -fopenmp)
+[[ "$precision" == dp ]] && { flags+=(-DDPREC); cflags+=(-DDPREC); }
+
+mkdir -p "$out/obj"
+obj="$(cd "$out/obj" && pwd)"
+flags+=("-J$obj" "-I$obj")
+src="$(cd "$elmm/src" && pwd)"
+psrc="$(cd "$poisfft/src" && pwd)"
+
+compile() {  # compile one unit; prints nothing on success
+    local f=$1
+    case "$f" in
+        P_*) "$FC" "${flags[@]}" -c "$psrc/${f#P_}.f90" -o "$obj/$f.o" ;;
+        rng_par_zig_c) "$CC" "${cflags[@]}" -c "$src/rng_par_zig_c.c" -o "$obj/$f.o" ;;
+        pthreads_c) "$CC" "${cflags[@]}" -c "$src/pthreads.c" -o "$obj/$f.o" ;;
+        lapack) "$FC" "${flags[@]}" -c "$src/lapack.f" -o "$obj/$f.o" ;;
+        alternate_ieee_isnan)  # SConstruct builds this one without optimisation
+            "$FC" $(printf '%s\n' "${flags[@]}" | grep -v -e '^-O' -e '^-flto' -e '^-ffast-math') \
+                -O0 -c "$src/$f.f90" -o "$obj/$f.o" ;;
+        geometricshapes)  # gfortran >= 15 rejects polymorphic results of pure functions (unused here)
+            sed -E 's/^  elemental function (Translation_Init|Scaling_Init|LinearTransform_Init)/  impure elemental function \1/' \
+                "$src/$f.f90" > "$obj/${f}_patched.f90"
+            "$FC" "${flags[@]}" -c "$obj/${f}_patched.f90" -o "$obj/$f.o" ;;
+        emptySB) "$FC" "${flags[@]}" -c "$src/../custom/emptySB.f90" -o "$obj/$f.o" ;;
+        *) "$FC" "${flags[@]}" -c "$src/$f.f90" -o "$obj/$f.o" ;;
+    esac
+}
+units=(P_customfftw3 P_precisions P_parameters P_fft P_poisfft P_main
+       dummy_par parameters numerical_operators rng_par_zig rng_par_zig_c stop lapack interpolation strings
+       lists alternate_ieee_isnan endianness freeunit arrayutilities tiling simplevtk limiters multigrid
+       multigrid2d large_scale_processes radiation diabatic_processes solarradiation wallmodels volumesources
+       areasources linesources pointsources puffs dummy_cgal_polyhedra elevationmodels geometricshapes
+       geometricshapes2d solidbodies immersedboundary turbinlet boundaries scalarboundaries scalar_advection
+       scalar_diffusion scalars filters subgrid_mixedtimescale subgrid pthreads_c pthreads frames_common frames
+       output_helpers vtkframes surfacemapframes vertical_profiles outputs poisson pressure initial advection
+       linearforcing sponge water_thermodynamics buoyant_gases dynamics advection_variable_z momentum_diffusion
+       tsteps main emptySB)
+
+# Module dependencies are resolved by compiling in passes: a unit whose modules
+# are not built yet fails and is retried in the next pass.
+pending=("${units[@]}")
+for pass in $(seq 1 20); do
+    failed=()
+    running=0
+    for f in "${pending[@]}"; do
+        { compile "$f" > "$obj/$f.log" 2>&1 || echo "$f" >> "$obj/failed.$pass"; } &
+        if (( ++running >= jobs )); then
+            wait -n || true
+            running=$((running - 1))
+        fi
+    done
+    wait
+    if [[ -f "$obj/failed.$pass" ]]; then
+        mapfile -t failed < "$obj/failed.$pass"
+        rm -f "$obj/failed.$pass"
+    fi
+    (( ${#failed[@]} == 0 )) && break
+    if (( ${#failed[@]} == ${#pending[@]} )); then
+        echo "build failed; units: ${failed[*]}" >&2
+        for f in "${failed[@]}"; do grep -m3 -i error "$obj/$f.log" >&2 || true; done
+        exit 1
+    fi
+    pending=("${failed[@]}")
+done
+
+objs=()
+for f in "${units[@]}"; do objs+=("$obj/$f.o"); done
+"$FC" "${flags[@]}" "${objs[@]}" -lblas -llapack -lfftw3_omp -lfftw3f_omp -lfftw3 -lfftw3f -lpthread -lstdc++ \
+    -o "$out/ELMM"
+echo "built $out/ELMM ($precision$( (( fast )) && echo ', fast flags'))"

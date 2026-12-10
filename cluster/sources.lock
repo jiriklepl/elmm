@@ -1,0 +1,8 @@
+# Sources needed to build both implementations without network access on the
+# worker. Format: name url commit.
+# poisson-solver and cxxopts must match the pins in ../CMakeLists.txt.
+elmm            https://bitbucket.org/LadaF/elmm.git             ddb426fca5b020216083f02a218292fea70c1df2
+PoisFFT         https://github.com/LadaF/PoisFFT.git             7e7ebcd75130553ef2cf58548ec519933a3d3426
+poisson-solver  https://github.com/jiriklepl/poisson-solver.git  110b0c6703337dafa3dfa49d1f9190adc602d64c
+VkFFT           https://github.com/DTolm/VkFFT.git               066a17c17068c0f11c9298d848c2976c71fad1c1
+cxxopts         https://github.com/jarro2783/cxxopts.git         44380e5a44706ab7347f400698c703eb2a196202
