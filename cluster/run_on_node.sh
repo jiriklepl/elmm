@@ -5,7 +5,7 @@
 #
 # Example (option names follow the fortran-abomination launcher):
 #   cluster/run_on_node.sh -p gpu-short -A kdss --steps 300 --case channel --precision dp \
-#       -c 32 --threads 32 --mem 0 --time 2:00:00 --fast-fp --grid 256x256x64 bw01
+#       --mem 0 --time 2:00:00 --fast-fp --grid 256x256x64 bw01
 #
 # On the submitting host it fills the source cache (needs git and network),
 # writes OUTPUT/job.sbatch and submits it. On the worker, cluster/job.sh builds
@@ -24,15 +24,16 @@ Comparison:
   --precision sp|dp       floating-point precision of both builds (default: sp)
   --grid NXxNYxNZ         override the cell counts (domain size is kept)
   --steps N               cap the number of time steps
-  --threads N             OpenMP threads of the Fortran run (default: --cpus);
-                          also selects the shared random initial field
+  --threads N|all         OpenMP threads of the Fortran run (default: all = one per
+                          allocated core); also selects the shared random initial field
   --repeats N             timing repetitions of both runs (default: 1)
-  --fast-fp               Fortran: ELMM release flags (-ffast-math ... -march=native -flto);
+  --fast-fp               Fortran: built as ELMM's own release build (src/make_release);
                           GPU: --use_fast_math
 Slurm:
   -p, --partition NAME    (presets: bw01 -> ffa-gpulab, hopper01 -> gpu-ffa-gpulab)
   -A, --account NAME
-  -c, --cpus N            cpus-per-task (default: 8)
+  -c, --cpus N|all        cpus-per-task (default: all = every CPU of the node, so that
+                          the Fortran baseline has the whole machine)
   --mem SIZE              memory (default: 32G; 0 = whole node)
   -t, --time HH:MM:SS     time limit (default: 01:00:00)
   --gpus N                (default: 1)
@@ -49,7 +50,7 @@ EOF
 }
 fail() { echo "ERROR: $*" >&2; exit 2; }
 
-node="" partition="" account="" cpus=8 mem=32G time_limit=01:00:00 gpus=1
+node="" partition="" account="" cpus=all mem=32G time_limit=01:00:00 gpus=1
 precision=sp grid="" steps="" threads="" repeats=1 fast=0 case_name=channel config=""
 runtime=auto sif="${SIF_FILE:-$repo/elmm-compare.sif}" cache="${CACHE_ROOT:-$repo/.cache}" output=""
 wait_job=1 interactive=0 dry_run=0
@@ -85,7 +86,28 @@ done
 [[ "$precision" == sp || "$precision" == dp ]] || fail "--precision must be sp or dp"
 [[ "$runtime" == auto || "$runtime" == apptainer || "$runtime" == native ]] || fail "bad --runtime"
 [[ -z "$grid" || "$grid" =~ ^[0-9]+[x,][0-9]+[x,][0-9]+$ ]] || fail "--grid must look like 256x256x64"
-threads="${threads:-$cpus}"
+
+# CPUs and physical cores of the node, as Slurm counts them ("CPUS CORES", empty if unknown).
+node_size() {
+    local c x y
+    read -r c x y _ < <(sinfo -h -N -n "$1" -o '%c %X %Y %Z' 2> /dev/null) || true
+    [[ "$c" =~ ^[0-9]+$ && "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]] || return 0
+    # Slurm's CPUs are hardware threads where it counts more of them than there are cores.
+    if (( c > x * y )); then echo "$c $((x * y))"; else echo "$c $c"; fi
+}
+if [[ "$cpus" == all || "${threads:-all}" == all ]]; then
+    read -r node_cpus node_cores < <(node_size "$node") || true
+    if [[ "$cpus" == all ]]; then
+        [[ -n "${node_cpus:-}" ]] || fail "cannot ask sinfo for the CPUs of $node; give -c N"
+        cpus="$node_cpus"
+    fi
+    if [[ "${threads:-all}" == all ]]; then
+        # one thread per core: all of the node's when the whole node is requested
+        if [[ -n "${node_cpus:-}" && "$cpus" == "$node_cpus" ]]; then threads="$node_cores"; else threads="$cpus"; fi
+    fi
+fi
+[[ "$cpus" =~ ^[1-9][0-9]*$ && "$threads" =~ ^[1-9][0-9]*$ ]] || fail "--cpus and --threads must be positive integers or 'all'"
+(( threads <= cpus )) || fail "--threads ($threads) exceeds --cpus ($cpus)"
 if [[ -z "$partition" ]]; then
     case "$node" in
         bw01) partition=ffa-gpulab ;;

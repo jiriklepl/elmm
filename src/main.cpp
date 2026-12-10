@@ -29,6 +29,7 @@ int main(int argc, char** argv) {
        cxxopts::value<std::string>()->default_value("aliased"))
     ("no-graphs", "launch kernels individually instead of CUDA graphs")
     ("no-output", "do not write output files")
+    ("profile", "time every kernel on the device and print a table (slows the time loop down)")
     ("q,quiet", "do not print per-step lines")
     ("d,device", "CUDA device index", cxxopts::value<int>()->default_value("0"))
     ("h,help", "print help");
@@ -60,6 +61,7 @@ int main(int argc, char** argv) {
     opt.stg_dt_aliased = stg_dt == "aliased";
     opt.use_graphs = !args.count("no-graphs");
     opt.write_outputs = !args.count("no-output");
+    opt.profile = args.count("profile") > 0;
     opt.quiet = args.count("quiet") > 0;
 
     std::printf(" Reading parameters...\n");
@@ -77,6 +79,7 @@ int main(int argc, char** argv) {
     std::printf(" Initialization wall clock time: %.2f s\n", s.init_seconds);
     std::printf(" Total wall clock time for time steps: %.6f s (%ld steps, %.1f us/step)\n", s.wall_seconds, s.steps,
                 s.steps ? 1e6 * s.wall_seconds / double(s.steps) : 0.0);
+    sim.print_profile();
     return s.status == 3 ? 2 : 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "Error: %s\n", e.what());

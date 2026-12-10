@@ -61,6 +61,7 @@ build/src/elmm-gpu -c cases/channel -o out/ --max-steps 100 -q
 | `--stg-dt aliased\|dtmin` | time step of the initial turbulence generator (see [ELMM quirks](#elmm-quirks-reproduced-on-purpose)) |
 | `--no-graphs` | launch kernels individually instead of CUDA graphs (debugging) |
 | `--no-output`, `-q` | benchmarking: no files, no per-step lines |
+| `--profile` | print the device time of each kernel group per step (sampled every 8th step; the loop itself gets slower) |
 
 Output files have the same names and byte layout as ELMM's: `out.vtk`, `U/V/W.vtk`,
 `avg.vtk`, `U/V/Wavg.vtk`, `frame-<label>-<n>.vtk`, `frame-<label>-times.txt`,

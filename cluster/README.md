@@ -29,10 +29,13 @@ The option names follow the `fortran-abomination` launcher:
 
 ```bash
 cluster/run_on_node.sh -p gpu-short -A kdss --steps 300 --case channel --precision dp \
-    -c 32 --threads 32 --mem 0 --time 2:00:00 --fast-fp bw01
+    --mem 0 --time 2:00:00 --fast-fp bw01
 cluster/run_on_node.sh -p gpu-short -A kdss --steps 300 --case channel --precision sp \
-    -c 32 --threads 32 --mem 0 --time 2:00:00 --fast-fp --grid 256x256x64 bw01
+    --mem 0 --time 2:00:00 --fast-fp --grid 256x256x64 bw01
 ```
+
+Without `-c` and `--threads` the job takes every CPU of the node and the Fortran run
+gets one thread per core, so that the baseline has the whole machine.
 
 `--help` lists all options. The main ones:
 
@@ -41,8 +44,9 @@ cluster/run_on_node.sh -p gpu-short -A kdss --steps 300 --case channel --precisi
 | `--precision sp\|dp` | precision of *both* builds (default `sp`, like ELMM's release build) |
 | `--grid NXxNYxNZ` | override the cell counts; the domain size stays as configured |
 | `--steps N` | cap the number of time steps of both runs |
-| `--threads N` | OpenMP threads of the Fortran run (default: `-c`). It also selects the random initial field, which elmm-gpu reproduces with `--rng-threads N`. |
-| `--fast-fp` | Fortran built with ELMM's release flags (`-O3 -ffast-math -fno-protect-parens -funroll-loops -march=native -flto`), GPU with `--use_fast_math`. Without it: `-O3 -march=native`, and IEEE-accurate CUDA math. |
+| `-c N\|all` | CPUs of the job (default `all`: every CPU of the node, asked from `sinfo`) |
+| `--threads N\|all` | OpenMP threads of the Fortran run (default `all`: one per allocated core). It also selects the random initial field, which elmm-gpu reproduces with `--rng-threads N`. |
+| `--fast-fp` | Fortran built as ELMM's own release build (`src/make_release`: `-O5 -ffast-math -fno-protect-parens -funroll-loops -march=native -mtune=native -flto`), GPU with `--use_fast_math`. Without it: `-O3 -march=native`, and IEEE-accurate CUDA math. |
 | `--repeats N` | run both codes N times; the report uses the median loop time |
 | `--config DIR` | any ELMM case directory within the supported subset (see the top-level README) |
 | `--no-wait`, `--interactive`, `--dry-run` | submission mode; `--dry-run` only prints the job script |
@@ -51,14 +55,23 @@ Results go to `results/NODE-TIMESTAMP-…/` unless `-o DIR` is given:
 
 - `summary.txt` — step counts, loop times and speedup, and per-field relative L2 and
   max errors. The verdict is PASS when both runs took the same number of steps and
-  every field's rel. L2 error is ≤ 1 %.
+  every field's rel. L2 error is ≤ 1 %. It ends with the GPU kernel profile (device
+  time per kernel group and step) from a separate short `elmm-gpu --profile` run.
 - `report.json` — the same in machine-readable form, plus the node, GPU architecture
   and source revisions.
 - `case/` (the configuration both runs used), `fortran/runN/`, `gpu/runN/` (outputs and
   logs) and `slurm-JOBID.out`.
 
-The Fortran run is pinned with `OMP_PROC_BIND=close` and `OMP_PLACES=cores` unless
-these variables are already set.
+The Fortran run is ELMM as its authors build and run it, as far as the scripts can
+tell:
+- with `--fast-fp`, the compiler command lines are those of ELMM's SConstruct for
+  `make_release` (checked against `scons -n`), including its per-file exceptions;
+- the sources are unchanged. Only a compiler that rejects `geometricshapes.f90`
+  (gfortran ≥ 15) gets a copy with three functions declared `impure`; the build says so;
+- `OMP_SCHEDULE` is unset. ELMM leaves the schedule of its loops to that variable
+  (`schedule(runtime)`), so they run with the OpenMP runtime's default;
+- threads are pinned, one per core (`OMP_PROC_BIND=close`, `OMP_PLACES=cores`), and
+  their number is fixed (`OMP_DYNAMIC=FALSE`).
 
 Both programs report the wall time of their time loop ("Total wall clock time for
 time steps"). The speedup compares those, not process times: initialization and the

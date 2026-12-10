@@ -18,11 +18,95 @@ double seconds_since(Clock::time_point t0) {
 }
 }  // namespace
 
+// Device time of each kernel group of a time step (--profile). While a step is
+// captured into its CUDA graph, an event record is added after each group. The
+// graphs then run as usual in short batches, and after each batch the events
+// give the durations within its last step.
+class StepProfiler {
+ public:
+  StepProfiler() {
+    for (auto& e : ev_) CUDA_CHECK(cudaEventCreate(&e));
+  }
+  ~StepProfiler() {
+    for (auto& e : ev_) cudaEventDestroy(e);
+  }
+  void begin(cudaStream_t s) {
+    n_ = 0;
+    record(ev_[0], s);
+  }
+  // everything queued since the previous mark belongs to `label`
+  void mark(const char* label, cudaStream_t s) {
+    if (n_ >= kMaxMarks) throw std::runtime_error("StepProfiler: too many marks");
+    label_[n_] = label;
+    record(ev_[++n_], s);
+  }
+  // after a step has run and the stream has been synchronised
+  void collect(bool count) {
+    for (int m = 0; m < n_ && count; ++m) {
+      float ms = 0;
+      CUDA_CHECK(cudaEventElapsedTime(&ms, ev_[m], ev_[m + 1]));
+      auto row = std::find_if(rows_.begin(), rows_.end(), [&](const Row& r) { return r.label == label_[m]; });
+      if (row == rows_.end()) row = rows_.insert(rows_.end(), Row{label_[m], 0, 0.0});
+      row->launches += 1;
+      row->ms += ms;
+    }
+    steps_ += count;
+  }
+  void print(double field_mb) const {
+    double total = 0;
+    for (const Row& r : rows_) total += r.ms;
+    if (steps_ == 0) return;
+    std::printf(" Kernel profile: device time of %ld sampled steps (every %dth), one field = %.2f MB\n", steps_,
+                kBatch, field_mb);
+    std::printf("   %-12s %10s %12s %12s %7s\n", "kernels", "per step", "us each", "us/step", "share");
+    for (const Row& r : rows_)
+      std::printf("   %-12s %10.1f %12.2f %12.2f %6.1f%%\n", r.label, double(r.launches) / double(steps_),
+                  1e3 * r.ms / double(r.launches), 1e3 * r.ms / double(steps_), 100 * r.ms / total);
+    std::printf("   %-12s %10s %12s %12.2f\n", "total", "", "", 1e3 * total / double(steps_));
+  }
+  static constexpr int kBatch = 8;  // steps per sample: the sampled step follows busy ones
+
+ private:
+  // Stream capture drops cudaEventRecord, so the event node is added to the
+  // graph being captured by hand, after everything captured so far.
+  static void record(cudaEvent_t e, cudaStream_t s) {
+    cudaStreamCaptureStatus status;
+    cudaGraph_t graph;
+    const cudaGraphNode_t* deps;
+    std::size_t ndeps;
+#if CUDART_VERSION >= 13000
+    CUDA_CHECK(cudaStreamGetCaptureInfo(s, &status, nullptr, &graph, &deps, nullptr, &ndeps));
+#else
+    CUDA_CHECK(cudaStreamGetCaptureInfo(s, &status, nullptr, &graph, &deps, &ndeps));
+#endif
+    if (status != cudaStreamCaptureStatusActive) throw std::runtime_error("StepProfiler: stream is not capturing");
+    cudaGraphNode_t node;
+    CUDA_CHECK(cudaGraphAddEventRecordNode(&node, graph, deps, ndeps, e));
+#if CUDART_VERSION >= 13000
+    CUDA_CHECK(cudaStreamUpdateCaptureDependencies(s, &node, nullptr, 1, cudaStreamSetCaptureDependencies));
+#else
+    CUDA_CHECK(cudaStreamUpdateCaptureDependencies(s, &node, 1, cudaStreamSetCaptureDependencies));
+#endif
+  }
+  static constexpr int kMaxMarks = 32;
+  struct Row {
+    const char* label;
+    long launches;
+    double ms;
+  };
+  cudaEvent_t ev_[kMaxMarks + 1];
+  const char* label_[kMaxMarks];
+  int n_ = 0;
+  long steps_ = 0;
+  std::vector<Row> rows_;
+};
+
 Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) {
   if (opt_.max_steps >= 0) cfg_.ts.max_steps = opt_.max_steps;
   if (opt_.end_time >= 0) cfg_.ts.end_time = opt_.end_time;
   if (int(cfg_.frames.size()) > kMaxFrameDomains) throw std::runtime_error("too many frame domains");
   opt_.batch = std::max(1, opt_.batch);
+  if (opt_.profile) opt_.use_graphs = true;
 
   grid_ = HostGrid::make(cfg_);
   gp_ = grid_.p;
@@ -174,6 +258,7 @@ void Simulation::initialize() {
   stream_.sync();
   drain(false);
 
+  if (opt_.profile) prof_ = std::make_unique<StepProfiler>();
   if (opt_.use_graphs) build_graphs();
   stats_.init_seconds = seconds_since(t0);
 }
@@ -203,25 +288,38 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
   StepState* st = st_.get();
   Vel in = vel(parity), out = vel(1 - parity);
   const Vel adv = tmp3(adv_), advf = tmp3(advf_), tend = tmp3(tend_);
+  const auto mark = [&](const char* label) {
+    if (prof_) prof_->mark(label, s);
+  };
 
   launch_begin_step(st, s);
+  mark("begin_step");
   for (int stage = 1; stage <= 3; ++stage) {
     // SubgridStresses + advection (+ TimeStepLength before the first stage)
     launch_stage_prologue(gp_, pp_, in, adv, nu_.get(), wm_, true, stage == 1, st, s);
+    mark("prologue");
     // Convection (explicit filter) + OtherTerms
-    if (pp_.filter) launch_filter_xy(gp_, adv, advf, st, s);
+    if (pp_.filter) {
+      launch_filter_xy(gp_, adv, advf, st, s);
+      mark("filter_xy");
+    }
     MomentumArgs m{in, adv, advf, nu_.get(), pr_.get(), wm_, tend, out};
     launch_momentum(gp_, pp_, m, stage, st, s);
+    mark("momentum");
     // PressureCorrection
     launch_divergence(gp_, out, rhs_.get(), stage, st, s);
+    mark("divergence");
     poisson_->solve(phi_.get(), rhs_.get(), s);
+    mark("poisson");
     launch_projection(gp_, out, pr_.get(), phi_.get(), stage, true, st, s);
+    mark("projection");
     std::swap(in, out);  // exchange_alloc(U, U2)
   }
   // time advance + OutTStep
   launch_end_step(gp_, pr_.get(), wm_, st, ts_.get(), ts_cap_, frames_, true, s);
   if (cfg_.averaging()) launch_accumulate_averages(gp_, in, pr_.get(), tmp3(avg_), pr_avg_.get(), st, s);
   launch_frames(gp_, in, pr_.get(), frames_, st, s);
+  mark("step_end");
 }
 
 void Simulation::build_graphs() {
@@ -229,6 +327,7 @@ void Simulation::build_graphs() {
     cudaGraph_t g;
     CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
     try {
+      if (prof_) prof_->begin(stream_);
       enqueue_step(parity, stream_);
     } catch (...) {
       cudaStreamEndCapture(stream_, &g);
@@ -247,6 +346,10 @@ void Simulation::launch_batch(int n) {
     if (opt_.use_graphs) CUDA_CHECK(cudaGraphLaunch(graph_[parity], stream_));
     else enqueue_step(parity, stream_);
   }
+}
+
+void Simulation::print_profile() const {
+  if (prof_) prof_->print(double(gp_.L.size) * sizeof(real) / 1e6);
 }
 
 void Simulation::drain(bool print) {
@@ -308,8 +411,11 @@ void Simulation::run() {
     const StepState& s = st_host_[0];
     long n = std::min<long>(opt_.batch, s.max_steps - s.step);
     if (s.step > 0 && s.dt > 0) n = std::min<long>(n, long((s.end_time - s.time) / double(s.dt)) + 2);
+    if (prof_) n = std::min<long>(n, StepProfiler::kBatch);
     launch_batch(int(std::max<long>(n, 1)));
     drain(true);
+    // the events hold the timestamps of the last step of the batch
+    if (prof_) prof_->collect(s.step > StepProfiler::kBatch && !s.stop);
   }
   stats_.wall_seconds = seconds_since(t0);
   stats_.steps = st_host_[0].step;

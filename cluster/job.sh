@@ -89,7 +89,10 @@ python3 "$repo/tools/make_case.py" "${case_args[@]}"
 # ---- runs ----
 # ELMM's random initial field depends on its OpenMP thread count; elmm-gpu
 # reproduces it with --rng-threads, so both start from the same state.
-export OMP_NUM_THREADS="$threads" OMP_PROC_BIND="${OMP_PROC_BIND:-close}" OMP_PLACES="${OMP_PLACES:-cores}"
+# ELMM leaves the schedule of its loops to OMP_SCHEDULE; unset means the OpenMP
+# runtime's default (dynamic in libgomp), as in a plain run of ELMM.
+unset OMP_SCHEDULE
+export OMP_NUM_THREADS="$threads" OMP_DYNAMIC=FALSE OMP_PROC_BIND=close OMP_PLACES=cores
 ref_logs=() gpu_logs=()
 for r in $(seq 1 "$repeats"); do
     rdir="$out/fortran/run$r"
@@ -110,11 +113,20 @@ for r in $(seq 1 "$repeats"); do
     grep "Total wall clock time for time steps" "$gdir_run/log.txt" || true
 done
 
+# ---- where the GPU time goes (a separate short run; profiling slows the loop down) ----
+log "GPU kernel profile"
+"$gdir/src/elmm-gpu" -c "$out/case" -o "$out/gpu/profile-output" --rng-threads "$threads" -q --no-output --profile \
+    > "$out/gpu/profile.log" 2>&1 || { tail -5 "$out/gpu/profile.log"; exit 1; }
+sed -n '/Kernel profile/,$p' "$out/gpu/profile.log" > "$out/gpu/profile.txt"
+
 # ---- comparison ----
 meta="$(printf '{"node":"%s","gpu_arch":"sm_%s","case":"%s","grid":"%s","steps":"%s","threads":%s,"fast_fp":%s,"repeats":%s,"elmm_rev":"%s","elmm_gpu_rev":"%s"}' \
     "${SLURMD_NODENAME:-$(hostname)}" "$cc" "$case_dir" "$grid" "$steps" "$threads" "$fast" "$repeats" "$elmm_rev" \
     "$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)")"
 log "comparing outputs of run 1"
+status=0
 python3 "$repo/tools/compare_runs.py" --ref "$out/fortran/run1/output" --gpu "$out/gpu/run1/output" \
     --ref-logs "${ref_logs[@]}" --gpu-logs "${gpu_logs[@]}" --precision "$precision" \
-    --json "$out/report.json" --meta "$meta" | tee "$out/summary.txt"
+    --json "$out/report.json" --meta "$meta" | tee "$out/summary.txt" || status=$?
+tee -a "$out/summary.txt" < "$out/gpu/profile.txt"
+exit "$status"

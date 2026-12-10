@@ -24,6 +24,7 @@ struct RunOptions {
   bool use_graphs = true;     // capture whole time steps as CUDA graphs
   bool quiet = false;         // suppress per-step console lines
   bool write_outputs = true;
+  bool profile = false;       // time each kernel of every step on the device (slower; see StepProfiler)
 };
 
 struct RunStats {
@@ -34,6 +35,8 @@ struct RunStats {
   int status = 0;
 };
 
+class StepProfiler;
+
 class Simulation {
  public:
   Simulation(const Config& c, const RunOptions& o);
@@ -41,6 +44,7 @@ class Simulation {
 
   void initialize();  // initial conditions + t=start outputs
   void run();         // time integration with batched graph launches
+  void print_profile() const;  // per-kernel device times (with RunOptions::profile)
   void finalize();    // final output files
   const RunStats& stats() const { return stats_; }
 
@@ -89,6 +93,7 @@ class Simulation {
   DeviceBuffer<TimeSeriesSample> ts_;
   PinnedBuffer<TimeSeriesSample> ts_host_;
   long ts_drained_ = 0;
+  std::unique_ptr<StepProfiler> prof_;
   std::vector<TimeSeriesSample> series_;
   FrameSet frames_{};
   std::vector<DeviceBuffer<real>> frame_data_;

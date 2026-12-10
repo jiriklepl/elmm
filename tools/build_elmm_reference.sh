@@ -4,9 +4,16 @@
 #
 # Usage: build_elmm_reference.sh --elmm DIR --poisfft DIR --out DIR
 #                                [--precision sp|dp] [--fast] [--jobs N]
-#   --fast  ELMM's release flags (SConstruct fast=yes lto=yes):
-#           -O3 -ffast-math -fno-protect-parens -funroll-loops -march=native -flto
-#           default: -O3 -march=native
+#   --fast  the flags of ELMM's own release build, src/make_release
+#           (scons lto=yes fast=yes openmp=yes customSB=yes):
+#             Fortran and link: -O5 -ffast-math -fno-protect-parens -funroll-loops
+#                               -march=native -mtune=native -fopenmp -flto -fbacktrace -g
+#             C:                -O3 -fopenmp -flto
+#           default: -O3 -march=native -mtune=native, without -ffast-math and LTO
+#                    (for comparisons at rounding level)
+# The per-file exceptions of the SConstruct are kept. Sources are compiled
+# unchanged; only if the compiler rejects geometricshapes.f90 (gfortran >= 15),
+# a copy with three functions declared impure is used.
 # Needs gfortran, gcc, FFTW (single, double, OpenMP), BLAS and LAPACK; extra
 # library directories can be given in LIBRARY_PATH.
 set -euo pipefail
@@ -28,14 +35,25 @@ done
 
 FC="${FC:-gfortran}"
 CC="${CC:-gcc}"
-flags=(-cpp -fopenmp -ffree-line-length-0 -g -fbacktrace -DCUSTOMSB)
+# The command lines below are those that `scons -n lto=yes fast=yes openmp=yes
+# customSB=yes` prints for ELMM's SConstruct (with -flto=auto for -flto=<cpus>).
 if (( fast )); then
-    flags+=(-O3 -ffast-math -fno-protect-parens -funroll-loops -march=native -mtune=native -flto=auto)
+    # -O5 is the SConstruct's spelling; GCC reads every level above 3 as -O3
+    opt=(-O5 -ffast-math -fno-protect-parens -funroll-loops -march=native -mtune=native -fopenmp -flto=auto)
+    cflags=(-O3 -fopenmp -flto=auto)
 else
-    flags+=(-O3 -march=native -mtune=native)
+    opt=(-O3 -march=native -mtune=native -fopenmp)
+    cflags=(-O3 -fopenmp)
 fi
-cflags=(-O3 -fopenmp)
-[[ "$precision" == dp ]] && { flags+=(-DDPREC); cflags+=(-DDPREC); }
+if (( fast )) && [[ "$("$FC" -dumpversion | cut -d. -f1)" != "$("$CC" -dumpversion | cut -d. -f1)" ]]; then
+    # link-time optimization cannot mix the formats of two GCC versions
+    echo "note: $CC and $FC are different GCC versions; the two C sources are compiled without -flto" >&2
+    cflags=(-O3 -fopenmp)
+fi
+prec=()
+[[ "$precision" == dp ]] && prec=(-DDPREC)
+flags=(-cpp "${opt[@]}" "${prec[@]}" -fbacktrace -g -DCUSTOMSB)
+cflags+=("${prec[@]}")
 
 mkdir -p "$out/obj"
 obj="$(cd "$out/obj" && pwd)"
@@ -50,15 +68,17 @@ compile() {  # compile one unit; prints nothing on success
         rng_par_zig_c) "$CC" "${cflags[@]}" -c "$src/rng_par_zig_c.c" -o "$obj/$f.o" ;;
         pthreads_c) "$CC" "${cflags[@]}" -c "$src/pthreads.c" -o "$obj/$f.o" ;;
         lapack) "$FC" "${flags[@]}" -c "$src/lapack.f" -o "$obj/$f.o" ;;
-        alternate_ieee_isnan)  # SConstruct builds this one without optimisation
+        alternate_ieee_isnan)  # the SConstruct drops -O*, -flto* and -ffast-math for this one
             local plain=()
             mapfile -t plain < <(printf '%s\n' "${flags[@]}" | grep -v -e '^-O' -e '^-flto' -e '^-ffast-math')
-            "$FC" "${plain[@]}" -O0 -c "$src/$f.f90" -o "$obj/$f.o" ;;
+            "$FC" "${plain[@]}" -c "$src/$f.f90" -o "$obj/$f.o" ;;
         geometricshapes)  # gfortran >= 15 rejects polymorphic results of pure functions (unused here)
+            "$FC" "${flags[@]}" -c "$src/$f.f90" -o "$obj/$f.o" && return 0
             sed -E 's/^  elemental function (Translation_Init|Scaling_Init|LinearTransform_Init)/  impure elemental function \1/' \
                 "$src/$f.f90" > "$obj/${f}_patched.f90"
-            "$FC" "${flags[@]}" -c "$obj/${f}_patched.f90" -o "$obj/$f.o" ;;
+            "$FC" "${flags[@]}" -c "$obj/${f}_patched.f90" -o "$obj/$f.o" && touch "$obj/$f.patched" ;;
         emptySB) "$FC" "${flags[@]}" -c "$src/../custom/emptySB.f90" -o "$obj/$f.o" ;;
+        momentum_diffusion) "$FC" "${flags[@]}" -ffree-line-length-0 -c "$src/$f.f90" -o "$obj/$f.o" ;;
         *) "$FC" "${flags[@]}" -c "$src/$f.f90" -o "$obj/$f.o" ;;
     esac
 }
@@ -102,6 +122,7 @@ done
 
 objs=()
 for f in "${units[@]}"; do objs+=("$obj/$f.o"); done
-"$FC" "${flags[@]}" "${objs[@]}" -lblas -llapack -lfftw3_omp -lfftw3f_omp -lfftw3 -lfftw3f -lpthread -lstdc++ \
+"$FC" "${opt[@]}" "${objs[@]}" -lblas -llapack -lfftw3_omp -lfftw3f_omp -lfftw3 -lfftw3f -lpthread -lstdc++ \
     -o "$out/ELMM"
-echo "built $out/ELMM ($precision$( (( fast )) && echo ', fast flags'))"
+echo "built $out/ELMM ($precision$( (( fast )) && echo ', release flags')$(
+    [[ -f "$obj/geometricshapes.patched" ]] && echo ', geometricshapes.f90 patched for this compiler'))"
