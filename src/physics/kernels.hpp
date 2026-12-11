@@ -27,33 +27,96 @@ struct CVel {
 
 struct PhysicsParams {
   real nu_mol = 0;
-  real sgs_C = 0;    // (C_sigma * filter width)^2, 0 = no subgrid model
+  int sgs = 0;       // SgsModel numbering: 0 none, 1 Smagorinsky, 2 sigma, 3 Vreman
+  real sgs_C = 0;    // sigma, Smagorinsky: (C * filter width)^2; Vreman: C * filter_ratio^2
   int filter = 0;    // explicit filtering of the advection term (Filter3ord)
+  int advection = 4; // advection_method: 0 none, 2 CD2 (skew), 4 CD4div, 5 CD2 divergence, 6 CD2 advective
   real coriolis = 0;
   real pr_grad_x = 0, pr_grad_y = 0;  // imposed mean pressure gradients (kinematic)
+  const real* pr_grad_profile_x = nullptr;  // per level k (index k-1), replaces pr_grad_x when set
+  const real* pr_grad_profile_y = nullptr;
   real wm_dist_uv_bottom = 0, wm_dist_uv_top = 0;  // distance of first U/V point from the wall
   real wm_z0_bottom = 0, wm_z0_top = 0;
+  real wm_tflux_bottom = 0, wm_tflux_top = 0;  // surface temperature flux of the wall points (Monin-Obukhov)
+  // buoyancy (BuoyancyForce): 0 none, 1 temperature, 2 virtual temperature with moisture
+  int buoyancy = 0;
+  real grav_acc = 0, temperature_ref = 0;
+  // scalar transport
+  int n_scalars = 0;   // temperature and/or moisture fields carried
+  int scalar_wall = 0; // update u* of the scalar wall points (surface outputs, profiles)
+  real diff_mol = 0;   // molecular diffusivity (nu / Prandtl)
 };
 
-// Wall-model state on the z walls: 4 planes of nx*ny values:
-// 0 = U bottom, 1 = U top, 2 = V bottom, 3 = V top.
+// Wall-model state on the z walls, planes of nx*ny values.
+// ustar: 0 = U bottom, 1 = U top, 2 = V bottom, 3 = V top (momentum points),
+//        4 = scalar points bottom, 5 = top (WMPoints, used by the surface outputs).
+// flux:  0..3 as ustar (wall stress added to the momentum tendency).
 struct WallModel {
-  real* ustar;  // persistent friction velocity (initial guess of the next solve)
-  real* flux;   // wall stress flux added to the momentum tendency
+  real* ustar;
+  real* flux;
   int nxy;
+};
+
+// Boundary condition of a scalar on one z side (CommonBase in scalarboundaries.f90).
+struct ScalarSide {
+  int type = 0;       // 4 Dirichlet, 5 Neumann, 6 constant flux, otherwise zero-gradient mirror
+  real value = 0;     // side value / gradient / flux
+  real d[3] = {0, 0, 0};  // distances of the 3 ghost layers from the first interior point (Neumann, flux)
+  real wall_flux = 0; // flux into the first cell from wall-model points (already divided by dz), 0 = none
+  bool wall_points = false;  // wall-model points on this side (adds div(U) * scalar, DivergenceWM)
+};
+
+// Transported scalars (temperature = 0, moisture = 1 when both are present).
+struct ScalarFields {
+  int n = 0;
+  real* flux_profile = nullptr;  // [scalar][level] sums of the advective z fluxes (stage 3), or nullptr
+  real* in[2] = {nullptr, nullptr};    // value at the stage start (ghosts filled by launch_scalar_bounds)
+  real* out[2] = {nullptr, nullptr};   // value at the stage end (interior)
+  real* tend[2] = {nullptr, nullptr};  // advection + diffusion tendency, kept between stages
+  ScalarSide bottom[2], top[2];
+  const real* tdiff = nullptr;          // turbulent diffusivity (1 ghost layer)
 };
 
 struct FrameDesc {
   int direction;  // 1 x, 2 y, 3 z (normal of the slice)
   int index;      // cell index of the slice
   int capacity;   // ring capacity (frames)
-  real* data;     // capacity * 4 * plane values: p, then (u,v,w) interleaved
+  int nvalues;    // values per point: p, [temperature], [moisture], u, v, w
+  bool temperature, moisture;
+  real* data;     // capacity * nvalues * plane values: p, T, q, then (u,v,w) interleaved
   double* times;  // capacity
 };
 
 struct FrameSet {
   int n = 0;
   FrameDesc f[kMaxFrameDomains];
+};
+
+// ---- vertical profiles (vertical_profiles.f90, outputs.f90 BLProfiles,
+// StressProfiles, FluxSGSProfiles): horizontal sums per level k = 0..nz+1 ----
+enum ProfileQuantity : int {
+  kProfU, kProfV, kProfUU, kProfVV, kProfWW, kProfUUsgs, kProfVVsgs, kProfWWsgs, kProfTKEsgs, kProfDissip,
+  kProfTemp, kProfTT, kProfTempFl, kProfTempFlSgs, kProfTempFlVisc,
+  kProfMoist, kProfMM, kProfMoistFl, kProfMoistFlSgs, kProfMoistFlVisc,
+  kProfUW, kProfUWsgs, kProfVW, kProfVWsgs, kProfUZvisc, kProfVZvisc,
+  kNumProfileQuantities
+};
+
+struct ProfileBuffers {
+  int nlev = 0;                 // nz + 2 (levels 0..nz+1)
+  real* cur = nullptr;          // [quantity][level] sums of the current step
+  real* adv_flux = nullptr;     // [2][level] advective scalar fluxes (temperature, moisture) of the last stage
+  real tke_width = 0;           // Ck * filter width (subgrid TKE estimate)
+  real ground_tflux = 0, ground_mflux = 0;  // fluxes of the bottom wall points
+  int n_ground = 0;             // number of bottom wall points
+  // time-averaged windows (average_profiles and running_average_profiles)
+  int n_windows = 0;
+  const double* win_start = nullptr;  // in `real` precision, as ELMM stores them
+  const double* win_end = nullptr;
+  real* win = nullptr;          // [window][quantity][level]
+  // instantaneous profiles
+  int inst_capacity = 0;
+  real* inst_ring = nullptr;    // [slot][quantity][level]
 };
 
 // ---- time stepping control --------------------------------------------------
@@ -67,12 +130,15 @@ void launch_end_step(const GridParams& gp, const real* pr, const WallModel& wm, 
 // Fused stage prologue: sigma viscosity (+ BoundViscosity), wall-model fluxes and,
 // optionally, the 4th-order advection tendency (with ghosts) and the CFL-based
 // time-step length (stage 1). All only need the stage-start velocity.
-void launch_stage_prologue(const GridParams& gp, const PhysicsParams& pp, CVel u, Vel adv, real* nu, WallModel wm,
-                           bool advection, bool time_step, StepState* st, cudaStream_t s);
+// Optional outputs of the prologue: the turbulent diffusivity of the scalars.
+void launch_stage_prologue(const GridParams& gp, const PhysicsParams& pp, CVel u, Vel adv, real* nu, real* tdiff,
+                           WallModel wm, bool advection, bool time_step, StepState* st, cudaStream_t s);
 void launch_filter_xy(const GridParams& gp, CVel adv, Vel filtered, const StepState* st, cudaStream_t s);
 
 struct MomentumArgs {
   CVel u;          // velocity at the stage start (with ghosts)
+  const real* temperature = nullptr;  // at the stage start (buoyancy)
+  const real* moisture = nullptr;
   CVel adv;        // advection tendency (with ghosts, for the z-filter halo)
   CVel adv_xy;     // xy-filtered advection tendency (interior)
   const real* nu;  // viscosity (with 1 ghost layer)
@@ -84,20 +150,44 @@ struct MomentumArgs {
 void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const MomentumArgs& a, int stage,
                      const StepState* st, cudaStream_t s);
 
+// ---- scalars (scalars.f90 ScalarRK3) ------------------------------------------
+// Ghost cells of the stage-start scalars (BoundTemperature / BoundMoisture).
+void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const StepState* st, cudaStream_t s);
+// Advection (kappa scheme with flux limiter), diffusion, wall fluxes and the RK3 update.
+void launch_scalar_update(const GridParams& gp, const PhysicsParams& pp, CVel u, const ScalarFields& sf, int stage,
+                          const StepState* st, cudaStream_t s);
+
 // ---- pressure ---------------------------------------------------------------
 // stage 1..3: dt2 = 2*alpha(stage)*dt; stage 0: dt2 = 1 (initial projection)
 void launch_divergence(const GridParams& gp, CVel u, real* rhs, int stage, const StepState* st, cudaStream_t s);
 void launch_projection(const GridParams& gp, Vel u, real* pr, const real* phi, int stage, bool velocity_ghosts,
                        const StepState* st, cudaStream_t s);
 
+// ---- surface outputs and profiles ---------------------------------------------
+// ComputeViscsWM as OutTStep calls it (with profiles): u* of the scalar wall
+// points from the end-of-step velocity and the wall-model viscosity of their
+// cells (with `ghosts`, also BoundViscosity's copies, as in InitialConditions).
+void launch_scalar_wall_points(const GridParams& gp, const PhysicsParams& pp, CVel u, real* nu, WallModel wm,
+                               bool ghosts, const StepState* st, cudaStream_t s);
+// Horizontal sums of the profile quantities of the current state.
+void launch_profile_sums(const GridParams& gp, const PhysicsParams& pp, CVel u, const real* nu, const real* tdiff,
+                         const real* temperature, const real* moisture, const ProfileBuffers& pb,
+                         const StepState* st, cudaStream_t s);
+// Profile TimeStep: time-averaged windows and the instantaneous-profile ring.
+void launch_profile_accumulate(const ProfileBuffers& pb, const StepState* st, cudaStream_t s);
+
 // ---- helpers ----------------------------------------------------------------
 void launch_fill_velocity_ghosts(const GridParams& gp, Vel u, cudaStream_t s);
+// Free-slip walls: copies the first ghost layer of the velocity-like fields
+// outwards (store_with_ghosts writes one image per axis). No-op otherwise.
+void launch_replicate_ghosts(const GridParams& gp, Vel u, const StepState* st, cudaStream_t s);
 void launch_fill_scalar(real* f, long n, real value, cudaStream_t s);
 
 // ---- outputs ----------------------------------------------------------------
-void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, Vel avg, real* pr_avg,
-                                const StepState* st, cudaStream_t s);
-void launch_frames(const GridParams& gp, CVel u, const real* pr, const FrameSet& frames, const StepState* st,
-                   cudaStream_t s);
+// Scalars (temperature, moisture) and their averages are optional (nullptr).
+void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, const real* const scalars[2], Vel avg,
+                                real* pr_avg, real* const scalar_avg[2], const StepState* st, cudaStream_t s);
+void launch_frames(const GridParams& gp, CVel u, const real* pr, const real* temperature, const real* moisture,
+                   const FrameSet& frames, const StepState* st, cudaStream_t s);
 
 }  // namespace elmm

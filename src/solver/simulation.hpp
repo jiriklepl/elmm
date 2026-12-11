@@ -51,12 +51,17 @@ class Simulation {
   // ---- access for tests / tools ----
   const HostGrid& grid() const { return grid_; }
   HostField download_u(int comp) const;  // current velocity component
+  HostField download_scalar(int kind) const;  // current temperature (0) or moisture (1)
   StepState state() const;
   const std::vector<TimeSeriesSample>& series() const { return series_; }
 
  private:
   Vel vel(int buffer) const { return {u_[buffer][0].get(), u_[buffer][1].get(), u_[buffer][2].get()}; }
   Vel tmp3(const DeviceBuffer<real> (&b)[3]) const { return {b[0].get(), b[1].get(), b[2].get()}; }
+  // Scalar field of kind `kind` (0 temperature, 1 moisture) in ping-pong buffer `buffer`, or nullptr.
+  real* scalar(int buffer, int kind) const;
+  ScalarFields scalars(int in_buffer) const;
+  void setup_scalars();
   void allocate();
   void initial_conditions();
   void enqueue_step(int parity, cudaStream_t s);
@@ -84,6 +89,37 @@ class Simulation {
   DeviceBuffer<real> pr_, phi_, rhs_, nu_;
   DeviceBuffer<real> wm_ustar_, wm_flux_;
   WallModel wm_{};
+
+  // ---- scalars: 0 = temperature, 1 = moisture (when enabled) ----
+  int n_scalars_ = 0;
+  int scalar_kind_[2] = {-1, -1};     // 0 temperature, 1 moisture
+  DeviceBuffer<real> sc_[2][2];       // ping-pong per scalar
+  DeviceBuffer<real> sc_tend_[2];     // tendency kept between stages
+  DeviceBuffer<real> sc_avg_[2];      // time averages
+  DeviceBuffer<real> tdiff_;          // turbulent diffusivity
+  ScalarFields sf_{};                 // sides, diffusivity; field pointers set per stage
+  DeviceBuffer<real> pr_grad_prof_[2];  // pressure-gradient profiles in x and y (per level)
+
+  // ---- vertical profiles (profiles.conf) ----
+  bool profiles_ = false;
+  ProfileBuffers pb_{};
+  DeviceBuffer<real> prof_cur_, prof_flux_, prof_win_, prof_ring_;
+  DeviceBuffer<double> prof_win_start_, prof_win_end_;
+  struct ProfileWindow {
+    std::string dir;
+    real end;
+    bool saved = false;
+  };
+  std::vector<ProfileWindow> prof_windows_;
+  std::string prof_inst_dir_;
+  struct {
+    bool enabled = false;
+    real start = 0, end = 0, interval = 0;
+  } prof_inst_;
+  long prof_inst_written_ = -1;
+  void setup_profiles();
+  void end_of_step_outputs(CVel u, int sc_buffer, cudaStream_t s);  // ComputeViscsWM + profiles
+  void drain_profiles(bool final);
 
   // ---- device state, time series and frame rings ----
   DeviceBuffer<StepState> st_;

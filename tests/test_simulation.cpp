@@ -68,3 +68,29 @@ TEST_CASE("graph and eager execution agree", "[simulation]") {
   const HostField ua = a.download_u(0), ub = b.download_u(0);
   CHECK(ua.v == ub.v);  // deterministic: identical kernels in identical order
 }
+
+TEST_CASE("cbl: buoyant convective boundary layer matches ELMM", "[simulation]") {
+  // Temperature and moisture with surface fluxes (Monin-Obukhov wall model),
+  // free-slip top, Vreman model, 2nd-order advection, geostrophic forcing and
+  // randomised initial scalar profiles (ELMM examples/cbl).
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/cbl");
+  REQUIRE(c.enable_buoyancy);
+  REQUIRE(c.enable_moisture);
+  RunOptions o = test_options();
+  o.max_steps = 20;
+  Simulation sim(c, o);
+  sim.initialize();
+  REQUIRE(sim.series().size() == 1);
+  // single-precision ELMM, OMP_NUM_THREADS=1: u* (GroundUstarUVW) at t = 0. The
+  // Monin-Obukhov iteration stops at a relative change of 1e-3, so rounding can
+  // change its number of iterations.
+  CHECK(double(sim.series()[0].ustar) == Approx(0.1935937).epsilon(1e-3));
+  sim.run();
+  const StepState s = sim.state();
+  CHECK(s.step == 20);
+  CHECK(s.time == Approx(113.61837).epsilon(2e-5));
+  REQUIRE(sim.series().size() == 21);
+  CHECK(double(sim.series().back().ustar) == Approx(0.19095002).epsilon(1e-4));
+  // tflux.unf: -GroundTFlux / GroundUstar with the surface heat flux 0.1
+  CHECK(-0.1 / double(sim.series().back().ustar_pr) == Approx(-0.52382994).epsilon(1e-4));
+}

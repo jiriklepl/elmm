@@ -7,18 +7,29 @@
 
 namespace elmm {
 
-struct InitialVelocity {
+struct InitialFields {
   std::vector<real> U, V, W;  // full fields in the common Layout (ghosts zero)
+  std::vector<real> T, Q;     // temperature / moisture (empty when disabled); ghosts are filled later
+  std::vector<real> Pr;       // initial pressure: hydrostatic with buoyancy, otherwise empty (zero)
   real stg_dt = 0;            // time step used to advance the generator between planes
+  double top_pressure = 0;    // InitHydrostaticPressure's reference at the top (printed only)
 };
 
-// Turbulent initial conditions (initial.f90 InitialConditions, TurbulentInletType):
-// consecutive time samples of the synthetic turbulence generator are laid out as
-// successive x-planes of the domain (Taylor's frozen-turbulence hypothesis).
+// Initial conditions (initial.f90 InitialConditions):
+//  - turbulent inlet type: consecutive time samples of the synthetic turbulence
+//    generator are laid out as successive x-planes of the domain (Taylor's
+//    frozen-turbulence hypothesis);
+//  - otherwise the inlet profile (zero, constant, shear, parabolic, geostrophic)
+//    fills every x-plane;
+//  - temperature and moisture follow their piecewise-linear profiles with
+//    optional random perturbations (InitScalarProfile, InitScalar);
+//  - with buoyancy, the pressure starts hydrostatic (InitHydrostaticPressure).
 //
-// `dt_aliased` selects the generator time step. ELMM passes `time_stepping%dt`
-// both as the dummy argument `dt` and as the actual STG time step, so with
-// visible aliasing the step is hypot(dx,dy)/U_scale; without it, dt_min.
-InitialVelocity make_initial_velocity(const Config& c, const HostGrid& g, int rng_threads, bool dt_aliased);
+// `rng_threads` emulates the random streams of an ELMM run with that many
+// OpenMP threads. `dt_aliased` selects the generator time step: ELMM passes
+// `time_stepping%dt` both as the dummy argument `dt` and as the actual STG time
+// step, so with visible aliasing the step is hypot(dx,dy)/U_scale; without it,
+// dt_min.
+InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_threads, bool dt_aliased);
 
 }  // namespace elmm

@@ -38,6 +38,13 @@ struct StepState {
   double frame_start[kMaxFrameDomains], frame_end[kMaxFrameDomains];
   long frame_n[kMaxFrameDomains];
   long ts_count;              // number of time-series samples written
+
+  // ---- instantaneous profiles ----
+  int prof_inst;              // instantaneous profiles enabled
+  int prof_inst_trigger;      // the current step saves one
+  long prof_inst_number;      // last saved profile number (nth - 1, -1 = none)
+  double prof_inst_start, prof_inst_end, prof_inst_interval;
+  double step_dt;             // dt the profile windows see (the dummy dt at t = start for the initial call)
 };
 
 // One time-series sample per OutTStep call (t = start time is sample 0).
@@ -47,6 +54,7 @@ struct TimeSeriesSample {
   double time0;  // time at the start of the step (printed as "tstep ... time")
   real dt;
   real ustar;    // mean wall-model u* over bottom U and V points (GroundUstarUVW)
+  real ustar_pr; // mean u* of the bottom scalar wall points (GroundUstar)
 };
 
 }  // namespace elmm

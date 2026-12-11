@@ -68,6 +68,7 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
       }
     }
 
+    st->step_dt = dt;
     if (t >= st->end_time) {
       st->stop = 1;
       st->status = 1;
@@ -79,18 +80,34 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
       st->status = 3;
     }
   }
+  // InstantaneousProfiles_TimeStep (in working precision): at most one per step
+  if (threadIdx.x == 0 && st->prof_inst) {
+    const real t = real(st->time), dt = real(st->step_dt);
+    const long nth = st->prof_inst_number + 2;
+    const real due = real(st->prof_inst_start) + real(nth - 1) * real(st->prof_inst_interval);
+    st->prof_inst_trigger = (t - dt < due && t >= due && t <= real(st->prof_inst_end)) ? 1 : 0;
+    if (st->prof_inst_trigger) st->prof_inst_number += 1;
+  }
   // reductions (independent of the time advance above)
   const Layout& L = gp.L;
   const int nxy = gp.nx * gp.ny;
-  real us = 0, ps = 0;
+  // GroundUstarUVW / GroundUstar: only when there are wall-model points at the bottom
+  const bool ground = gp.wm_bottom;
+  real us = 0, usp = 0, ps = 0;
   for (int t = threadIdx.x; t < nxy; t += blockDim.x) {
-    if (wm.ustar) us += wm.ustar[0 * wm.nxy + t] + wm.ustar[2 * wm.nxy + t];
+    if (ground) {
+      us += wm.ustar[0 * wm.nxy + t] + wm.ustar[2 * wm.nxy + t];
+      usp += wm.ustar[4 * wm.nxy + t];
+    }
     ps += pr[L(t % gp.nx + 1, t / gp.nx + 1, gp.nz)];
   }
   us = block_reduce_sum(us);
+  usp = block_reduce_sum(usp);
   ps = block_reduce_sum(ps);
   if (threadIdx.x == 0) {
-    ts[st->ts_count % ts_capacity].ustar = wm.ustar ? us / real(2 * nxy) : real(0);
+    TimeSeriesSample& smp = ts[st->ts_count % ts_capacity];
+    smp.ustar = ground ? us / real(2 * nxy) : real(0);
+    smp.ustar_pr = ground ? usp / real(nxy) : real(0);
     st->ts_count += 1;
     st->pr_ref = ps / real(nxy);
   }
@@ -98,8 +115,10 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
 
 __global__ void accumulate_averages_kernel(long n, const real* __restrict__ U, const real* __restrict__ V,
                                            const real* __restrict__ W, const real* __restrict__ pr,
+                                           const real* __restrict__ T, const real* __restrict__ Q,
                                            real* __restrict__ Ua, real* __restrict__ Va, real* __restrict__ Wa,
-                                           real* __restrict__ pra, const StepState* st) {
+                                           real* __restrict__ pra, real* __restrict__ Ta, real* __restrict__ Qa,
+                                           const StepState* st) {
   if (!st->active) return;
   const real w = st->avg_weight;
   if (!(w > 0)) return;
@@ -110,12 +129,14 @@ __global__ void accumulate_averages_kernel(long n, const real* __restrict__ U, c
     Va[id] = Va[id] + V[id] * w;
     Wa[id] = Wa[id] + W[id] * w;
     pra[id] = pra[id] + (pr[id] - ref) * w;
+    if (Ta) Ta[id] = Ta[id] + T[id] * w;
+    if (Qa) Qa[id] = Qa[id] + Q[id] * w;
   }
 }
 
 __global__ void frames_kernel(GridParams gp, const real* __restrict__ U, const real* __restrict__ V,
-                              const real* __restrict__ W, const real* __restrict__ pr, FrameSet frames,
-                              const StepState* st) {
+                              const real* __restrict__ W, const real* __restrict__ pr, const real* __restrict__ T,
+                              const real* __restrict__ Q, FrameSet frames, const StepState* st) {
   if (!st->active) return;
   const int f = blockIdx.y;
   if (!st->frame_trigger[f]) return;
@@ -124,7 +145,10 @@ __global__ void frames_kernel(GridParams gp, const real* __restrict__ U, const r
   const int nb = d.direction == 3 ? gp.ny : gp.nz;
   const int np = na * nb;
   const long slot = st->frame_number[f] % d.capacity;
-  real* out = d.data + slot * 4L * np;
+  real* out = d.data + slot * long(d.nvalues) * np;
+  real* outT = out + np;
+  real* outQ = outT + (d.temperature ? np : 0);
+  real* outU = outQ + (d.moisture ? np : 0);
   const real ref = st->pr_ref;
   const Layout& L = gp.L;
   for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < np; t += gridDim.x * blockDim.x) {
@@ -133,9 +157,11 @@ __global__ void frames_kernel(GridParams gp, const real* __restrict__ U, const r
     const int j = d.direction == 1 ? a : (d.direction == 2 ? d.index : b);
     const int k = d.direction == 3 ? d.index : b;
     out[t] = pr[L(i, j, k)] - ref;
-    out[np + 3 * t + 0] = (U[L(i, j, k)] + U[L(i - 1, j, k)]) / real(2);
-    out[np + 3 * t + 1] = (V[L(i, j, k)] + V[L(i, j - 1, k)]) / real(2);
-    out[np + 3 * t + 2] = (W[L(i, j, k)] + W[L(i, j, k - 1)]) / real(2);
+    if (d.temperature) outT[t] = T[L(i, j, k)];
+    if (d.moisture) outQ[t] = Q[L(i, j, k)];
+    outU[3 * t + 0] = (U[L(i, j, k)] + U[L(i - 1, j, k)]) / real(2);
+    outU[3 * t + 1] = (V[L(i, j, k)] + V[L(i, j - 1, k)]) / real(2);
+    outU[3 * t + 2] = (W[L(i, j, k)] + W[L(i, j, k - 1)]) / real(2);
   }
 }
 
@@ -152,18 +178,19 @@ void launch_end_step(const GridParams& gp, const real* pr, const WallModel& wm, 
   CUDA_CHECK_LAUNCH();
 }
 
-void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, Vel avg, real* pr_avg,
-                                const StepState* st, cudaStream_t s) {
+void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, const real* const scalars[2], Vel avg,
+                                real* pr_avg, real* const scalar_avg[2], const StepState* st, cudaStream_t s) {
   const int b = 256;
   const int g = std::min(div_up(gp.L.size, b), 4096);
-  accumulate_averages_kernel<<<g, b, 0, s>>>(gp.L.size, u.u, u.v, u.w, pr, avg.u, avg.v, avg.w, pr_avg, st);
+  accumulate_averages_kernel<<<g, b, 0, s>>>(gp.L.size, u.u, u.v, u.w, pr, scalars[0], scalars[1], avg.u, avg.v,
+                                             avg.w, pr_avg, scalar_avg[0], scalar_avg[1], st);
   CUDA_CHECK_LAUNCH();
 }
 
-void launch_frames(const GridParams& gp, CVel u, const real* pr, const FrameSet& frames, const StepState* st,
-                   cudaStream_t s) {
+void launch_frames(const GridParams& gp, CVel u, const real* pr, const real* temperature, const real* moisture,
+                   const FrameSet& frames, const StepState* st, cudaStream_t s) {
   if (frames.n == 0) return;
-  frames_kernel<<<dim3(32, frames.n), 256, 0, s>>>(gp, u.u, u.v, u.w, pr, frames, st);
+  frames_kernel<<<dim3(32, frames.n), 256, 0, s>>>(gp, u.u, u.v, u.w, pr, temperature, moisture, frames, st);
   CUDA_CHECK_LAUNCH();
 }
 

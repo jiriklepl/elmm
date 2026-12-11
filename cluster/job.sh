@@ -3,7 +3,7 @@
 # on one case: same configuration, same random initial field, same step cap.
 # Runs on the allocated worker, inside the Apptainer image or natively.
 #
-# Usage: job.sh --cache DIR --out DIR [--case channel | --config DIR]
+# Usage: job.sh --cache DIR --out DIR [--case NAME | --config DIR]
 #               [--precision sp|dp] [--grid NXxNYxNZ] [--steps N] [--threads N]
 #               [--repeats N] [--jobs N] [--fast-fp]
 set -euo pipefail
@@ -15,7 +15,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --cache) cache="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
-        --case) [[ "$2" == channel ]] || { echo "only --case channel is ported (or use --config DIR)" >&2; exit 2; }
+        --case) [[ -d "$repo/cases/$2" ]] || { echo "no case '$2' in cases/ (or use --config DIR)" >&2; exit 2; }
                 case_dir="$repo/cases/$2"; shift 2 ;;
         --config) case_dir="$2"; shift 2 ;;
         --precision) precision="$2"; shift 2 ;;

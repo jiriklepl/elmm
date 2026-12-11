@@ -115,7 +115,7 @@ def main():
     rep["fields"] = fields
     dtype = "<f4" if a.precision == "sp" else "<f8"
     series = {}
-    for name, width in (("times.unf", 1), ("Retau.unf", 2)):
+    for name, width in (("times.unf", 1), ("Retau.unf", 2), ("tflux.unf", 2), ("mflux.unf", 2)):
         r, g = os.path.join(a.ref, name), os.path.join(a.gpu, name)
         if os.path.exists(r) and os.path.exists(g):
             series[name] = series_errors(r, g, dtype, width)

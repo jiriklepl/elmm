@@ -7,6 +7,7 @@
 // clear error message instead of being silently ignored.
 
 #include <array>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,7 @@ enum class BcType : int {
   Periodic = 3,
   Dirichlet = 4,
   Neumann = 5,
+  ConstFlux = 6,  // scalars only
   TurbulentInlet = 7,
   InletFromFile = 8,
   InletNoBackflow = 10,
@@ -31,6 +33,37 @@ enum class BcType : int {
 };
 
 enum class SgsModel : int { None = 0, Smagorinsky = 1, Sigma = 2, Vreman = 3, SigmaStability = 4, MTS = 5, WALE = 6 };
+
+// ELMM numbering (parameters.f90)
+enum class InletType : int { Zero = 0, Constant = 1, Shear = 2, Parabolic = 3, Turbulent = 4, FromFile = 5, Geostrophic = 6 };
+
+// Piecewise-linear initial profile of a scalar (temp_profile.conf, moist_profile.conf).
+struct ScalarProfileSection {
+  real top = 0, jump = 0, gradient = 0;
+};
+struct ScalarProfileConfig {
+  bool randomize = false;
+  real randomize_top = 0, randomize_amplitude = 0;
+  std::vector<ScalarProfileSection> sections;
+};
+
+// One transported scalar with boundary conditions (thermal.conf, moisture.conf).
+// Boundary types use ELMM's numbers: 3 periodic, 4 Dirichlet, 5 Neumann,
+// 6 constant flux; anything else is a zero-gradient mirror.
+struct ScalarFieldConfig {
+  bool enabled = false;
+  std::array<int, 6> btype{0, 0, 0, 0, 0, 0};
+  std::array<real, 6> side{0, 0, 0, 0, 0, 0};
+  ScalarProfileConfig profile;
+};
+
+// profiles.conf (vertical_profiles.f90)
+struct ProfilesConfig {  // ProfileSwitches defaults (in working precision)
+  bool enabled = false;
+  real average_start = 0, average_end = -1;
+  real instant_start = 0, instant_end = -1, instant_interval = std::numeric_limits<real>::max();
+  real running_start = 0, running_end = -1, running_interval = std::numeric_limits<real>::max();
+};
 
 struct StgConfig {  // synthetic turbulence generator (turbinlet.f90)
   bool enabled = false;
@@ -57,6 +90,7 @@ struct TimeSteppingConfig {
 
 struct FrameFlags {  // vtkframes.f90 TFrameFlags defaults
   int U = 1, vorticity = 0, Pr = 0, lambda2 = 0;
+  int temperature = 1, moisture = 1;
 };
 
 struct FrameDomainConfig {
@@ -73,8 +107,10 @@ struct OutputConfig {  // outputs.f90 `store` defaults
   int U = 1, V = 1, W = 1;
   int out = 1, avg = 1;
   int out_U = 1, out_Pr = 1, out_Prtype = 0, out_viscosity = 0, out_divergence = 0;
+  int out_temperature = 1, out_moisture = 1;
   int avg_U = 1, avg_Pr = 1, avg_Prtype = 1, avg_UU_prime = 0;
-  int ustar = 1;
+  int avg_temperature = 1, avg_moisture = 1;
+  int ustar = 1, tstar = 1, mstar = 1;
 };
 
 struct Config {
@@ -102,7 +138,7 @@ struct Config {
 
   // les.conf
   SgsModel sgs = SgsModel::None;
-  real C_sigma = real(1.04), C_smagorinsky = real(0.122);
+  real C_sigma = real(1.04), C_smagorinsky = real(0.122), C_vreman = real(0.041);
   int filtertype = 0;
   int wallmodeltype = 0;
 
@@ -110,12 +146,30 @@ struct Config {
   std::array<BcType, 6> btype{};
   std::array<real, 6> z0_side{0, 0, 0, 0, 0, 0};
   StgConfig stg;
+  InletType inlet_type = InletType::Zero;  // initial velocity profile (ic(...)); zero-initialised in ELMM without ic()
+  real Uinlet = -1;                            // |Uinlet| of ic(Uinlet=[...]); < 0 if not given
+  real windangle = 0;                          // cmd.conf, degrees
+
+  // thermal.conf, moisture.conf
+  bool enable_buoyancy = false, enable_moisture = false;
+  real Prandtl = real(0.7), grav_acc = real(9.81), temperature_ref = 295, moisture_ref = real(0.001);
+  ScalarFieldConfig temperature, moisture;
+  real molecular_diffusivity = 0;
+
+  // geostrophic_wind_profile.conf / pressure_gradient_profile.conf: rows of (z, a, b)
+  std::vector<std::array<real, 3>> geostrophic_profile, pr_gradient_profile;
+
+  // pressure_solution.conf
+  real bottom_pressure = 0;
+
+  ProfilesConfig profiles;
 
   TimeSteppingConfig ts;
   std::vector<FrameDomainConfig> frames;
   OutputConfig out;
 
   bool averaging() const { return timeavg2 >= timeavg1 && timeavg2 > 0; }
+  bool has_scalars() const { return enable_buoyancy || enable_moisture; }
 
   // Reads the case directory. Throws on parse errors or unsupported features.
   static Config load(const std::string& dir);

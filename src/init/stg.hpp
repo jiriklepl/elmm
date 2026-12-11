@@ -41,6 +41,9 @@ class SyntheticTurbulenceGenerator {
 
   Array2 Uin, Vin, Win;  // (-2:n_y+3, -2:n_z+3) of the respective component
 
+  // The per-thread random streams (shared by all random initialisation in ELMM).
+  std::vector<rng::Xoroshiro128Plus>& streams() { return streams_; }
+
  private:
   void fill_random(int slot);
   void periodic_copy();

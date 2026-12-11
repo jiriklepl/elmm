@@ -25,6 +25,8 @@ struct Xoroshiro128Plus {
   std::int32_t next_int32() { return static_cast<std::int32_t>(static_cast<std::uint32_t>(next() >> 32)); }
   // Uniform double in [0,1) from 52 random bits (rng_int64_to_real64).
   double next_uniform();
+  // Uniform float in [0,1) from the upper 23 bits (rng_int64_to_real32).
+  float next_uniform32();
   // Advance by 2^64 steps (rng_jump).
   void jump();
 

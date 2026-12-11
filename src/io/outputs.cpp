@@ -41,22 +41,18 @@ int OutputWriter::frame_plane_size(int d) const {
   return f.direction == 1 ? p.ny * p.nz : (f.direction == 2 ? p.nx * p.nz : p.nx * p.ny);
 }
 
-void OutputWriter::write_cell_vtk(const std::string& path, const HostField* Pr, bool ptype, const HostField* U,
+void OutputWriter::write_cell_vtk(const std::string& path, const std::vector<CellBlock>& scalars, const HostField* U,
                                   const HostField* V, const HostField* W) const {
   const GridParams& p = g_.p;
   VtkFile f(path, slice(g_.xPr, 1, p.nx), slice(g_.yPr, 1, p.ny), slice(g_.zPr, 1, p.nz));
   const std::size_t n = std::size_t(p.nx) * p.ny * p.nz;
   std::vector<float> buf(n);
-  if (Pr) {
+  for (const CellBlock& b : scalars) {
     std::size_t t = 0;
     for (int k = 1; k <= p.nz; ++k)
       for (int j = 1; j <= p.ny; ++j)
-        for (int i = 1; i <= p.nx; ++i) buf[t++] = static_cast<float>((*Pr)(i, j, k));
-    f.scalars("p", buf.data(), n);
-  }
-  if (ptype) {  // no solid bodies are supported: all cells are fluid
-    std::fill(buf.begin(), buf.end(), 0.0f);
-    f.scalars("ptype", buf.data(), n);
+        for (int i = 1; i <= p.nx; ++i) buf[t++] = b.f ? static_cast<float>((*b.f)(i, j, k)) : 0.0f;
+    f.scalars(b.name, buf.data(), n);
   }
   if (U) {
     std::vector<float> uvw(3 * n);
@@ -88,27 +84,55 @@ void OutputWriter::write_staggered(const std::string& path, const char* name, in
 }
 
 void OutputWriter::write_final_fields(const HostField& U, const HostField& V, const HostField& W,
-                                      const HostField& Pr) const {
+                                      const HostField& Pr, const OutputScalars& sc) const {
   const auto& o = c_.out;
-  if (o.out)
-    write_cell_vtk(dir_ + "out.vtk", o.out_Pr ? &Pr : nullptr, o.out_Prtype != 0, o.out_U ? &U : nullptr, &V, &W);
+  if (o.out) {
+    std::vector<CellBlock> blocks;
+    if (o.out_Pr) blocks.push_back({"p", &Pr});
+    if (c_.enable_buoyancy && o.out_temperature && sc.T) blocks.push_back({"temperature", sc.T});
+    if (c_.enable_moisture && o.out_moisture && sc.Q) blocks.push_back({"moisture", sc.Q});
+    if (o.out_Prtype) blocks.push_back({"ptype", nullptr});  // no solid bodies: all cells are fluid
+    HostField div;
+    if (o.out_divergence) {  // 2nd-order divergence of the final velocity
+      const GridParams& p = g_.p;
+      div.L = U.L;
+      div.v.assign(U.v.size(), real(0));
+      for (int k = 1; k <= p.nz; ++k)
+        for (int j = 1; j <= p.ny; ++j)
+          for (int i = 1; i <= p.nx; ++i)
+            div.v[std::size_t((*U.L)(i, j, k))] = (U(i, j, k) - U(i - 1, j, k)) / p.dx +
+                                                   (V(i, j, k) - V(i, j - 1, k)) / p.dy +
+                                                   (W(i, j, k) - W(i, j, k - 1)) / p.dz;
+      blocks.push_back({"div", &div});
+    }
+    if (o.out_viscosity && sc.visc) blocks.push_back({"visc", sc.visc});
+    write_cell_vtk(dir_ + "out.vtk", blocks, o.out_U ? &U : nullptr, &V, &W);
+  }
   if (o.U) write_staggered(dir_ + "U.vtk", "U", 0, U);
   if (o.V) write_staggered(dir_ + "V.vtk", "V", 1, V);
   if (o.W) write_staggered(dir_ + "W.vtk", "W", 2, W);
 }
 
-void OutputWriter::write_averages(const HostField& U, const HostField& V, const HostField& W,
-                                  const HostField& Pr) const {
+void OutputWriter::write_averages(const HostField& U, const HostField& V, const HostField& W, const HostField& Pr,
+                                  const OutputScalars& sc) const {
   const auto& o = c_.out;
-  if (o.avg)
-    write_cell_vtk(dir_ + "avg.vtk", o.avg_Pr ? &Pr : nullptr, o.avg_Prtype != 0, (o.avg_U & 1) ? &U : nullptr, &V,
-                   &W);
+  if (o.avg) {
+    std::vector<CellBlock> blocks;
+    if (o.avg_Pr) blocks.push_back({"p", &Pr});
+    if (o.avg_Prtype) blocks.push_back({"ptype", nullptr});
+    if (c_.enable_buoyancy && o.avg_temperature && sc.T) blocks.push_back({"temperature", sc.T});
+    if (c_.enable_moisture && o.avg_moisture && sc.Q) blocks.push_back({"moisture", sc.Q});
+    write_cell_vtk(dir_ + "avg.vtk", blocks, (o.avg_U & 1) ? &U : nullptr, &V, &W);
+  }
   if (o.avg_U & 2) {
     write_staggered(dir_ + "Uavg.vtk", "U", 0, U);
     write_staggered(dir_ + "Vavg.vtk", "V", 1, V);
     write_staggered(dir_ + "Wavg.vtk", "W", 2, W);
   }
 }
+
+bool OutputWriter::frame_temperature(int d) const { return c_.enable_buoyancy && c_.frames[d].flags.temperature; }
+bool OutputWriter::frame_moisture(int d) const { return c_.enable_moisture && c_.frames[d].flags.moisture; }
 
 void OutputWriter::write_frame(int d, long number, const real* data) const {
   const auto& fr = c_.frames[d];
@@ -120,10 +144,22 @@ void OutputWriter::write_frame(int d, long number, const real* data) const {
   const std::string path = dir_ + "frame-" + fr.label + "-" + std::to_string(number) + ".vtk";
   VtkFile f(path, x, y, z);
   const std::size_t np = std::size_t(frame_plane_size(d));
-  std::vector<float> buf(4 * np);
-  for (std::size_t t = 0; t < 4 * np; ++t) buf[t] = static_cast<float>(data[t]);
-  if (fr.flags.Pr) f.scalars("p", buf.data(), np);
-  if (fr.flags.U) f.vectors("u", buf.data() + np, np);
+  const bool ft = frame_temperature(d), fq = frame_moisture(d);
+  const std::size_t nv = 4 + std::size_t(ft) + std::size_t(fq);
+  std::vector<float> buf(nv * np);
+  for (std::size_t t = 0; t < nv * np; ++t) buf[t] = static_cast<float>(data[t]);
+  const float* q = buf.data();
+  if (fr.flags.Pr) f.scalars("p", q, np);
+  q += np;
+  if (ft) {
+    f.scalars("temperature", q, np);
+    q += np;
+  }
+  if (fq) {
+    f.scalars("moisture", q, np);
+    q += np;
+  }
+  if (fr.flags.U) f.vectors("u", q, np);
 }
 
 void OutputWriter::write_frame_times(int d, const std::vector<double>& times) const {
@@ -134,13 +170,22 @@ void OutputWriter::write_frame_times(int d, const std::vector<double>& times) co
   std::fclose(f);
 }
 
+// Surface time series of ELMM (InitTimeSeries / OutputTimeSeries).
+bool OutputWriter::tflux_series() const { return c_.wallmodeltype > 0 && c_.enable_buoyancy && c_.out.tstar; }
+bool OutputWriter::mflux_series() const {
+  return c_.wallmodeltype > 0 && c_.enable_buoyancy && c_.enable_moisture && c_.out.mstar;
+}
+
 void OutputWriter::init_time_series() const {
-  std::FILE* f = std::fopen((dir_ + "times.unf").c_str(), "wb");
-  if (f) std::fclose(f);
-  if (c_.wallmodeltype > 0 && c_.out.ustar) {
-    f = std::fopen((dir_ + "Retau.unf").c_str(), "wb");
+  auto create = [&](const char* name) {
+    std::FILE* f = std::fopen((dir_ + name).c_str(), "wb");
     if (f) std::fclose(f);
-  }
+  };
+  create("times.unf");
+  if (c_.wallmodeltype > 0 && c_.out.ustar) create("Retau.unf");
+  if (tflux_series()) create("tflux.unf");
+  // created when tstar is stored (ELMM checks store%tstar here), written only with moisture
+  if (c_.wallmodeltype > 0 && c_.enable_buoyancy && c_.out.mstar && c_.out.tstar) create("mflux.unf");
 }
 
 void OutputWriter::append_time_series(const std::vector<TimeSeriesSample>& samples) const {
@@ -160,6 +205,17 @@ void OutputWriter::append_time_series(const std::vector<TimeSeriesSample>& sampl
   };
   append(dir_ + "times.unf", t);
   if (c_.wallmodeltype > 0 && c_.out.ustar) append(dir_ + "Retau.unf", r);
+  // GroundTFlux / GroundMFlux are the constant fluxes of the bottom wall points
+  auto surface = [&](const char* name, real flux) {
+    std::vector<real> v;
+    for (const auto& smp : samples) {
+      v.push_back(flux);
+      v.push_back(-flux / smp.ustar_pr);
+    }
+    append(dir_ + name, v);
+  };
+  if (tflux_series()) surface("tflux.unf", ground_tflux_);
+  if (mflux_series()) surface("mflux.unf", ground_mflux_);
 }
 
 }  // namespace elmm

@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 
 #include "config/conf_parser.hpp"
@@ -142,17 +145,29 @@ void read_boundconds(Config& c, const std::string& file) {
     } else if (name == "ic") {
       std::array<real, 3> u_conf{0, 0, 0};
       with_field(o, "Uinlet", [&](auto& f) { u_conf = read_vec3(f.value); });
+      const real un = std::sqrt(u_conf[0] * u_conf[0] + u_conf[1] * u_conf[1] + u_conf[2] * u_conf[2]);
       if (const auto* stg = o.find("stg"); stg && stg->is_object()) {
         int side = 0;  // no turbulent inlet sides are supported
-        const real un = std::sqrt(u_conf[0] * u_conf[0] + u_conf[1] * u_conf[1] + u_conf[2] * u_conf[2]);
         if (un > 0) {
           c.stg.Uinlet_vec = u_conf;
           c.stg.Uinlet = un;
           side = std::abs(u_conf[0]) >= std::abs(u_conf[1]) ? 1 : 3;
         }
         read_stg(stg->nested.front(), c.stg, side);
+        c.inlet_type = InletType::Turbulent;
       } else {
-        unsupported("initial conditions other than ic(stg=(...))");
+        // get_ic: only the magnitude of Uinlet is used by the non-turbulent profiles
+        std::string type;
+        with_field(o, "inlet_type", [&](auto& f) { type = downcase(f.value); });
+        if (type.empty() || type == "constant") c.inlet_type = InletType::Constant;
+        else if (type == "zero") c.inlet_type = InletType::Zero;
+        else if (type == "shear") c.inlet_type = InletType::Shear;
+        else if (type == "parabolic") c.inlet_type = InletType::Parabolic;
+        else if (type == "geostrophic") c.inlet_type = InletType::Geostrophic;
+        else if (type == "turbulent") unsupported("ic(inlet_type=turbulent) without stg=(...)");
+        else if (type == "from_file") unsupported("ic(inlet_type=from_file)");
+        else throw std::runtime_error("unknown inlet_type '" + type + "' in " + file);
+        if (c.Uinlet < 0) c.Uinlet = un;
       }
     } else {
       unsupported("object '" + o.name + "' in boundconds.conf");
@@ -185,6 +200,7 @@ void read_les(Config& c, const std::string& file) {
           const real cm = real(parse_real(f.value));
           if (cm > 0 && sgs == 2) c.C_sigma = cm;
           if (cm > 0 && sgs == 1) c.C_smagorinsky = cm;
+          if (cm > 0 && sgs == 3) c.C_vreman = cm;
         });
       } else if (name == "filter" || name == "wall_model") {
         // NOTE: ELMM (initial.f90, get_les) dispatches *both* filter() and
@@ -286,6 +302,14 @@ void read_frames(Config& c, const std::string& file) {
       with_field(fo, "Pr", [&](auto& f) { flags.Pr = int(parse_int(f.value)); });
       with_field(fo, "vorticity", [&](auto& f) { flags.vorticity = int(parse_int(f.value)); });
       with_field(fo, "lambda2", [&](auto& f) { flags.lambda2 = int(parse_int(f.value)); });
+      with_field(fo, "temperature", [&](auto& f) { flags.temperature = int(parse_int(f.value)); });
+      with_field(fo, "moisture", [&](auto& f) { flags.moisture = int(parse_int(f.value)); });
+      for (const char* k : {"scalars", "sumscalars", "liquid_water"})  // nothing to save without scalars / liquid water
+        (void)fo.find(k);
+      for (const char* k : {"temperature_flux", "moisture_flux", "scalar_flux"})
+        with_field(fo, k, [&](auto& f) {
+          if (parse_int(f.value) != 0) unsupported(std::string("frame flag ") + k);
+        });
     }
     if (flags.vorticity || flags.lambda2) unsupported("vorticity/lambda2 frames");
     d.flags = flags;
@@ -328,29 +352,153 @@ void read_output(Config& c, const std::string& file) {
   get("store%avg_prtype", c.out.avg_Prtype);
   get("store%avg_uu_prime", c.out.avg_UU_prime);
   get("store%ustar", c.out.ustar);
+  get("store%tstar", c.out.tstar);
+  get("store%mstar", c.out.mstar);
+  get("store%out_temperature", c.out.out_temperature);
+  get("store%out_moisture", c.out.out_moisture);
+  get("store%avg_temperature", c.out.avg_temperature);
+  get("store%avg_moisture", c.out.avg_moisture);
   for (const auto& [k, v] : kv) {
     static const char* known[] = {"store%u", "store%v", "store%w", "store%out", "store%avg", "store%out_u",
                                   "store%out_pr", "store%out_prtype", "store%out_viscosity",
                                   "store%out_divergence", "store%avg_u", "store%avg_pr", "store%avg_prtype",
-                                  "store%avg_uu_prime", "store%ustar"};
+                                  "store%avg_uu_prime", "store%ustar", "store%tstar", "store%mstar",
+                                  "store%out_temperature", "store%out_moisture", "store%avg_temperature",
+                                  "store%avg_moisture"};
     bool ok = false;
     for (auto* kn : known) ok |= (k == kn);
     if (!ok) std::fprintf(stderr, "Warning: output.conf entry '%s' is not supported and ignored.\n", k.c_str());
   }
   if (c.out.avg_UU_prime) unsupported("store%avg_UU_prime");
-  if (c.out.out_viscosity || c.out.out_divergence) unsupported("store%out_viscosity/out_divergence");
 }
 
+// thermal.conf / moisture.conf share one layout after their leading parameters.
+void read_scalar_sides(conf::GetFile& g, ScalarFieldConfig& sc) {
+  for (int s = 0; s < 6; ++s) sc.btype[s] = int(g.next_int());
+  for (int s = 0; s < 6; ++s) sc.side[s] = real(g.next_real());
+}
+
+// temp_profile.conf / moist_profile.conf
+void read_scalar_profile(const std::string& file, ScalarProfileConfig& p) {
+  if (!conf::file_exists(file)) return;  // ELMM: no randomisation, no sections
+  conf::GetFile g(file);
+  p.randomize = g.next_logical();
+  p.randomize_top = real(g.next_real());
+  p.randomize_amplitude = real(g.next_real());
+  const long n = std::max(0L, g.next_int());
+  for (long i = 0; i < n; ++i) {
+    ScalarProfileSection s;
+    s.top = real(g.next_real());
+    s.jump = real(g.next_real());
+    s.gradient = real(g.next_real());
+    p.sections.push_back(s);
+  }
+}
+
+// Rows of three reals up to the first line that does not parse (get_geostrophic_wind).
+std::vector<std::array<real, 3>> read_three_columns(const std::string& file) {
+  std::vector<std::array<real, 3>> rows;
+  std::ifstream f(file);
+  std::string line;
+  while (std::getline(f, line)) {
+    for (char& ch : line)
+      if (ch == ',') ch = ' ';
+    std::istringstream is(line);
+    std::string a, b, d;
+    if (!(is >> a >> b >> d)) break;
+    try {
+      rows.push_back({real(parse_real(a)), real(parse_real(b)), real(parse_real(d))});
+    } catch (const std::exception&) {
+      break;
+    }
+  }
+  return rows;
+}
+
+// cmd.conf: the first line holds namelist-style assignments (the ELMM command line).
+void read_cmd(Config& c, const std::string& file) {
+  if (!conf::file_exists(file)) return;
+  std::ifstream f(file);
+  std::string line;
+  std::getline(f, line);
+  static const std::regex assign(R"(([A-Za-z_][A-Za-z_0-9%]*)\s*=\s*("[^"]*"|'[^']*'|[^,\s]+))");
+  for (auto it = std::sregex_iterator(line.begin(), line.end(), assign); it != std::sregex_iterator(); ++it) {
+    const std::string key = downcase((*it)[1].str()), value = (*it)[2].str();
+    if (key == "enable_top_sponge" || key == "enable_top_sponge_scalar") {
+      // Accepted without effect: ELMM's top sponge acts above top_sponge_bottom,
+      // which no configuration file can set (it stays at huge()).
+      (void)parse_logical(value);
+    } else if (key == "windangle") {
+      c.windangle = real(parse_real(value));
+    } else if (key == "tilesize" || key == "debugparam" || key == "debuglevel") {
+      // no effect on the results
+    } else if (key == "discretization_order") {
+      c.discretization_order = int(parse_int(value));
+    } else if (key == "explicit_diffusion" || key == "explicit_scalar_diffusion") {
+      if (!parse_logical(value)) unsupported("implicit diffusion (" + key + "=F)");
+    } else if (key == "enable_liquid" || key == "enable_correct_divergence_scalar" ||
+               key == "enable_fixed_flow_rate" || key == "set_u_bulk" || key == "enable_in_sponge_x" ||
+               key == "enable_out_sponge_x" || key == "enable_out_sponge_y") {
+      if (parse_logical(value)) unsupported("cmd.conf option " + key);
+    } else {
+      unsupported("cmd.conf option " + key);
+    }
+  }
+}
+
+void read_pressure_solution(Config& c, const std::string& file) {
+  if (!conf::file_exists(file)) return;
+  for (const TreeObject& o : conf::parse_tree_file(file)) {
+    if (downcase(o.name) != "pressure_solution") continue;
+    with_field(o, "bottom_pressure", [&](auto& f) { c.bottom_pressure = real(parse_real(f.value)); });
+    for (const auto& f : o.fields) {
+      if (f.name == "bottom_pressure" || f.name == "check_divergence") continue;  // the check only prints
+      unsupported("pressure_solution(" + f.name + "=...)");
+    }
+  }
+}
+
+void read_profiles(Config& c, const std::string& file) {
+  if (!conf::file_exists(file)) return;
+  auto& p = c.profiles;
+  // get_profiles: "end" is a number or the word "end". ELMM reads profiles.conf
+  // before time_stepping.conf, so "end" takes the still unset (zero) end time.
+  auto end_time = [&](const TreeObject& o, real& end) {
+    const auto* f = o.find("end");
+    if (!f) throw std::runtime_error("profiles.conf: " + o.name + "() needs end=");
+    end = downcase(f->value) == "end" ? real(0) : real(parse_real(f->value));
+  };
+  for (const TreeObject& o : conf::parse_tree_file(file)) {
+    const std::string name = downcase(o.name);
+    if (name == "average_profiles") {
+      with_field(o, "start", [&](auto& f) { p.average_start = real(parse_real(f.value)); });
+      end_time(o, p.average_end);
+    } else if (name == "instantaneous_profiles") {
+      with_field(o, "start", [&](auto& f) { p.instant_start = real(parse_real(f.value)); });
+      with_field(o, "interval", [&](auto& f) { p.instant_interval = real(parse_real(f.value)); });
+      end_time(o, p.instant_end);
+    } else if (name == "running_average_profiles") {
+      with_field(o, "start", [&](auto& f) { p.running_start = real(parse_real(f.value)); });
+      with_field(o, "interval", [&](auto& f) { p.running_interval = real(parse_real(f.value)); });
+      end_time(o, p.running_end);
+    } else {
+      continue;  // ELMM only looks the three objects up by name
+    }
+    p.enabled = true;
+  }
+}
 }  // namespace
 
 Config Config::load(const std::string& dir) {
   Config c;
   c.case_dir = dir;
 
-  for (const char* f : {"thermal.conf", "scalars.conf", "obstacles.conf", "pressure_solution.conf",
-                        "forcing.conf", "profiles.conf", "probes.conf", "stagframes.conf", "cmd.conf",
-                        "inlet.conf", "area_sources.conf", "moisture.conf"})
+  for (const char* f : {"scalars.conf", "obstacles.conf", "forcing.conf", "probes.conf", "stagframes.conf",
+                        "inlet.conf", "area_sources.conf", "line_sources.conf", "point_sources.conf",
+                        "buoyant_scalars.conf", "scalar_removal_zones.conf", "xgrid.txt", "ygrid.txt", "zgrid.txt"})
     if (conf::file_exists(path_in(dir, f))) unsupported(std::string("presence of ") + f);
+
+  read_cmd(c, path_in(dir, "cmd.conf"));
 
   {  // main.conf
     conf::GetFile g(path_in(dir, "main.conf"));
@@ -391,23 +539,58 @@ Config Config::load(const std::string& dir) {
 
   read_les(c, path_in(dir, "les.conf"));
   read_boundconds(c, path_in(dir, "boundconds.conf"));
+
+  if (conf::file_exists(path_in(dir, "thermal.conf"))) {
+    conf::GetFile g(path_in(dir, "thermal.conf"));
+    c.enable_buoyancy = g.next_logical();
+    c.Prandtl = real(g.next_real());
+    c.grav_acc = real(g.next_real());
+    c.temperature_ref = real(g.next_real());
+    read_scalar_sides(g, c.temperature);
+  }
+  c.temperature.enabled = c.enable_buoyancy;
+  if (c.enable_buoyancy) read_scalar_profile(path_in(dir, "temp_profile.conf"), c.temperature.profile);
+  else c.temperature.btype.fill(0);
+
+  if (conf::file_exists(path_in(dir, "moisture.conf"))) {
+    conf::GetFile g(path_in(dir, "moisture.conf"));
+    c.enable_moisture = g.next_logical();
+    c.moisture_ref = real(g.next_real());
+    read_scalar_sides(g, c.moisture);
+  }
+  c.moisture.enabled = c.enable_moisture;
+  if (c.enable_moisture) read_scalar_profile(path_in(dir, "moist_profile.conf"), c.moisture.profile);
+  else c.moisture.btype.fill(0);
+  c.molecular_diffusivity = c.molecular_viscosity / c.Prandtl;
+
   read_time_stepping(c, path_in(dir, "time_stepping.conf"));
   read_frames(c, path_in(dir, "frames.conf"));
   read_output(c, path_in(dir, "output.conf"));
+  read_pressure_solution(c, path_in(dir, "pressure_solution.conf"));
+  read_profiles(c, path_in(dir, "profiles.conf"));
+  c.pr_gradient_profile = read_three_columns(path_in(dir, "pressure_gradient_profile.conf"));
+  c.geostrophic_profile = read_three_columns(path_in(dir, "geostrophic_wind_profile.conf"));
 
   // ---- validation of the supported subset ---------------------------------
-  if (c.advection_method != 4) unsupported("advection_method != 4 (only 4th-order CDS, CD4div, is ported)");
+  if (c.discretization_order != 2) unsupported("discretization_order != 2");
+  if (c.advection_method != 0 && c.advection_method != 2 && c.advection_method != 4 && c.advection_method != 5 &&
+      c.advection_method != 6)
+    unsupported("advection_method other than 0, 2, 4, 5 or 6");
   if (c.steady != 0) unsupported("steady simulations");
   if (c.task_type != 0) unsupported("task_type != 0");
   if (c.initcondsfromfile != 0) unsupported("initial conditions from files");
-  if (c.sgs != SgsModel::None && c.sgs != SgsModel::Sigma) unsupported("subgrid models other than none/sigma");
+  if (c.sgs != SgsModel::None && c.sgs != SgsModel::Sigma && c.sgs != SgsModel::Vreman &&
+      c.sgs != SgsModel::Smagorinsky)
+    unsupported("subgrid models other than none, Smagorinsky, sigma and Vreman");
   if (c.subsidence_gradient != 0) unsupported("subsidence");
   for (int axis = 0; axis < 3; ++axis) {
     const BcType a = c.btype[2 * axis], b = c.btype[2 * axis + 1];
-    const bool ok = (a == BcType::Periodic && b == BcType::Periodic) ||
-                    (a == BcType::Noslip && b == BcType::Noslip);
-    if (!ok) unsupported("boundary conditions other than periodic pairs or no-slip walls");
-    if (axis < 2 && a == BcType::Noslip) unsupported("no-slip walls in x or y (only z walls are ported)");
+    const auto wall = [](BcType t) { return t == BcType::Noslip || t == BcType::Freeslip; };
+    if (a == BcType::Periodic && b == BcType::Periodic) continue;
+    if ((a == BcType::Periodic) != (b == BcType::Periodic))
+      throw std::runtime_error("Both boundary conditions of a direction must be periodic or not periodic.");
+    if (!wall(a) || !wall(b)) unsupported("boundary conditions other than periodic, noslip and freeslip");
+    if (axis < 2) unsupported("non-periodic boundaries in x or y (only z walls are ported)");
   }
   if (c.wallmodeltype > 0 && c.molecular_viscosity <= 0) {
     for (int s = Bottom; s <= Top; ++s)
@@ -415,8 +598,28 @@ Config Config::load(const std::string& dir) {
         throw std::runtime_error("The wall model requires positive viscosity or roughness length.");
   }
   if (c.stg.enabled && c.stg.profile != 1) unsupported("STG profiles other than 'constant'");
-  if (!c.stg.enabled) unsupported("initial conditions without the synthetic turbulence generator");
+  if (c.geostrophic_profile.size() > 1 && c.pr_gradient_profile.size() > 1)
+    unsupported("both pressure_gradient_profile.conf and geostrophic_wind_profile.conf with profiles");
+  if (c.inlet_type == InletType::Geostrophic && c.geostrophic_profile.size() < 2)
+    unsupported("ic(inlet_type=geostrophic) without a geostrophic_wind_profile.conf of at least two rows");
   if (!c.ts.variable) unsupported("constant time steps");
+  if (c.enable_moisture && !c.enable_buoyancy) unsupported("moisture without buoyancy (thermal.conf)");
+  for (const ScalarFieldConfig* sc : {&c.temperature, &c.moisture}) {
+    if (!sc->enabled) continue;
+    const char* what = sc == &c.temperature ? "temperature" : "moisture";
+    for (int s = West; s <= North; ++s)
+      if (sc->btype[s] != int(BcType::Periodic))
+        unsupported(std::string(what) + " boundary conditions other than periodic in x and y");
+    if (c.btype[Bottom] == BcType::Periodic)
+      unsupported(std::string(what) + " with periodic z boundaries (ELMM's ghost-cell copies are inconsistent there)");
+    for (int s = Bottom; s <= Top; ++s) {
+      if (sc->btype[s] == int(BcType::Periodic)) unsupported(std::string(what) + " periodic in z between walls");
+      if (sc->btype[s] == 9) unsupported(std::string(what) + " automatic-flux boundary");
+      // On no-slip sides the wall model takes over flux and Dirichlet conditions.
+      if (c.btype[s] == BcType::Noslip && c.wallmodeltype > 0 && sc->btype[s] == int(BcType::Dirichlet))
+        unsupported(std::string(what) + " Dirichlet condition on a wall with the wall model (prescribed surface values)");
+    }
+  }
   if (c.nx < 8 || c.ny < 8 || c.nz < 8) unsupported("grids smaller than 8 cells in any direction");
   return c;
 }

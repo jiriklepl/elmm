@@ -53,8 +53,8 @@ TEST_CASE("staggered grid sizes and coordinates", "[config]") {
   CHECK(g.zW(64) == Approx(2));
   CHECK(g.zPr(1) == Approx(0.015625));
   CHECK(g.p.wm_bottom);
-  CHECK(g.p.ghost_vel[2].ax[2].rule == AxisRule::MirrorFace);
-  CHECK(g.p.ghost_vel[0].ax[2].rule == AxisRule::MirrorCell);
+  CHECK(g.p.ghost_vel[2].ax[2].lo == AxisRule::MirrorFace);
+  CHECK(g.p.ghost_vel[0].ax[2].hi == AxisRule::MirrorCell);
 }
 
 TEST_CASE("a missing les.conf is rejected", "[config]") {
@@ -67,4 +67,22 @@ TEST_CASE("a missing les.conf is rejected", "[config]") {
     if (f.path().filename() != "les.conf") fs::copy(f.path(), dir / f.path().filename());
   CHECK_THROWS(Config::load(dir.string()));
   fs::remove_all(dir);
+}
+
+TEST_CASE("cbl: scalars, free-slip top and profiles are read", "[config]") {
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/cbl");
+  CHECK(c.sgs == SgsModel::Vreman);
+  CHECK(c.advection_method == 2);
+  CHECK(c.btype[Top] == BcType::Freeslip);
+  CHECK(c.temperature.btype[Bottom] == int(BcType::ConstFlux));
+  CHECK(c.temperature.profile.sections.size() == 2);
+  CHECK(c.moisture.profile.randomize);
+  CHECK(c.geostrophic_profile.size() == 2);
+  CHECK(c.profiles.enabled);
+  CHECK(c.inlet_type == InletType::Constant);
+  CHECK(c.Uinlet == Approx(4));
+  const HostGrid g = HostGrid::make(c);
+  CHECK(g.p.Wn[2] == 31);  // free-slip top: Wnz = Prnz - 1
+  CHECK(g.p.ghost_vel[0].ax[2].hi == AxisRule::CopyEdge);
+  CHECK(g.p.ghost_vel[2].ax[2].hi == AxisRule::MirrorFace);
 }

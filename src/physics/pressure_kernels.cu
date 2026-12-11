@@ -93,6 +93,29 @@ __global__ void fill_velocity_ghosts_kernel(GridParams gp, real* __restrict__ U,
   }
 }
 
+// Free slip: every ghost layer beyond the first copies the first one (which
+// store_with_ghosts wrote). Only z sides can be free-slip walls.
+__global__ void replicate_ghosts_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V,
+                                        real* __restrict__ W, GhostSpec g0, GhostSpec g1, GhostSpec g2,
+                                        const StepState* st) {
+  if (st && !st->active) return;
+  const Layout& L = gp.L;
+  const int ii = blockIdx.x * blockDim.x + threadIdx.x, jj = blockIdx.y * blockDim.y + threadIdx.y;
+  if (ii >= L.ext_x() || jj >= L.ext_y()) return;
+  const int i = ii + 1 - L.g, j = jj + 1 - L.g;
+  const int c = blockIdx.z;
+  real* f = c == 0 ? U : (c == 1 ? V : W);
+  const AxisMap& m = (c == 0 ? g0 : (c == 1 ? g1 : g2)).ax[2];
+  if (m.lo == AxisRule::CopyEdge) {
+    const real v = f[L(i, j, 0)];
+    for (int k = 1; k < m.ghost; ++k) f[L(i, j, -k)] = v;
+  }
+  if (m.hi == AxisRule::CopyEdge) {
+    const real v = f[L(i, j, m.n + 1)];
+    for (int k = 2; k <= m.ghost; ++k) f[L(i, j, m.n + k)] = v;
+  }
+}
+
 __global__ void fill_scalar_kernel(real* f, long n, real v) {
   const long id = blockIdx.x * static_cast<long>(blockDim.x) + threadIdx.x;
   if (id < n) f[id] = v;
@@ -115,6 +138,16 @@ void launch_projection(const GridParams& gp, Vel u, real* pr, const real* phi, i
 void launch_fill_velocity_ghosts(const GridParams& gp, Vel u, cudaStream_t s) {
   const int b = 256;
   fill_velocity_ghosts_kernel<<<div_up(gp.L.size, b), b, 0, s>>>(gp, u.u, u.v, u.w);
+  CUDA_CHECK_LAUNCH();
+}
+
+void launch_replicate_ghosts(const GridParams& gp, Vel u, const StepState* st, cudaStream_t s) {
+  if (!(has_replicated_ghosts(gp.ghost_vel[0]) || has_replicated_ghosts(gp.ghost_vel[1]) ||
+        has_replicated_ghosts(gp.ghost_vel[2])))
+    return;
+  const dim3 b(32, 8), g(div_up(gp.L.ext_x(), b.x), div_up(gp.L.ext_y(), b.y), 3);
+  replicate_ghosts_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, gp.ghost_vel[0], gp.ghost_vel[1], gp.ghost_vel[2],
+                                          st);
   CUDA_CHECK_LAUNCH();
 }
 

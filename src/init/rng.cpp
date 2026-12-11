@@ -55,6 +55,14 @@ double Xoroshiro128Plus::next_uniform() {
   return d - 1.0;
 }
 
+float Xoroshiro128Plus::next_uniform32() {
+  const std::uint32_t hi = static_cast<std::uint32_t>(next() >> 32);
+  const std::uint32_t bits = 0x3F800000u | (hi >> 9);
+  float f;
+  std::memcpy(&f, &bits, sizeof f);
+  return f - 1.0f;
+}
+
 void Xoroshiro128Plus::jump() {
   static const std::uint64_t JUMP[] = {0xdf900294d8f554a5ULL, 0x170865df4b3201fcULL};
   std::uint64_t s0 = 0, s1 = 0;

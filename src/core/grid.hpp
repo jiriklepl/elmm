@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdexcept>
 #include <vector>
 
 #include "config/config.hpp"
@@ -23,7 +24,7 @@ struct GridParams {
   real dx, dy, dz;
   bool periodic[3];
   bool wall_bottom, wall_top;  // no-slip walls at z faces 0 / nz
-  bool wm_bottom, wm_top;      // wall model active on these walls
+  bool wm_bottom, wm_top;      // wall model active on these walls (no-slip + wall model)
   GhostSpec ghost_vel[3];      // U, V, W
   GhostSpec ghost_nu;          // viscosity: 1 layer, periodic / Neumann copy
   GhostSpec ghost_p;           // pressure: periodic images only (see projection kernel)
@@ -66,19 +67,31 @@ inline HostGrid HostGrid::make(const Config& c, int ghosts) {
   if (!p.periodic[1]) p.Vn[1] = n[1] - 1;
   if (!p.periodic[2]) p.Wn[2] = n[2] - 1;
 
+  // BoundUVW_do_BC: no-slip mirrors all components (the normal one about the
+  // face); free-slip mirrors the normal component and replicates the others.
   const int* comp_n[3] = {p.Un, p.Vn, p.Wn};
+  auto vel_rule = [&](int side, int comp) {
+    const int a = side / 2;
+    switch (c.btype[side]) {
+      case BcType::Periodic: return AxisRule::Periodic;
+      case BcType::Noslip: return a == comp ? AxisRule::MirrorFace : AxisRule::MirrorCell;
+      case BcType::Freeslip: return a == comp ? AxisRule::MirrorFace : AxisRule::CopyEdge;
+      default: throw std::runtime_error("HostGrid: unsupported velocity boundary condition");
+    }
+  };
   for (int c3 = 0; c3 < 3; ++c3)
     for (int a = 0; a < 3; ++a) {
-      AxisMap& m = p.ghost_vel[c3].ax[a];
-      m.n = comp_n[c3][a];
-      m.ghost = ghosts;
-      m.rule = p.periodic[a] ? AxisRule::Periodic : (a == c3 ? AxisRule::MirrorFace : AxisRule::MirrorCell);
+      p.ghost_vel[c3].ax[a] = {comp_n[c3][a], vel_rule(2 * a, c3), vel_rule(2 * a + 1, c3), ghosts};
+      const AxisMap& m = p.ghost_vel[c3].ax[a];
+      if (a < 2 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge))
+        throw std::runtime_error("HostGrid: free-slip walls are only supported in z");
     }
   for (int a = 0; a < 3; ++a) {
-    p.ghost_nu.ax[a] = {n[a], p.periodic[a] ? AxisRule::Periodic : AxisRule::CopyCell, 1};
+    const AxisRule nu_rule = p.periodic[a] ? AxisRule::Periodic : AxisRule::CopyCell;
+    p.ghost_nu.ax[a] = {n[a], nu_rule, nu_rule, 1};
     // Pressure: Bound_Pr periodic copies (2 layers); non-periodic sides use an
     // extrapolation that the 2nd-order scheme never reads, so no images there.
-    p.ghost_p.ax[a] = {n[a], AxisRule::Periodic, p.periodic[a] ? 2 : 0};
+    p.ghost_p.ax[a] = {n[a], AxisRule::Periodic, AxisRule::Periodic, p.periodic[a] ? 2 : 0};
   }
 
   g.x0 = c.x0;

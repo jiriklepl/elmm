@@ -7,10 +7,13 @@ add_library(elmm_core STATIC
   init/initial_conditions.cpp
   io/vtk.cpp
   io/outputs.cpp
+  io/profiles.cpp
   physics/poisson.cpp
   physics/momentum_kernels.cu
   physics/pressure_kernels.cu
   physics/step_kernels.cu
+  physics/scalar_kernels.cu
+  physics/profile_kernels.cu
   solver/simulation.cpp
 )
 target_include_directories(elmm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
