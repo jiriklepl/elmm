@@ -25,6 +25,7 @@ struct GridParams {
   bool periodic[3];
   bool wall_bottom, wall_top;  // no-slip walls at z faces 0 / nz
   bool wm_bottom, wm_top;      // wall model active on these walls (no-slip + wall model)
+  bool wm_south, wm_north;     // wall model on no-slip walls at the y faces 0 / ny
   GhostSpec ghost_vel[3];      // U, V, W
   GhostSpec ghost_nu;          // viscosity: 1 layer, periodic / Neumann copy
   GhostSpec ghost_p;           // pressure: periodic images only (see projection kernel)
@@ -56,6 +57,8 @@ inline HostGrid HostGrid::make(const Config& c, int ghosts) {
   p.wall_top = c.btype[Top] == BcType::Noslip;
   p.wm_bottom = p.wall_bottom && c.wallmodeltype > 0;
   p.wm_top = p.wall_top && c.wallmodeltype > 0;
+  p.wm_south = c.btype[South] == BcType::Noslip && c.wallmodeltype > 0;
+  p.wm_north = c.btype[North] == BcType::Noslip && c.wallmodeltype > 0;
   const int n[3] = {c.nx, c.ny, c.nz};
   // Unx = Prnx if East is periodic else Prnx-1 (initial.f90); same for Vny, Wnz.
   for (int a = 0; a < 3; ++a) {

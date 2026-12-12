@@ -395,6 +395,35 @@ void read_output(Config& c, const std::string& file) {
 
 void read_scalar_sides(conf::GetFile& g, ScalarFieldConfig& sc);
 
+// obstacles.conf (get_obstacles)
+void read_obstacles(Config& c, const std::string& dir, const std::string& file) {
+  if (!conf::file_exists(file)) return;
+  const auto objs = conf::parse_tree_file(file);
+  if (objs.empty()) throw std::runtime_error("Error, no content in " + file);
+  for (const TreeObject& o : objs) {
+    const std::string n = downcase(o.name);
+    if (n == "obstacles_bbox") {
+      // init_bbox: only values that differ from the "unset" sentinels are taken
+      const char* keys[6] = {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"};
+      for (int s = 0; s < 6; ++s)
+        with_field(o, keys[s], [&](auto& f) { c.obstacles_bbox[s] = real(parse_real(f.value)); });
+    } else if (n == "obstacle_file") {
+      ObstacleConfig ob;
+      with_field(o, "file", [&](auto& f) { ob.file = f.value; });
+      if (ob.file.empty()) throw std::runtime_error("Error interpretting obstacle_file fields in " + file);
+      if (ob.file[0] != '/') ob.file = path_in(dir, ob.file);  // ELMM opens it from the case directory
+      if (!conf::file_exists(ob.file))
+        throw std::runtime_error("Error, file " + ob.file + " does not exist when interpretting obstacle_file fields in " +
+                                 file);
+      c.obstacles.push_back(ob);
+    } else if (n == "plane") {
+      unsupported("plane obstacles in obstacles.conf");
+    } else {
+      throw std::runtime_error("Error, unknown object type '" + o.name + "' in file '" + file + "'.");
+    }
+  }
+}
+
 // scalars.conf (ReadConfiguration): passive scalars and their boundary conditions.
 void read_passive_scalars(Config& c, const std::string& file) {
   if (!conf::file_exists(file)) return;
@@ -567,7 +596,7 @@ Config Config::load(const std::string& dir) {
   Config c;
   c.case_dir = dir;
 
-  for (const char* f : {"obstacles.conf", "forcing.conf", "probes.conf", "stagframes.conf", "inlet.conf",
+  for (const char* f : {"forcing.conf", "probes.conf", "stagframes.conf", "inlet.conf",
                         "line_sources.conf", "point_sources.conf", "buoyant_scalars.conf",
                         "scalar_removal_zones.conf", "xgrid.txt", "ygrid.txt", "zgrid.txt"})
     if (conf::file_exists(path_in(dir, f))) unsupported(std::string("presence of ") + f);
@@ -637,6 +666,7 @@ Config Config::load(const std::string& dir) {
   else c.moisture.btype.fill(0);
   c.molecular_diffusivity = c.molecular_viscosity / c.Prandtl;
 
+  read_obstacles(c, dir, path_in(dir, "obstacles.conf"));
   read_passive_scalars(c, path_in(dir, "scalars.conf"));
   read_area_sources(c, path_in(dir, "area_sources.conf"));
 
@@ -668,7 +698,14 @@ Config Config::load(const std::string& dir) {
     if ((a == BcType::Periodic) != (b == BcType::Periodic))
       throw std::runtime_error("Both boundary conditions of a direction must be periodic or not periodic.");
     if (!wall(a) || !wall(b)) unsupported("boundary conditions other than periodic, noslip and freeslip");
-    if (axis < 2) unsupported("non-periodic boundaries in x or y (only z walls are ported)");
+    if (axis == 0) unsupported("non-periodic boundaries in x (walls are ported in y and z)");
+    if (axis == 1 && (a != BcType::Noslip || b != BcType::Noslip))
+      unsupported("free-slip walls in y (y walls must be no-slip)");
+  }
+  if (c.btype[South] == BcType::Noslip) {
+    // the scalar wall-model points and the profiles are only ported for z walls
+    if (c.has_scalars()) unsupported("temperature, moisture or passive scalars with walls in y");
+    if (c.profiles.enabled) unsupported("vertical profiles with walls in y");
   }
   if (c.wallmodeltype > 0 && c.molecular_viscosity <= 0) {
     for (int s = Bottom; s <= Top; ++s)
@@ -703,6 +740,12 @@ Config Config::load(const std::string& dir) {
     }
   }
   if (c.num_scalars > 0 && c.profiles.enabled) unsupported("vertical profiles (profiles.conf) with passive scalars");
+  if (!c.obstacles.empty()) {
+    // the immersed-boundary treatment of scalars and the profiles' solid-cell masks are not ported
+    if (c.has_scalars()) unsupported("temperature, moisture or passive scalars with obstacles");
+    if (c.profiles.enabled) unsupported("vertical profiles with obstacles");
+    if (c.filtertype != 0) unsupported("the explicit filter with obstacles");
+  }
   // OutputAvgFluxes reads Scalar_avg and U_avg, which ELMM allocates only when they are stored
   if (c.num_scalars > 0 && c.averaging() && c.out.avg_flux_scalar && (!c.out.scalars_avg || c.out.avg_U == 0))
     unsupported("store%avg_flux_scalar without store%scalars_avg and store%avg_U");

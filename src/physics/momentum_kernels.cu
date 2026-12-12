@@ -70,6 +70,58 @@ __device__ void wall_model_point(const GridParams& gp, const PhysicsParams& pp, 
   // The W component's wall flux is identically zero (its tangential stress has no z part).
 }
 
+// Wall model on the y walls (GetOutsideBoundariesWM_UVW, sides S and N) for the
+// points (i, k), k = k0, k0 + dk, ...: the wall-tangential velocity has the x
+// and z components; V (wall normal) gets u* but no flux.
+__device__ void wall_model_y(const GridParams& gp, const PhysicsParams& pp, const real* __restrict__ U,
+                             const real* __restrict__ V, const real* __restrict__ W, const WallModel& wm, int i,
+                             int k0, int dk) {
+  if (i > gp.nx) return;
+  const Layout& L = gp.L;
+  const real rdy = real(1) / gp.dy;
+  const real nu = pp.nu_mol;
+  for (int k = k0; k <= gp.nz; k += dk) {
+    const int p = (i - 1) + (k - 1) * gp.nx;
+    for (int side = 0; side < 2; ++side) {
+      const bool south = side == 0;
+      if (south ? !gp.wm_south : !gp.wm_north) continue;
+      WallSide w;
+      w.z0 = south ? pp.wm_z0_south : pp.wm_z0_north;
+      w.tflux = 0;
+      w.mo = false;
+      if (i <= gp.Un[0] && k <= gp.Un[2]) {  // U point (local_velocity, component 1)
+        const int j = south ? 1 : gp.Un[1];
+        const real tx = U[L(i, j, k)];
+        const real tz = (W[L(i + 1, j, k)] + W[L(i, j, k)] + W[L(i + 1, j, k - 1)] + W[L(i, j, k - 1)]) / real(4);
+        const real vel = sqrt(tx * tx + tz * tz);
+        w.dist = south ? pp.wm_dist_uw_south : pp.wm_dist_uw_north;
+        real& us = wm.ustar_y[(0 + side) * wm.nxz + p];
+        us = wm_ustar_uvw(us, vel, w, nu, pp.temperature_ref, pp.grav_acc);
+        wm.flux_y[(0 + side) * wm.nxz + p] = wm_flux(us, vel, tx, rdy, south);
+      }
+      if (i <= gp.Vn[0] && k <= gp.Vn[2]) {  // V point (component 2): u* only
+        const int j = south ? 1 : gp.Vn[1];
+        const real tx = (U[L(i, j + 1, k)] + U[L(i, j, k)] + U[L(i - 1, j + 1, k)] + U[L(i - 1, j, k)]) / real(4);
+        const real tz = (W[L(i, j + 1, k)] + W[L(i, j, k)] + W[L(i, j + 1, k - 1)] + W[L(i, j, k - 1)]) / real(4);
+        const real vel = sqrt(tx * tx + tz * tz);
+        w.dist = south ? pp.wm_dist_v_south : pp.wm_dist_v_north;
+        real& us = wm.ustar_y[(2 + side) * wm.nxz + p];
+        us = wm_ustar_uvw(us, vel, w, nu, pp.temperature_ref, pp.grav_acc);
+      }
+      if (i <= gp.Wn[0] && k <= gp.Wn[2]) {  // W point (component 3)
+        const int j = south ? 1 : gp.Wn[1];
+        const real tx = (U[L(i, j, k + 1)] + U[L(i, j, k)] + U[L(i - 1, j, k + 1)] + U[L(i - 1, j, k)]) / real(4);
+        const real tz = W[L(i, j, k)];
+        const real vel = sqrt(tx * tx + tz * tz);
+        w.dist = south ? pp.wm_dist_uw_south : pp.wm_dist_uw_north;
+        real& us = wm.ustar_y[(4 + side) * wm.nxz + p];
+        us = wm_ustar_uvw(us, vel, w, nu, pp.temperature_ref, pp.grav_acc);
+        wm.flux_y[(4 + side) * wm.nxz + p] = wm_flux(us, vel, tz, rdy, south);
+      }
+    }
+  }
+}
+
 // ============================================================================
 // Fused stage prologue: everything that only needs the stage-start velocity.
 // Blocks have uniform roles (selected by blockIdx.z, in this order):
@@ -86,7 +138,8 @@ enum PrologueRole : int {
   kRoleScalarWall = 16,  // u* of the scalar wall points
 };
 
-template <int Sgs, int Adv>
+// OB: obstacles (the near-solid form of CD4div needs the point types)
+template <int Sgs, int Adv, bool OB>
 __global__ void stage_prologue_kernel(GridParams gp, PhysicsParams pp, const real* __restrict__ U,
                                       const real* __restrict__ V, const real* __restrict__ W, real* __restrict__ AU,
                                       real* __restrict__ AV, real* __restrict__ AW, real* __restrict__ nu,
@@ -101,6 +154,7 @@ __global__ void stage_prologue_kernel(GridParams gp, PhysicsParams pp, const rea
   if (roles & kRoleWallModel) {
     if (z == 0) {
       wall_model_point(gp, pp, U, V, wm, i, j, (roles & kRoleScalarWall) != 0);
+      if (gp.wm_south || gp.wm_north) wall_model_y(gp, pp, U, V, W, wm, i, j, gridDim.y * blockDim.y);
       return;
     }
     z -= 1;
@@ -134,13 +188,16 @@ __global__ void stage_prologue_kernel(GridParams gp, PhysicsParams pp, const rea
     // outputs get BoundUVW(regime=2) ghosts, needed by the explicit filter
     if (comp == 0) {
       if (inside(i, j, k, gp.Un))
-        store_with_ghosts(AU, L, gp.ghost_vel[0], i, j, k, advection_tendency<Adv, 0>(gp, u, v, w, i, j, k));
+        store_with_ghosts(AU, L, gp.ghost_vel[0], i, j, k,
+                          advection_tendency<Adv, 0>(gp, u, v, w, i, j, k, OB ? pp.adv_type[0][L(i, j, k)] : 0));
     } else if (comp == 1) {
       if (inside(i, j, k, gp.Vn))
-        store_with_ghosts(AV, L, gp.ghost_vel[1], i, j, k, advection_tendency<Adv, 1>(gp, u, v, w, i, j, k));
+        store_with_ghosts(AV, L, gp.ghost_vel[1], i, j, k,
+                          advection_tendency<Adv, 1>(gp, u, v, w, i, j, k, OB ? pp.adv_type[1][L(i, j, k)] : 0));
     } else {
       if (inside(i, j, k, gp.Wn))
-        store_with_ghosts(AW, L, gp.ghost_vel[2], i, j, k, advection_tendency<Adv, 2>(gp, u, v, w, i, j, k));
+        store_with_ghosts(AW, L, gp.ghost_vel[2], i, j, k,
+                          advection_tendency<Adv, 2>(gp, u, v, w, i, j, k, OB ? pp.adv_type[2][L(i, j, k)] : 0));
     }
   }
 }
@@ -223,6 +280,11 @@ struct MomentumPtrs {
   const real* __restrict__ nu;
   const real* __restrict__ pr;
   const real* __restrict__ wm_flux;
+  const real* __restrict__ wm_flux_y;  // y walls (planes of nx*nz)
+  int nxz;
+  const int* __restrict__ wall_map[3];  // general wall-model points (obstacles), see ObstacleDev
+  const WallRec* __restrict__ wall_rec;
+  const real* __restrict__ wall_flux;
   real* __restrict__ tend[3];
   real* __restrict__ out[3];
 };
@@ -230,8 +292,9 @@ struct MomentumPtrs {
 // One momentum component C at one point. Everything component dependent is
 // resolved at compile time, so each thread issues one burst of independent loads.
 // Buoy: buoyancy mode (PhysicsParams::buoyancy), Prof: pressure-gradient profiles.
-// Both are template parameters so that cases without them keep the lean kernel.
-template <int C, int Buoy, bool Prof>
+// YW: wall model on y walls; OB: general wall-model points (obstacles). All are
+// template parameters so that cases without them keep the lean kernel.
+template <int C, int Buoy, bool Prof, bool YW, bool OB>
 __device__ __forceinline__ void momentum_point(const GridParams& gp, const PhysicsParams& pp, const MomentumPtrs& p,
                                                int i, int j, int k, int stage, real dt, int nxy) {
   const int* n = C == 0 ? gp.Un : (C == 1 ? gp.Vn : gp.Wn);
@@ -279,42 +342,65 @@ __device__ __forceinline__ void momentum_point(const GridParams& gp, const Physi
     }
   }
 
+  // general wall-model points of this point: bit d of `wmask` for direction d
+  int wmask = 0;
+  WallRec wrec;
+  if constexpr (OB) {
+    const int r = p.wall_map[C][id];
+    if (r >= 0) {
+      wrec = p.wall_rec[r];
+      wmask = wrec.mask;
+    }
+  }
+
   // diffusion (MomentumDiffusion_nobranch_2ord); the viscosity is interpolated
   // to the faces of the staggered control volume of component C
   const real f0 = FF(i, j, k);
   // x faces
+  const bool sxp = (wmask & 2) != 0, sxm = (wmask & 1) != 0;
   if (C == 0) {
-    T = T + NU(i + 1, j, k) * (FF(i + 1, j, k) - f0) * rdx2;
-    T = T - NU(i, j, k) * (f0 - FF(i - 1, j, k)) * rdx2;
+    if (!sxp) T = T + NU(i + 1, j, k) * (FF(i + 1, j, k) - f0) * rdx2;
+    if (!sxm) T = T - NU(i, j, k) * (f0 - FF(i - 1, j, k)) * rdx2;
   } else if (C == 1) {
-    T = T + q * (NU(i + 1, j + 1, k) + NU(i + 1, j, k) + NU(i, j + 1, k) + NU(i, j, k)) *
-                (FF(i + 1, j, k) - f0) * rdx2;
-    T = T - q * (NU(i, j + 1, k) + NU(i, j, k) + NU(i - 1, j + 1, k) + NU(i - 1, j, k)) *
-                (f0 - FF(i - 1, j, k)) * rdx2;
+    if (!sxp)
+      T = T + q * (NU(i + 1, j + 1, k) + NU(i + 1, j, k) + NU(i, j + 1, k) + NU(i, j, k)) *
+                  (FF(i + 1, j, k) - f0) * rdx2;
+    if (!sxm)
+      T = T - q * (NU(i, j + 1, k) + NU(i, j, k) + NU(i - 1, j + 1, k) + NU(i - 1, j, k)) *
+                  (f0 - FF(i - 1, j, k)) * rdx2;
   } else {
-    T = T + q * (NU(i + 1, j, k + 1) + NU(i + 1, j, k) + NU(i, j, k + 1) + NU(i, j, k)) *
-                (FF(i + 1, j, k) - f0) * rdx2;
-    T = T - q * (NU(i, j, k + 1) + NU(i, j, k) + NU(i - 1, j, k + 1) + NU(i - 1, j, k)) *
-                (f0 - FF(i - 1, j, k)) * rdx2;
+    if (!sxp)
+      T = T + q * (NU(i + 1, j, k + 1) + NU(i + 1, j, k) + NU(i, j, k + 1) + NU(i, j, k)) *
+                  (FF(i + 1, j, k) - f0) * rdx2;
+    if (!sxm)
+      T = T - q * (NU(i, j, k + 1) + NU(i, j, k) + NU(i - 1, j, k + 1) + NU(i - 1, j, k)) *
+                  (f0 - FF(i - 1, j, k)) * rdx2;
   }
-  // y faces
+  // y faces; with walls in y the wall-model faces are skipped like the z ones below
+  const bool wm_n = (YW && gp.wm_north && j == n[1]) || (wmask & 8) != 0;
+  const bool wm_s = (YW && gp.wm_south && j == 1) || (wmask & 4) != 0;
   if (C == 0) {
-    T = T + q * (NU(i + 1, j + 1, k) + NU(i + 1, j, k) + NU(i, j + 1, k) + NU(i, j, k)) *
-                (FF(i, j + 1, k) - f0) * rdy2;
-    T = T - q * (NU(i + 1, j, k) + NU(i + 1, j - 1, k) + NU(i, j, k) + NU(i, j - 1, k)) *
-                (f0 - FF(i, j - 1, k)) * rdy2;
+    if (!wm_n)
+      T = T + q * (NU(i + 1, j + 1, k) + NU(i + 1, j, k) + NU(i, j + 1, k) + NU(i, j, k)) *
+                  (FF(i, j + 1, k) - f0) * rdy2;
+    if (!wm_s)
+      T = T - q * (NU(i + 1, j, k) + NU(i + 1, j - 1, k) + NU(i, j, k) + NU(i, j - 1, k)) *
+                  (f0 - FF(i, j - 1, k)) * rdy2;
   } else if (C == 1) {
-    T = T + NU(i, j + 1, k) * (FF(i, j + 1, k) - f0) * rdy2;
-    T = T - NU(i, j, k) * (f0 - FF(i, j - 1, k)) * rdy2;
+    if (!wm_n) T = T + NU(i, j + 1, k) * (FF(i, j + 1, k) - f0) * rdy2;
+    if (!wm_s) T = T - NU(i, j, k) * (f0 - FF(i, j - 1, k)) * rdy2;
   } else {
-    T = T + q * (NU(i, j + 1, k + 1) + NU(i, j, k + 1) + NU(i, j + 1, k) + NU(i, j, k)) *
-                (FF(i, j + 1, k) - f0) * rdy2;
-    T = T - q * (NU(i, j, k + 1) + NU(i, j - 1, k + 1) + NU(i, j, k) + NU(i, j - 1, k)) *
-                (f0 - FF(i, j - 1, k)) * rdy2;
+    if (!wm_n)
+      T = T + q * (NU(i, j + 1, k + 1) + NU(i, j, k + 1) + NU(i, j + 1, k) + NU(i, j, k)) *
+                  (FF(i, j + 1, k) - f0) * rdy2;
+    if (!wm_s)
+      T = T - q * (NU(i, j, k + 1) + NU(i, j - 1, k + 1) + NU(i, j, k) + NU(i, j - 1, k)) *
+                  (f0 - FF(i, j - 1, k)) * rdy2;
   }
   // z faces; on wall-model faces the viscous flux is replaced by the wall stress
   // (wmfluxes-nobranch-*-inc.f90). For W the wall-model flux is zero.
-  const bool wm_top = gp.wm_top && k == n[2], wm_bot = gp.wm_bottom && k == 1;
+  const bool wm_top = (gp.wm_top && k == n[2]) || (wmask & 32) != 0;
+  const bool wm_bot = (gp.wm_bottom && k == 1) || (wmask & 16) != 0;
   if (!wm_top) {
     if (C == 0)
       T = T + q * (NU(i + 1, j, k + 1) + NU(i + 1, j, k) + NU(i, j, k + 1) + NU(i, j, k)) *
@@ -335,7 +421,22 @@ __device__ __forceinline__ void momentum_point(const GridParams& gp, const Physi
     else
       T = T - NU(i, j, k) * (f0 - FF(i, j, k - 1)) * rdz2;
   }
-  if (C < 2) {
+  // wall stresses in ELMM's order (-x, +x, -y, +y, -z, +z)
+  if constexpr (OB) {
+#pragma unroll
+    for (int d = 0; d < 6; ++d)
+      if (wmask & (1 << d)) {
+        const real f = p.wall_flux[wrec.pt[d]];
+        T = d % 2 == 0 ? T + f : T - f;
+      }
+  }
+  // the plane-based wall models (without obstacles): y walls, then z walls; V's y-wall flux is zero
+  if (YW && C != 1) {
+    const int wp = (i - 1) + (k - 1) * gp.nx;
+    if (wm_s) T = T + p.wm_flux_y[(2 * C + 0) * p.nxz + wp];
+    if (wm_n) T = T - p.wm_flux_y[(2 * C + 1) * p.nxz + wp];
+  }
+  if (!OB && C < 2) {
     const int wp = (i - 1) + (j - 1) * gp.nx;
     if (wm_bot) T = T + p.wm_flux[(2 * C + 0) * nxy + wp];
     if (wm_top) T = T - p.wm_flux[(2 * C + 1) * nxy + wp];
@@ -362,7 +463,7 @@ __device__ __forceinline__ void momentum_point(const GridParams& gp, const Physi
 }
 
 // grid.z = 3 * nz: blocks are component-uniform
-template <int Buoy, bool Prof>
+template <int Buoy, bool Prof, bool YW, bool OB>
 __global__ void momentum_kernel(GridParams gp, PhysicsParams pp, MomentumPtrs p, int stage, const StepState* st,
                                 int nxy) {
   if (!st->active) return;
@@ -371,9 +472,9 @@ __global__ void momentum_kernel(GridParams gp, PhysicsParams pp, MomentumPtrs p,
   const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
   const int k = blockIdx.z / 3 + 1;
   const real dt = st->dt;
-  if (comp == 0) momentum_point<0, Buoy, Prof>(gp, pp, p, i, j, k, stage, dt, nxy);
-  else if (comp == 1) momentum_point<1, Buoy, Prof>(gp, pp, p, i, j, k, stage, dt, nxy);
-  else momentum_point<2, Buoy, Prof>(gp, pp, p, i, j, k, stage, dt, nxy);
+  if (comp == 0) momentum_point<0, Buoy, Prof, YW, OB>(gp, pp, p, i, j, k, stage, dt, nxy);
+  else if (comp == 1) momentum_point<1, Buoy, Prof, YW, OB>(gp, pp, p, i, j, k, stage, dt, nxy);
+  else momentum_point<2, Buoy, Prof, YW, OB>(gp, pp, p, i, j, k, stage, dt, nxy);
 }
 
 }  // namespace
@@ -382,10 +483,10 @@ __global__ void momentum_kernel(GridParams gp, PhysicsParams pp, MomentumPtrs p,
 // Launchers
 // ============================================================================
 namespace {
-template <int Sgs, int Adv>
+template <int Sgs, int Adv, bool OB = false>
 void prologue(dim3 g, dim3 b, cudaStream_t s, const GridParams& gp, const PhysicsParams& pp, CVel u, Vel adv,
               real* nu, real* tdiff, const WallModel& wm, int roles, StepState* st) {
-  stage_prologue_kernel<Sgs, Adv><<<g, b, 0, s>>>(gp, pp, u.u, u.v, u.w, adv.u, adv.v, adv.w, nu, tdiff, wm, roles,
+  stage_prologue_kernel<Sgs, Adv, OB><<<g, b, 0, s>>>(gp, pp, u.u, u.v, u.w, adv.u, adv.v, adv.w, nu, tdiff, wm, roles,
                                                   st);
 }
 template <int Sgs>
@@ -394,7 +495,10 @@ void prologue_adv(dim3 g, dim3 b, cudaStream_t s, const GridParams& gp, const Ph
   switch (pp.advection) {
     case 0: prologue<Sgs, 0>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     case 2: prologue<Sgs, 2>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
-    case 4: prologue<Sgs, 4>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
+    case 4:  // only CD4div has a different form next to obstacles
+      if (pp.adv_type[0]) prologue<Sgs, 4, true>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st);
+      else prologue<Sgs, 4>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st);
+      break;
     case 5: prologue<Sgs, 5>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     case 6: prologue<Sgs, 6>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     default: throw std::runtime_error("unsupported advection method");
@@ -405,9 +509,9 @@ void prologue_adv(dim3 g, dim3 b, cudaStream_t s, const GridParams& gp, const Ph
 void launch_stage_prologue(const GridParams& gp, const PhysicsParams& pp, CVel u, Vel adv, real* nu, real* tdiff,
                            WallModel wm, bool advection, bool time_step, StepState* st, cudaStream_t s) {
   int roles = kRoleViscosity | (advection ? kRoleAdvection : 0) | (time_step ? kRoleTimeStep : 0);
-  const bool any_wm = gp.wm_bottom || gp.wm_top;
+  const bool any_wm = gp.wm_bottom || gp.wm_top || gp.wm_south || gp.wm_north;
   if (any_wm) roles |= kRoleWallModel;
-  if (any_wm && pp.scalar_wall) roles |= kRoleScalarWall;
+  if ((gp.wm_bottom || gp.wm_top) && pp.scalar_wall) roles |= kRoleScalarWall;
   const int zb = (advection ? 3 * gp.nz : 0) + gp.nz + (any_wm ? 1 : 0);
   const dim3 b(32, 8, 1), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), zb);
   switch (pp.sgs) {
@@ -430,18 +534,35 @@ void launch_filter_xy(const GridParams& gp, CVel adv, Vel filtered, const StepSt
 void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const MomentumArgs& a, int stage,
                      const StepState* st, cudaStream_t s) {
   MomentumPtrs p{{a.u.u, a.u.v, a.u.w},          a.temperature, a.moisture, {a.adv.u, a.adv.v, a.adv.w},
-                 {a.adv_xy.u, a.adv_xy.v, a.adv_xy.w}, a.nu, a.pr, a.wm.flux,
+                 {a.adv_xy.u, a.adv_xy.v, a.adv_xy.w}, a.nu, a.pr, a.wm.flux, a.wm.flux_y, a.wm.nxz,
+                 {nullptr, nullptr, nullptr}, nullptr, nullptr,
                  {a.tend.u, a.tend.v, a.tend.w},   {a.u_new.u, a.u_new.v, a.u_new.w}};
+  const bool ob = a.ob && a.ob->enabled;
+  if (ob) {
+    for (int c = 0; c < 3; ++c) p.wall_map[c] = a.ob->wall_map[c];
+    p.wall_rec = a.ob->wall_rec;
+    p.wall_flux = a.ob->wall_flux;
+  }
   const dim3 b(32, 8, 1), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), 3 * gp.nz);
   const bool prof = pp.pr_grad_profile_x || pp.pr_grad_profile_y;
   auto launch = [&](auto kernel) { kernel<<<g, b, 0, s>>>(gp, pp, p, stage, st, a.wm.nxy); };
-  switch (pp.buoyancy * 2 + int(prof)) {
-    case 0: launch(momentum_kernel<0, false>); break;
-    case 1: launch(momentum_kernel<0, true>); break;
-    case 2: launch(momentum_kernel<1, false>); break;
-    case 3: launch(momentum_kernel<1, true>); break;
-    case 4: launch(momentum_kernel<2, false>); break;
-    default: launch(momentum_kernel<2, true>); break;
+  if (ob) {  // obstacles: all wall-model points are general ones; scalars are rejected (no buoyancy)
+    if (pp.buoyancy) throw std::runtime_error("buoyancy with obstacles is not supported");
+    if (prof) launch(momentum_kernel<0, true, false, true>);
+    else launch(momentum_kernel<0, false, false, true>);
+  } else if (gp.wm_south || gp.wm_north) {  // y walls are rejected with scalars, so no buoyancy here
+    if (pp.buoyancy) throw std::runtime_error("buoyancy with walls in y is not supported");
+    if (prof) launch(momentum_kernel<0, true, true, false>);
+    else launch(momentum_kernel<0, false, true, false>);
+  } else {
+    switch (pp.buoyancy * 2 + int(prof)) {
+      case 0: launch(momentum_kernel<0, false, false, false>); break;
+      case 1: launch(momentum_kernel<0, true, false, false>); break;
+      case 2: launch(momentum_kernel<1, false, false, false>); break;
+      case 3: launch(momentum_kernel<1, true, false, false>); break;
+      case 4: launch(momentum_kernel<2, false, false, false>); break;
+      default: launch(momentum_kernel<2, true, false, false>); break;
+    }
   }
   CUDA_CHECK_LAUNCH();
 }

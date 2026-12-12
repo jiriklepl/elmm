@@ -99,7 +99,7 @@ void OutputWriter::write_final_fields(const HostField& U, const HostField& V, co
     if (o.out_Pr) blocks.push_back({"p", &Pr});
     if (c_.enable_buoyancy && o.out_temperature && sc.T) blocks.push_back({"temperature", sc.T});
     if (c_.enable_moisture && o.out_moisture && sc.Q) blocks.push_back({"moisture", sc.Q});
-    if (o.out_Prtype) blocks.push_back({"ptype", nullptr});  // no solid bodies: all cells are fluid
+    if (o.out_Prtype) blocks.push_back({"ptype", ptype()});
     HostField div;
     if (o.out_divergence) {  // 2nd-order divergence of the final velocity
       const GridParams& p = g_.p;
@@ -145,7 +145,7 @@ void OutputWriter::write_averages(const HostField& U, const HostField& V, const 
   if (o.avg) {
     std::vector<CellBlock> blocks, after;
     if (o.avg_Pr) blocks.push_back({"p", &Pr});
-    if (o.avg_Prtype) blocks.push_back({"ptype", nullptr});
+    if (o.avg_Prtype) blocks.push_back({"ptype", ptype()});
     if (c_.enable_buoyancy && o.avg_temperature && sc.T) blocks.push_back({"temperature", sc.T});
     if (c_.enable_moisture && o.avg_moisture && sc.Q) blocks.push_back({"moisture", sc.Q});
     if (st && (o.avg_UU_prime & 1)) {

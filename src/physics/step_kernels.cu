@@ -28,7 +28,8 @@ __device__ double float_spacing(double x) {  // spacing() of a single-precision 
 // time-series sample (GroundUstarUVW: mean u* over bottom U and V wall points)
 // and the pressure reference (mean of Pr over the top layer).
 __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, WallModel wm, StepState* st,
-                                TimeSeriesSample* ts, int ts_capacity, FrameSet frames, bool advance) {
+                                TimeSeriesSample* ts, int ts_capacity, FrameSet frames, bool advance,
+                                const real* __restrict__ ob_ustar, const int* __restrict__ ob_ground, int n_ob_ground) {
   if (!st->active) return;
   if (advance && threadIdx.x == 0) {
     const double dt = st->dt;
@@ -91,23 +92,37 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
   // reductions (independent of the time advance above)
   const Layout& L = gp.L;
   const int nxy = gp.nx * gp.ny;
-  // GroundUstarUVW / GroundUstar: only when there are wall-model points at the bottom
-  const bool ground = gp.wm_bottom;
+  // GroundUstarUVW: mean u* of all U and V wall-model points in the first level
+  // (bottom wall, and the bottom row of the y walls); GroundUstar: scalar points
+  const bool ground = gp.wm_bottom || gp.wm_south || gp.wm_north;
   real us = 0, usp = 0, ps = 0;
   for (int t = threadIdx.x; t < nxy; t += blockDim.x) {
-    if (ground) {
-      us += wm.ustar[0 * wm.nxy + t] + wm.ustar[2 * wm.nxy + t];
+    const int i = t % gp.nx + 1, j = t / gp.nx + 1;
+    if (gp.wm_bottom) {
+      if (i <= gp.Un[0] && j <= gp.Un[1]) us += wm.ustar[0 * wm.nxy + t];
+      if (i <= gp.Vn[0] && j <= gp.Vn[1]) us += wm.ustar[2 * wm.nxy + t];
       usp += wm.ustar[4 * wm.nxy + t];
     }
-    ps += pr[L(t % gp.nx + 1, t / gp.nx + 1, gp.nz)];
+    ps += pr[L(i, j, gp.nz)];
   }
+  for (int t = threadIdx.x; t < gp.nx; t += blockDim.x) {  // k = 1 row of the y-wall planes
+    const int i = t + 1;
+    for (int side = 0; side < 2; ++side) {
+      if (side == 0 ? !gp.wm_south : !gp.wm_north) continue;
+      if (i <= gp.Un[0]) us += wm.ustar_y[(0 + side) * wm.nxz + t];
+      if (i <= gp.Vn[0]) us += wm.ustar_y[(2 + side) * wm.nxz + t];
+    }
+  }
+  for (int t = threadIdx.x; t < n_ob_ground; t += blockDim.x) us += ob_ustar[ob_ground[t]];  // general points
   us = block_reduce_sum(us);
   usp = block_reduce_sum(usp);
   ps = block_reduce_sum(ps);
   if (threadIdx.x == 0) {
     TimeSeriesSample& smp = ts[st->ts_count % ts_capacity];
-    smp.ustar = ground ? us / real(2 * nxy) : real(0);
-    smp.ustar_pr = ground ? usp / real(nxy) : real(0);
+    const int n_us = (gp.wm_bottom ? gp.Un[0] * gp.Un[1] + gp.Vn[0] * gp.Vn[1] : 0) +
+                     (int(gp.wm_south) + int(gp.wm_north)) * (gp.Un[0] + gp.Vn[0]) + n_ob_ground;
+    smp.ustar = (ground || n_ob_ground > 0) ? us / real(n_us) : real(0);
+    smp.ustar_pr = gp.wm_bottom ? usp / real(nxy) : real(0);
     st->ts_count += 1;
     st->pr_ref = ps / real(nxy);
   }
@@ -173,8 +188,10 @@ void launch_begin_step(StepState* st, cudaStream_t s) {
 }
 
 void launch_end_step(const GridParams& gp, const real* pr, const WallModel& wm, StepState* st, TimeSeriesSample* ts,
-                     int ts_capacity, const FrameSet& frames, bool advance, cudaStream_t s) {
-  end_step_kernel<<<1, 1024, 0, s>>>(gp, pr, wm, st, ts, ts_capacity, frames, advance);
+                     int ts_capacity, const FrameSet& frames, bool advance, cudaStream_t s, const ObstacleDev* ob) {
+  const bool og = ob && ob->enabled;
+  end_step_kernel<<<1, 1024, 0, s>>>(gp, pr, wm, st, ts, ts_capacity, frames, advance, og ? ob->wall_ustar : nullptr,
+                                     og ? ob->ground : nullptr, og ? ob->n_ground : 0);
   CUDA_CHECK_LAUNCH();
 }
 

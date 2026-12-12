@@ -23,7 +23,7 @@ __device__ __forceinline__ real stage_dt2(int stage, const StepState* st) {
 // RHS = div(U) / dt2 (2nd-order, uniform grid)
 __global__ void divergence_kernel(GridParams gp, const real* __restrict__ U, const real* __restrict__ V,
                                   const real* __restrict__ W, real* __restrict__ rhs, int stage,
-                                  const StepState* st) {
+                                  const StepState* st, const unsigned char* __restrict__ ib_faces) {
   if (!st->active) return;
   const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
   const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
@@ -34,6 +34,19 @@ __global__ void divergence_kernel(GridParams gp, const real* __restrict__ U, con
   const int id = L(i, j, k);
   real r = (U[id] - U[id - 1]) * (real(1) / gp.dx) + (V[id] - V[id - L.sj]) * (real(1) / gp.dy) +
            (W[id] - W[id - L.sk]) * (real(1) / gp.dz);
+  if (ib_faces) {  // IBMassSources, in the order its loops add to this cell
+    const unsigned f = ib_faces[id];
+    if (f) {
+      real q = 0;
+      if (f & 1u) q = q - U[id - 1] / gp.dx;
+      if (f & 2u) q = q + U[id] / gp.dx;
+      if (f & 4u) q = q - V[id - L.sj] / gp.dy;
+      if (f & 8u) q = q + V[id] / gp.dy;
+      if (f & 16u) q = q - W[id - L.sk] / gp.dz;
+      if (f & 32u) q = q + W[id] / gp.dz;
+      r = r - q;
+    }
+  }
   rhs[id] = r * dt2_rec;
 }
 
@@ -123,8 +136,9 @@ __global__ void fill_scalar_kernel(real* f, long n, real v) {
 
 }  // namespace
 
-void launch_divergence(const GridParams& gp, CVel u, real* rhs, int stage, const StepState* st, cudaStream_t s) {
-  divergence_kernel<<<grid3(gp.nx, gp.ny, gp.nz), kBlock3, 0, s>>>(gp, u.u, u.v, u.w, rhs, stage, st);
+void launch_divergence(const GridParams& gp, CVel u, real* rhs, int stage, const StepState* st, cudaStream_t s,
+                       const unsigned char* ib_faces) {
+  divergence_kernel<<<grid3(gp.nx, gp.ny, gp.nz), kBlock3, 0, s>>>(gp, u.u, u.v, u.w, rhs, stage, st, ib_faces);
   CUDA_CHECK_LAUNCH();
 }
 

@@ -108,3 +108,32 @@ TEST_CASE("diplos: passive scalars, area sources and MTS are read", "[config]") 
   CHECK(c.out.avg_flux_scalar == 1);
   CHECK(c.out.scalars_variance == 1);
 }
+
+#include "geometry/obstacles.hpp"
+
+TEST_CASE("horseshoe: obstacle cells, IB points and wall points match ELMM", "[obstacles]") {
+  // Counts from ELMM (CGAL build) for examples/horseshoe; the stencils, coefficients and
+  // wall distances themselves were compared bit for bit with a debug build of ELMM.
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/horseshoe");
+  REQUIRE(c.obstacles.size() == 1);
+  const HostGrid g = HostGrid::make(c);
+  const ObstacleSetup s = build_obstacles(c, g);
+  int counts[3] = {0, 0, 0};  // ptype -1, 0, 1 over the interior cells (out.vtk)
+  for (int k = 1; k <= g.p.nz; ++k)
+    for (int j = 1; j <= g.p.ny; ++j)
+      for (int i = 1; i <= g.p.nx; ++i) {
+        const int t = s.Prtype[std::size_t(g.p.L(i, j, k))];
+        counts[t < 0 ? 0 : (t == 0 ? 1 : 2)] += 1;
+      }
+  CHECK(counts[0] == 5558);
+  CHECK(counts[1] == 100386);
+  CHECK(counts[2] == 6556);
+  CHECK(s.ib[0].size() == 3552);
+  CHECK(s.ib[1].size() == 3572);
+  CHECK(s.ib[2].size() == 3184);
+  CHECK(s.nulled[0].size() == 2899);
+  CHECK(s.nulled[1].size() == 2946);
+  CHECK(s.nulled[2].size() == 2544);
+  CHECK(s.scalfl.size() == 3592);
+  CHECK(s.wall.size() == 68246);
+}

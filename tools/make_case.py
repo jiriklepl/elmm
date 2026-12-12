@@ -51,6 +51,8 @@ def main():
     dst.mkdir(parents=True, exist_ok=True)
     for f in src.glob("*.conf"):
         shutil.copy(f, dst / f.name)
+    if (src / "input").is_dir():  # obstacle geometry etc., referenced relative to the case
+        shutil.copytree(src / "input", dst / "input", dirs_exist_ok=True)
     if a.grid:
         grid = [int(x) for x in re.split(r"[x,]", a.grid)]
         if len(grid) != 3 or min(grid) < 8:

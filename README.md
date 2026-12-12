@@ -6,15 +6,15 @@ ELMM case directories and writes ELMM-compatible output files. It uses
 [poisson-solver](https://github.com/jiriklepl/poisson-solver), the GPU port of
 PoisFFT, for the pressure equation.
 
-It covers the code paths of ELMM's `channel`, `cbl` and `DIPLOS` examples exactly,
-plus the variants listed in [Supported configuration subset](#supported-configuration-subset),
-and rejects anything else with an explicit error. Obstacles and walls in x or y (the
-`horseshoe` example) are not ported yet.
+It covers the code paths of all four ELMM examples (`channel`, `cbl`, `DIPLOS`,
+`horseshoe`) exactly, plus the variants listed in
+[Supported configuration subset](#supported-configuration-subset), and rejects anything
+else with an explicit error.
 
-The `DIPLOS` example ships with `les.conf` and `boundconds.conf` in an old positional
-format that the current ELMM revision cannot parse. `cases/diplos` contains the same
-case in the current format: `inlet.conf`, which ELMM no longer reads, is folded into
-`ic(stg=(...))`.
+The `DIPLOS` and `horseshoe` examples ship with `les.conf` and `boundconds.conf` in an
+old positional format that the current ELMM revision cannot parse. `cases/diplos` and
+`cases/horseshoe` contain the same cases in the current format: `inlet.conf`, which
+ELMM no longer reads, is folded into `ic(stg=(...))`.
 
 | case `channel` (128×64×64, 2.5k steps to t=50) | time loop | per step |
 |---|---|---|
@@ -34,8 +34,8 @@ optimises for that; see [Performance](#performance).
 ## Build
 
 Requirements: CMake ≥ 3.28, a C++20 compiler, CUDA Toolkit (tested with 13.5),
-OpenSSL Crypto (needed by poisson-solver). cxxopts, Catch2, poisson-solver and
-VkFFT are fetched automatically.
+OpenSSL Crypto (needed by poisson-solver), Boost headers (needed by CGAL). cxxopts,
+Catch2, poisson-solver, VkFFT and CGAL (headers only) are fetched automatically.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release        # default architectures: 86;120
@@ -49,6 +49,9 @@ Options:
   single precision, and both GPUs have 1/64-rate FP64.
 - `-DFETCHCONTENT_SOURCE_DIR_POISSON_SOLVER=<checkout>` uses a local poisson-solver.
 - `-DELMM_FAST_MATH=ON` compiles the CUDA code with `--use_fast_math`.
+- `-DELMM_WITH_CGAL=OFF` builds without CGAL; obstacles from OFF files are then rejected.
+  As in ELMM, CGAL is only used once at start-up, to classify the grid points against
+  the polyhedra.
 
 ## Run
 
@@ -100,15 +103,18 @@ src/
     scalar_kernels.cu         temperature, moisture and passive scalars: ghost cells, kappa-scheme
                               advection, diffusion, area sources, RK3 (kappa.hpp: the limited flux)
     pressure_kernels.cu       divergence, projection, ghost filling
+    ibm_kernels.cu            immersed boundaries: forcing points, solid-cell viscosity, wall-model points
     step_kernels.cu           step begin/end bookkeeping, time averages, frames
     stats_kernels.cu          Reynolds and subgrid stresses, scalar statistics, scalar sums
     profile_kernels.cu        vertical profiles and the end-of-step wall model of the scalar points
     poisson.{hpp,cpp}         wrapper over poisson-solver (FFT/DCT, FD2 eigenvalues)
     state.hpp                 device-resident step state (dt, time, output triggers, ...)
+  geometry/                   obstacles: OFF polyhedra through CGAL (polyhedron_cgal.cpp), cell types,
+                              immersed-boundary stencils and wall-model points (obstacles.cpp)
   io/                         byte-compatible legacy-VTK writer, ELMM output files, profile files
   solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching, outputs
 tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regressions)
-cases/                        the ELMM `channel`, `cbl` and `DIPLOS` (diplos/) examples
+cases/                        the four ELMM examples (DIPLOS and horseshoe converted to the current format)
 tools/                        Fortran reference build/run, case overrides, comparison tools
 cluster/                      Slurm/Apptainer scripts comparing both codes on a GPU node
 docs/ANALYSIS.md              analysis of the ELMM code path and the mapping to the GPU kernels
@@ -176,6 +182,20 @@ about 46 graph nodes per step.
   when pressure is output (frames, averages, final files). It is computed once per
   step inside the end-of-step kernel instead of three reductions per step.
 
+**Obstacles (immersed boundaries).**
+- The set-up runs once on the host (`geometry/`): CGAL classifies the grid points
+  against the polyhedra, as in ELMM, and the forcing-point stencils, the viscosity
+  stencils of the solid cells and the wall-model points are built from that. It
+  reproduces ELMM's lists bit for bit.
+- In each stage, `ib_wall` (solid-cell viscosity, wall model of all wall points) runs
+  after the prologue. `ib_apply` (forcing points: `IBMomentum`; plus the interior of
+  the solids: `NullInterior`) runs after the momentum update and after the projection.
+  The mass sources of the forcing points are subtracted in the divergence kernel.
+- The momentum kernel finds the wall-model points of a velocity point through a
+  per-point index (`ObstacleDev::wall_map`). Without obstacles the faster plane-based
+  wall models are used. The obstacle code paths are template parameters, so cases
+  without obstacles keep the lean kernels.
+
 **Precision.** `real` is `float` by default, like ELMM's release build, and
 `double` with `-DELMM_DOUBLE_PRECISION=ON`. Host code is compiled with
 `-ffp-contract=off` so the initial conditions reproduce ELMM's float arithmetic.
@@ -230,14 +250,24 @@ All comparisons are against the Fortran ELMM built from the same sources; see
      turbulent scalar fluxes, which are differences of nearly equal terms.
      `scalsumtime.unf` agrees to 1e-14;
    - single precision: all fields agree to rel. L2 ≤ 2e-5, the time series to 5e-5.
-8. `ctest` covers:
+8. **`horseshoe` (polyhedral obstacle, walls on four sides)**, 100×75×15,
+   `OMP_NUM_THREADS=1`, against ELMM built with CGAL:
+   - the cell types, the 10308 forcing stencils, the 3592 solid-cell viscosity
+     stencils and the 68246 wall-model points (with their wall-distance vectors) are
+     bit-identical to a debug build of ELMM that dumps them;
+   - double precision, 10 steps: fields agree to rel. L2 ≤ 1.1e-9 (U float32-identical),
+     the `dt` sequence and `Retau.unf` to 2e-14. Without the obstacle (walls only)
+     all fields are float32-identical;
+   - single precision, 20 steps: fields agree to rel. L2 ≤ 1.9e-5, `Retau.unf` to 5e-6.
+9. `ctest` covers:
    - the parsers and the channel configuration;
    - RNG bit-exactness;
    - ghost scatter vs gather;
    - the Poisson residual against the discrete Laplacian;
    - divergence after projection;
-   - end-to-end regressions of `channel` (10 steps), `cbl` and `DIPLOS` (20 steps)
-     against ELMM values;
+   - the obstacle set-up of `horseshoe` against ELMM's counts;
+   - end-to-end regressions of `channel` (10 steps), `cbl`, `DIPLOS` and `horseshoe`
+     (20 steps) against ELMM values;
    - graph vs eager execution being bit-identical.
 
 ## Performance
@@ -283,6 +313,11 @@ precision, three scalars) runs at 88 ms/step on the 3060 Ti, 42 % of it in the s
 update. That kernel is ~4× above its memory-traffic minimum because each cell
 evaluates all six face fluxes and reads a 5-point stencil in each direction.
 
+With obstacles, `horseshoe` at 200×150×30 runs at 3.7 ms/step on the 3060 Ti. The
+immersed-boundary kernels take ~20 % of it (`ib_wall` 12 %, `ib_apply` 7 %). The
+host-side obstacle set-up takes 2.4 s there, most of it in CGAL queries (spread over
+the CPU threads).
+
 Ideas not yet implemented:
 - A scalar kernel that marches in z and evaluates each face flux once (shared-memory
   tiles in x and y), with all scalars of a stage in one launch.
@@ -296,8 +331,13 @@ Ideas not yet implemented:
 Anything outside this list is rejected at start-up with a message naming the feature.
 
 - **Grid:** uniform (no grid files), at least 8 cells per direction. Velocity
-  boundary conditions are periodic in x and y; in z periodic, or no-slip / free-slip
-  walls (any combination of the two, e.g. a no-slip bottom and a free-slip top).
+  boundary conditions: periodic in x; periodic or no-slip walls in y; in z periodic,
+  or no-slip / free-slip walls (any combination of the two, e.g. a no-slip bottom and
+  a free-slip top). With walls in y, scalars and profiles are not supported.
+- **Obstacles** (`obstacles.conf`): `obstacle_file(file=...)` with a closed OFF
+  polyhedron, and `obstacles_bbox(...)`. Immersed boundaries with forcing points,
+  mass sources and the wall model on the solid surfaces (smooth: ELMM ignores
+  roughness given there). Not together with scalars, profiles or the explicit filter.
 - **Numerics:**
   - advection `advection_method` 0 (none), 2 (CD2, skew-symmetric), 4 (`CD4div`),
     5 (CD2 divergence form), 6 (CD2 advective form);
@@ -339,8 +379,8 @@ Anything outside this list is rejected at start-up with a message naming the fea
   - vertical profiles (`profiles.conf`: average, instantaneous and running-average
     profiles).
 - **Not supported yet:**
-  - obstacles / immersed boundaries (`obstacles.conf`);
-  - inlets and outlets (turbulent inlet), velocity walls in x or y;
+  - `plane` obstacles, obstacles with scalars (their immersed-boundary treatment);
+  - inlets and outlets (turbulent inlet), velocity walls in x, free-slip walls in y;
   - line, point and volume scalar sources, puffs, deposition, gravitational
     settling, buoyant scalars, scalar removal zones; vertical profiles with passive
     scalars;
@@ -401,6 +441,20 @@ reference, and are worth reporting upstream.
     `eps = 1e-8` of the scalar flux limiter, `constPr_sgs = 0.6`, `Ck = 0.1`, the
     `1.22` of the logarithmic inlet profile, and `eps = 1e-3`, `1E-4`, `1E-5` of the
     Monin-Obukhov iteration.
+
+16. **Obstacle tests:** the inside test with a tolerance checks the point shifted by
+    `-eps` in y twice and never shifts it by `+eps` (`Polyhedron_Inside`).
+17. **Wall-model points next to obstacles:** the domain-wall points are only created
+    at plain fluid points (type 0), so points next to an obstacle (type -1) get no
+    wall model on the domain wall, only on the obstacle.
+18. **`GroundUstarUVW`** (`Retau.unf`) averages u* of *all* U and V wall-model points
+    of the first level: also those on side walls and obstacles, including V points on
+    y walls, whose wall stress is zero.
+19. **Solid-cell viscosity:** the interpolated viscosities of solid cells next to the
+    fluid are updated in place, one after another, and a few stencils read other such
+    cells. elmm-gpu reproduces the order with dependency levels.
+20. **CD4 advection next to obstacles** switches to a 2nd-order form at fluid points
+    next to a solid and is zero at solid points (not a quirk, but easy to miss).
 
 One quirk is *not* reproduced: without a `les.conf`, `get_les` returns before applying
 its defaults, so the model selectors stay at -1. ELMM then creates wall-model points

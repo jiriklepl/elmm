@@ -8,8 +8,8 @@ difference of all output fields.
 |---|---|---|
 | `run_on_node.sh` | head node | writes `OUTPUT/job.sbatch` and submits it |
 | `job.sh` | worker | builds both codes (cached), runs them, compares |
-| `fetch-sources.sh` | head node | checks out the pinned sources (`sources.lock`) into the cache; `run_on_node.sh` calls it |
-| `Apptainer.def`, `build-image.sh` | worker | toolchain image (CUDA 12.8, gfortran, FFTW, BLAS/LAPACK, CMake 4, NumPy) |
+| `fetch-sources.sh` | head node | checks out the pinned sources (`sources.lock`) and downloads the CGAL headers into the cache; `run_on_node.sh` calls it |
+| `Apptainer.def`, `build-image.sh` | worker | toolchain image (CUDA 12.8, gfortran, FFTW, BLAS/LAPACK, Boost, GMP/MPFR, CMake 4, NumPy) |
 
 ## One-time setup
 
@@ -20,7 +20,8 @@ srun -p gpu-short -A kdss -c 8 --mem 16G -t 1:00:00 cluster/build-image.sh   # -
 
 Fakeroot builds need the administrators to add you to `/etc/subuid` and `/etc/subgid`.
 Without an image, `--runtime native` uses the worker's own toolchain. That needs
-`gfortran`, FFTW (single, double and OpenMP), BLAS, LAPACK, CUDA, CMake ≥ 4.0, OpenSSL
+`gfortran`, FFTW (single, double and OpenMP), BLAS, LAPACK, CUDA, CMake ≥ 4.0, OpenSSL,
+Boost headers, GMP and MPFR (CGAL, for the obstacles of `horseshoe`)
 and Python with NumPy.
 
 ## Running a comparison

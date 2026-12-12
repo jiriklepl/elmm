@@ -267,14 +267,39 @@ void SyntheticTurbulenceGenerator::bound_inlet(int component, Array2& a) const {
       }
     }
   }
-  // south / north (periodic only, validated by the configuration)
-  for (int k = -1; k <= nz + 2; ++k) {
-    a(0, k) = a(ny, k);
-    a(-1, k) = a(ny - 1, k);
+  // south / north: periodic or no-slip (validated by the configuration)
+  if (c_.btype[South] == BcType::Periodic) {
+    for (int k = -1; k <= nz + 2; ++k) {
+      a(0, k) = a(ny, k);
+      a(-1, k) = a(ny - 1, k);
+    }
+  } else {
+    for (int k = -1; k <= nz + 2; ++k) {
+      if (component == 2) {
+        a(0, k) = 0;
+        a(-1, k) = -a(1, k);
+      } else {
+        a(0, k) = -a(1, k);
+        a(-1, k) = -a(2, k);
+      }
+    }
   }
-  for (int k = -1; k <= nz + 2; ++k) {
-    a(ny + 1, k) = a(1, k);
-    a(ny + 2, k) = a(2, k);
+  if (c_.btype[North] == BcType::Periodic) {
+    for (int k = -1; k <= nz + 2; ++k) {
+      a(ny + 1, k) = a(1, k);
+      a(ny + 2, k) = a(2, k);
+    }
+  } else {
+    for (int k = -1; k <= nz + 2; ++k) {
+      if (component == 2) {
+        a(ny + 1, k) = 0;
+        a(ny + 2, k) = -a(ny, k);
+      } else {
+        const real a1 = a(ny, k), a2 = a(ny - 1, k);
+        a(ny + 1, k) = -a1;
+        a(ny + 2, k) = -a2;
+      }
+    }
   }
 }
 

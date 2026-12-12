@@ -35,6 +35,8 @@ struct PhysicsParams {
   // [lo, hi] per axis in which FilterTopHat_no_Utype filters (Uf = U outside of it)
   real mts_rec_width = 0;
   int mts_lo[3][3] = {}, mts_hi[3][3] = {};
+  // with obstacles: point types of U, V, W for CD4div (0 fluid, -1 next to a solid, 1 solid)
+  const signed char* adv_type[3] = {nullptr, nullptr, nullptr};
   int filter = 0;    // explicit filtering of the advection term (Filter3ord)
   int advection = 4; // advection_method: 0 none, 2 CD2 (skew), 4 CD4div, 5 CD2 divergence, 6 CD2 advective
   real coriolis = 0;
@@ -43,6 +45,9 @@ struct PhysicsParams {
   const real* pr_grad_profile_y = nullptr;
   real wm_dist_uv_bottom = 0, wm_dist_uv_top = 0;  // distance of first U/V point from the wall
   real wm_z0_bottom = 0, wm_z0_top = 0;
+  // y walls: distance of the first U/W point and of the first V point, roughness
+  real wm_dist_uw_south = 0, wm_dist_uw_north = 0, wm_dist_v_south = 0, wm_dist_v_north = 0;
+  real wm_z0_south = 0, wm_z0_north = 0;
   real wm_tflux_bottom = 0, wm_tflux_top = 0;  // surface temperature flux of the wall points (Monin-Obukhov)
   // buoyancy (BuoyancyForce): 0 none, 1 temperature, 2 virtual temperature with moisture
   int buoyancy = 0;
@@ -57,10 +62,16 @@ struct PhysicsParams {
 // ustar: 0 = U bottom, 1 = U top, 2 = V bottom, 3 = V top (momentum points),
 //        4 = scalar points bottom, 5 = top (WMPoints, used by the surface outputs).
 // flux:  0..3 as ustar (wall stress added to the momentum tendency).
+// On the y walls (planes of nx*nz values, indexed (i, k)):
+// ustar_y: 0 = U south, 1 = U north, 2 = V south, 3 = V north, 4 = W south, 5 = W north;
+// flux_y:  the same for U and W (V's wall flux is zero).
 struct WallModel {
   real* ustar;
   real* flux;
   int nxy;
+  real* ustar_y = nullptr;
+  real* flux_y = nullptr;
+  int nxz = 0;
 };
 
 // Boundary condition of a scalar on one side (CommonBase in scalarboundaries.f90).
@@ -118,6 +129,42 @@ struct ScalarStats {
   real* fl[3] = {nullptr, nullptr, nullptr};  // <flux> through the U, V, W faces (advective + diffusive) or nullptr
 };
 
+// ---- immersed boundaries (obstacles) ----------------------------------------
+// A value set from a weighted sum of up to 6 values of the same field (n = 0: zero).
+struct IBPointDev {
+  int id, comp, i, j, k, n;  // Layout index, component (0..2; -1 for cell-centred), grid index
+  int src[6];                // Layout indices of the stencil
+  real coef[6];
+};
+// Wall-model point of a velocity component (WMPointUVW), on an obstacle or a domain wall.
+struct WallPointDev {
+  int id, comp, dir, i, j, k;  // dir: 0..5 = -x, +x, -y, +y, -z, +z
+  real dist[3];                // vector to the wall
+  real z0;
+};
+// Wall-model points of one velocity point: bit d of `mask` is set if pt[d] is valid.
+struct WallRec {
+  int mask;
+  int pt[6];
+};
+struct ObstacleDev {
+  bool enabled = false;
+  const IBPointDev* ib = nullptr;  // forcing points of U, V, W, then the nulled interior points
+  int n_ib = 0, n_ib_all = 0;
+  const IBPointDev* scalfl = nullptr;  // viscosity of solid cells next to the fluid, by dependency level
+  int n_scalfl_levels = 0;
+  int scalfl_off[9] = {};
+  const unsigned char* ib_faces = nullptr;  // per cell, mass sources: bits 0..5 = U(i-1), U(i), V(j-1), V(j), W(k-1), W(k)
+  const WallPointDev* wall = nullptr;       // all wall-model points (replace the plane-based ones)
+  int n_wall = 0;
+  real* wall_ustar = nullptr;
+  real* wall_flux = nullptr;
+  const int* wall_map[3] = {nullptr, nullptr, nullptr};  // per component and point: index into wall_rec or -1
+  const WallRec* wall_rec = nullptr;
+  const int* ground = nullptr;  // U and V wall points in the first level (GroundUstarUVW)
+  int n_ground = 0;
+};
+
 struct FrameDesc {
   int direction;  // 1 x, 2 y, 3 z (normal of the slice)
   int index;      // cell index of the slice
@@ -164,8 +211,10 @@ struct ProfileBuffers {
 void launch_begin_step(StepState* st, cudaStream_t s);
 // Advances time (if `advance`), decides outputs / stop conditions, records the
 // time-series sample (wall-model u*) and the pressure reference for outputs.
+// With obstacles, the ground u* comes from the general wall-model points (ob.ground).
 void launch_end_step(const GridParams& gp, const real* pr, const WallModel& wm, StepState* st, TimeSeriesSample* ts,
-                     int ts_capacity, const FrameSet& frames, bool advance, cudaStream_t s);
+                     int ts_capacity, const FrameSet& frames, bool advance, cudaStream_t s,
+                     const ObstacleDev* ob = nullptr);
 
 // ---- momentum ---------------------------------------------------------------
 // Fused stage prologue: sigma viscosity (+ BoundViscosity), wall-model fluxes and,
@@ -185,6 +234,7 @@ struct MomentumArgs {
   const real* nu;  // viscosity (with 1 ghost layer)
   const real* pr;  // pressure
   WallModel wm;
+  const ObstacleDev* ob = nullptr;  // general wall-model points (obstacles), or nullptr
   Vel tend;        // in: tendency of the previous stage, out: tendency of this stage
   Vel u_new;       // out: new velocity (before projection), with ghosts
 };
@@ -200,7 +250,9 @@ void launch_scalar_update(const GridParams& gp, const PhysicsParams& pp, CVel u,
 
 // ---- pressure ---------------------------------------------------------------
 // stage 1..3: dt2 = 2*alpha(stage)*dt; stage 0: dt2 = 1 (initial projection)
-void launch_divergence(const GridParams& gp, CVel u, real* rhs, int stage, const StepState* st, cudaStream_t s);
+// With `ib_faces`, the mass sources of the IB forcing points are subtracted (IBMassSources).
+void launch_divergence(const GridParams& gp, CVel u, real* rhs, int stage, const StepState* st, cudaStream_t s,
+                       const unsigned char* ib_faces = nullptr);
 void launch_projection(const GridParams& gp, Vel u, real* pr, const real* phi, int stage, bool velocity_ghosts,
                        const StepState* st, cudaStream_t s);
 
@@ -216,6 +268,16 @@ void launch_profile_sums(const GridParams& gp, const PhysicsParams& pp, CVel u, 
                          const StepState* st, cudaStream_t s);
 // Profile TimeStep: time-averaged windows and the instantaneous-profile ring.
 void launch_profile_accumulate(const ProfileBuffers& pb, const StepState* st, cudaStream_t s);
+
+// ---- immersed boundaries ------------------------------------------------------
+// IBMomentum (first n points of ob.ib) or NullInterior + IBMomentum (all), with ghosts.
+void launch_ib_apply(const GridParams& gp, Vel u, const ObstacleDev& ob, bool with_nulled, const StepState* st,
+                     cudaStream_t s);
+// Viscosity of the scalar IB points (dynamics.f90, after BoundViscosity; no ghost images).
+void launch_ib_viscosity(const GridParams& gp, real* nu, const ObstacleDev& ob, const StepState* st, cudaStream_t s);
+// ComputeUVWFluxesWM for the general wall-model points.
+void launch_wall_points(const GridParams& gp, const PhysicsParams& pp, CVel u, const ObstacleDev& ob,
+                        const StepState* st, cudaStream_t s);
 
 // ---- helpers ----------------------------------------------------------------
 void launch_fill_velocity_ghosts(const GridParams& gp, Vel u, cudaStream_t s);

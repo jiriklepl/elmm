@@ -19,7 +19,7 @@ usage() {
 Usage: run_on_node.sh [options] NODE
 
 Comparison:
-  --case NAME             case from cases/: channel (default), cbl or diplos
+  --case NAME             case from cases/: channel (default), cbl, diplos or horseshoe
   --config DIR            use an ELMM case directory instead
   --precision sp|dp       floating-point precision of both builds (default: sp)
   --grid NXxNYxNZ         override the cell counts (domain size is kept)

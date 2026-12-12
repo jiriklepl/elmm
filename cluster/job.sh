@@ -31,7 +31,7 @@ done
 [[ -n "$cache" && -n "$out" ]] || { echo "need --cache and --out" >&2; exit 2; }
 [[ "$precision" == sp || "$precision" == dp ]] || { echo "precision must be sp or dp" >&2; exit 2; }
 src="$cache/src"
-for d in elmm PoisFFT poisson-solver VkFFT cxxopts; do
+for d in elmm PoisFFT poisson-solver VkFFT cxxopts cgal/CGAL-6.0.1; do
     [[ -d "$src/$d" ]] || { echo "missing $src/$d; run cluster/fetch-sources.sh $cache on a host with network" >&2; exit 2; }
 done
 for tool in "${FC:-gfortran}" "${CXX:-c++}" nvcc nvidia-smi cmake git flock python3; do
@@ -58,7 +58,8 @@ fdir="$cache/build/elmm-$elmm_rev-$script_rev-$variant-$env_tag"
     flock 9
     if [[ ! -x "$fdir/ELMM" ]]; then
         log "building Fortran ELMM ($variant) in $fdir"
-        args=(--elmm "$src/elmm" --poisfft "$src/PoisFFT" --out "$fdir" --precision "$precision" --jobs "$jobs")
+        args=(--elmm "$src/elmm" --poisfft "$src/PoisFFT" --out "$fdir" --precision "$precision" --jobs "$jobs"
+              --cgal "$src/cgal/CGAL-6.0.1")
         ((fast)) && args+=(--fast)
         "$repo/tools/build_elmm_reference.sh" "${args[@]}" > "$fdir.log" 2>&1 || { tail -20 "$fdir.log"; exit 1; }
     fi
@@ -76,6 +77,7 @@ fast_math=OFF; ((fast)) && fast_math=ON
         -DELMM_FAST_MATH="$fast_math" -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
         -DFETCHCONTENT_SOURCE_DIR_POISSON_SOLVER="$src/poisson-solver" \
         -DFETCHCONTENT_SOURCE_DIR_VKFFT="$src/VkFFT" -DFETCHCONTENT_SOURCE_DIR_CXXOPTS="$src/cxxopts" \
+        -DFETCHCONTENT_SOURCE_DIR_CGAL="$src/cgal/CGAL-6.0.1" \
         > "$gdir.configure.log" 2>&1 || { tail -30 "$gdir.configure.log"; exit 1; }
     cmake --build "$gdir" -j "$jobs" --target elmm-gpu > "$gdir.build.log" 2>&1 || { tail -30 "$gdir.build.log"; exit 1; }
 ) 9> "$gdir.lock"
@@ -98,6 +100,7 @@ for r in $(seq 1 "$repeats"); do
     rdir="$out/fortran/run$r"
     mkdir -p "$rdir/output"
     cp "$out/case"/*.conf "$rdir/"
+    [[ -d "$out/case/input" ]] && cp -r "$out/case/input" "$rdir/"
     log "Fortran run $r/$repeats ($threads threads)"
     timer=(); [[ -x /usr/bin/time ]] && timer=(/usr/bin/time -v)  # process stats in time.txt when available
     (cd "$rdir" && "${timer[@]}" "$fdir/ELMM" > log.txt 2> time.txt) || { tail -5 "$rdir/log.txt"; exit 1; }

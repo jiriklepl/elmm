@@ -18,6 +18,7 @@ option(ELMM_DOUBLE_PRECISION "Use double precision (default: single, as the ELMM
 option(ELMM_BUILD_TESTS "Build unit tests (Catch2)" ON)
 option(ELMM_LINEINFO "Add -lineinfo to CUDA code (profiling)" ON)
 option(ELMM_FAST_MATH "Compile CUDA code with --use_fast_math (FTZ, approximate div/sqrt/transcendentals)" OFF)
+option(ELMM_WITH_CGAL "Polyhedral obstacles from OFF files (obstacles.conf), using CGAL as ELMM does" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +52,17 @@ set(POISSON_SOLVER_ENABLE_BENCHMARKS OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 FetchContent_MakeAvailable(cxxopts poisson_solver)
+
+# CGAL (header-only) for the geometry queries of polyhedral obstacles, as in ELMM's
+# cgal_polyhedra.cc. A local copy can be used with -DFETCHCONTENT_SOURCE_DIR_CGAL=<dir>.
+if(ELMM_WITH_CGAL)
+  find_package(Boost REQUIRED)
+  FetchContent_Declare(cgal
+    URL https://github.com/CGAL/cgal/releases/download/v6.0.1/CGAL-6.0.1-library.tar.xz
+    URL_HASH SHA256=c752737f91d1af71fa96038f0e37945ce82a5f1fffb6200172cfcdd77755a356
+    SOURCE_SUBDIR do-not-configure)  # headers only
+  FetchContent_MakeAvailable(cgal)
+endif()
 
 if(ELMM_BUILD_TESTS)
   FetchContent_Declare(Catch2

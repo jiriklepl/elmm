@@ -7,6 +7,7 @@ set -e
 BIN=$1; CASE=$2; RUN=$3; STEPS=$4; THREADS=${5:-1}
 mkdir -p "$RUN/output"
 cp "$CASE"/*.conf "$RUN"/
+[ -d "$CASE/input" ] && cp -r "$CASE/input" "$RUN"/  # obstacle geometry etc.
 # replace or add max_number_of_time_steps in time_stepping.conf
 sed -i '/max_number_of_time_steps/d' "$RUN/time_stepping.conf"
 sed -i "0,/time_stepping(/s//time_stepping(\n  max_number_of_time_steps = $STEPS,/" "$RUN/time_stepping.conf"

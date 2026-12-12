@@ -89,7 +89,7 @@ class Simulation {
   DeviceBuffer<real> advf_[3];        // xy-filtered advection tendency
   DeviceBuffer<real> avg_[3], pr_avg_;
   DeviceBuffer<real> pr_, phi_, rhs_, nu_;
-  DeviceBuffer<real> wm_ustar_, wm_flux_;
+  DeviceBuffer<real> wm_ustar_, wm_flux_, wm_ustar_y_, wm_flux_y_;
   WallModel wm_{};
 
   // ---- scalars: temperature, moisture (when enabled), then the passive scalars ----
@@ -108,6 +108,19 @@ class Simulation {
   DeviceBuffer<real> pr_grad_prof_[2];  // pressure-gradient profiles in x and y (per level)
   bool passive(int c) const { return scalar_kind_[std::size_t(c)] >= 2; }
   bool scalar_stats_ = false;  // passive-scalar statistics read the ghost cells at the step end
+
+  // ---- obstacles (immersed boundaries) ----
+  ObstacleDev ob_{};
+  std::vector<int> prtype_;  // cell types (Prtype) for the ptype outputs, empty without obstacles
+  std::vector<int> utype_[3];  // velocity point types (initial conditions)
+  DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;
+  DeviceBuffer<unsigned char> ob_ib_faces_;
+  DeviceBuffer<signed char> ob_adv_type_[3];
+  DeviceBuffer<WallPointDev> ob_wall_;
+  DeviceBuffer<real> ob_wall_ustar_, ob_wall_flux_;
+  DeviceBuffer<int> ob_wall_map_[3], ob_ground_;
+  DeviceBuffer<WallRec> ob_wall_rec_;
+  void setup_obstacles();
 
   // ---- avg_UU_prime ----
   std::vector<DeviceBuffer<real>> stress_buf_;

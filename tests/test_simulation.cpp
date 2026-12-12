@@ -119,3 +119,23 @@ TEST_CASE("diplos: passive scalars with area sources and the MTS model match ELM
   const double ref[3] = {0.00022225577, 0.00022225565, 0.00022225580};
   for (int l = 0; l < 3; ++l) CHECK(double(sim.scalar_sums()[20 * 3 + l]) == Approx(ref[l]).epsilon(1e-5));
 }
+
+TEST_CASE("horseshoe: polyhedral obstacle and side walls match ELMM", "[simulation]") {
+  // Immersed boundaries around a polyhedron read from an OFF file (CGAL), no-slip
+  // walls on all sides but x, sigma model, CD4 advection (ELMM examples/horseshoe).
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/horseshoe");
+  REQUIRE(c.obstacles.size() == 1);
+  RunOptions o = test_options();
+  o.max_steps = 20;
+  Simulation sim(c, o);
+  sim.initialize();
+  REQUIRE(sim.series().size() == 1);
+  // single-precision ELMM (CGAL build), OMP_NUM_THREADS=1
+  CHECK(double(sim.series()[0].ustar) == Approx(0.044719473).epsilon(1e-5));
+  sim.run();
+  const StepState s = sim.state();
+  CHECK(s.step == 20);
+  CHECK(s.time == Approx(3.2540803).epsilon(1e-6));
+  REQUIRE(sim.series().size() == 21);
+  CHECK(double(sim.series().back().ustar) == Approx(0.04502136).epsilon(1e-5));
+}

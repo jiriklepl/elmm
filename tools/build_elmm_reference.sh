@@ -3,7 +3,7 @@
 # with its bundled PoisFFT sources, without SCons.
 #
 # Usage: build_elmm_reference.sh --elmm DIR --poisfft DIR --out DIR
-#                                [--precision sp|dp] [--fast] [--jobs N]
+#                                [--precision sp|dp] [--fast] [--jobs N] [--cgal DIR]
 #   --fast  the flags of ELMM's own release build, src/make_release
 #           (scons lto=yes fast=yes openmp=yes customSB=yes):
 #             Fortran and link: -O5 -ffast-math -fno-protect-parens -funroll-loops
@@ -11,6 +11,8 @@
 #             C:                -O3 -fopenmp -flto
 #           default: -O3 -march=native -mtune=native, without -ffast-math and LTO
 #                    (for comparisons at rounding level)
+# --cgal DIR  builds the CGAL interface (scons cgal=yes: polyhedral obstacles from OFF
+#             files) against the CGAL headers in DIR/include, instead of the dummy module.
 # The per-file exceptions of the SConstruct are kept. Sources are compiled
 # unchanged; only if the compiler rejects geometricshapes.f90 (gfortran >= 15),
 # a copy with three functions declared impure is used.
@@ -18,7 +20,7 @@
 # library directories can be given in LIBRARY_PATH.
 set -euo pipefail
 
-elmm="" poisfft="" out="" precision=sp fast=0 jobs="$(nproc)"
+elmm="" poisfft="" out="" precision=sp fast=0 jobs="$(nproc)" cgal=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --elmm) elmm="$2"; shift 2 ;;
@@ -27,6 +29,7 @@ while [[ $# -gt 0 ]]; do
         --precision) precision="$2"; shift 2 ;;
         --fast) fast=1; shift ;;
         --jobs) jobs="$2"; shift 2 ;;
+        --cgal) cgal="$2"; shift 2 ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -78,6 +81,8 @@ compile() {  # compile one unit; prints nothing on success
                 "$src/$f.f90" > "$obj/${f}_patched.f90"
             "$FC" "${flags[@]}" -c "$obj/${f}_patched.f90" -o "$obj/$f.o" && touch "$obj/$f.patched" ;;
         emptySB) "$FC" "${flags[@]}" -c "$src/../custom/emptySB.f90" -o "$obj/$f.o" ;;
+        cgal_polyhedra_cc)  # as in the SConstruct (with cgal=yes)
+            "${CXX:-c++}" -O3 -frounding-math -std=c++17 -I"$cgal/include" -c "$src/cgal_polyhedra.cc" -o "$obj/$f.o" ;;
         momentum_diffusion) "$FC" "${flags[@]}" -ffree-line-length-0 -c "$src/$f.f90" -o "$obj/$f.o" ;;
         *) "$FC" "${flags[@]}" -c "$src/$f.f90" -o "$obj/$f.o" ;;
     esac
@@ -92,6 +97,10 @@ units=(P_customfftw3 P_precisions P_parameters P_fft P_poisfft P_main
        output_helpers vtkframes surfacemapframes vertical_profiles outputs poisson pressure initial advection
        linearforcing sponge water_thermodynamics buoyant_gases dynamics advection_variable_z momentum_diffusion
        tsteps main emptySB)
+if [[ -n "$cgal" ]]; then
+    [[ -d "$cgal/include/CGAL" ]] || { echo "no CGAL headers in $cgal/include" >&2; exit 2; }
+    units=("${units[@]/dummy_cgal_polyhedra/cgal_polyhedra}" cgal_polyhedra_cc)
+fi
 
 # Module dependencies are resolved by compiling in passes: a unit whose modules
 # are not built yet fails and is retried in the next pass.
@@ -123,6 +132,7 @@ done
 objs=()
 for f in "${units[@]}"; do objs+=("$obj/$f.o"); done
 "$FC" "${opt[@]}" "${objs[@]}" -lblas -llapack -lfftw3_omp -lfftw3f_omp -lfftw3 -lfftw3f -lpthread -lstdc++ \
+    ${cgal:+-lgmp -lmpfr} \
     -o "$out/ELMM"
 echo "built $out/ELMM ($precision$( (( fast )) && echo ', release flags')$(
     [[ -f "$obj/geometricshapes.patched" ]] && echo ', geometricshapes.f90 patched for this compiler'))"

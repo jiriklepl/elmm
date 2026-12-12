@@ -66,6 +66,11 @@ class OutputWriter {
     ground_tflux_ = tflux;
     ground_mflux_ = mflux;
   }
+  // cell types of the obstacles (Prtype over the Layout) for the ptype fields
+  void set_ptype(const std::vector<int>& prtype) {
+    ptype_.L = &g_.p.L;
+    ptype_.v.assign(prtype.begin(), prtype.end());
+  }
   bool tflux_series() const;
   bool mflux_series() const;
   int frame_plane_size(int domain) const;
@@ -88,6 +93,8 @@ class OutputWriter {
   std::string dir_;
   std::vector<int> frame_index_;
   real ground_tflux_ = 0, ground_mflux_ = 0;
+  HostField ptype_;  // empty: all cells are fluid
+  const HostField* ptype() const { return ptype_.v.empty() ? nullptr : &ptype_; }
 };
 
 }  // namespace elmm

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <stdexcept>
 
+#include "geometry/obstacles.hpp"
 #include "init/initial_conditions.hpp"
 #include "io/profiles.hpp"
 
@@ -112,6 +113,9 @@ Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) 
 
   grid_ = HostGrid::make(cfg_);
   gp_ = grid_.p;
+  // With obstacles every wall-model point, also those on the domain walls, is a
+  // general one (ObstacleDev); the plane-based wall models are switched off.
+  if (!cfg_.obstacles.empty()) gp_.wm_bottom = gp_.wm_top = gp_.wm_south = gp_.wm_north = false;
 
   // ---- physics parameters ----
   pp_.nu_mol = cfg_.molecular_viscosity;
@@ -149,6 +153,13 @@ Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) 
   // wall distance of the first U/V point: |zW(0) - zPr(1)| and |zW(Wnz+1) - zPr(Prnz)|
   pp_.wm_dist_uv_bottom = std::abs(grid_.zW(0) - grid_.zPr(1));
   pp_.wm_dist_uv_top = std::abs(grid_.zW(gp_.Wn[2] + 1) - grid_.zPr(gp_.nz));
+  // y walls (GetOutsideBoundariesWM_UVW): yV(0) - y(1) and yV(Vny+1) - y(ny) of each component
+  pp_.wm_dist_uw_south = std::abs(grid_.yV(0) - grid_.yPr(1));
+  pp_.wm_dist_uw_north = std::abs(grid_.yV(gp_.Vn[1] + 1) - grid_.yPr(gp_.ny));
+  pp_.wm_dist_v_south = std::abs(grid_.yV(0) - grid_.yV(1));
+  pp_.wm_dist_v_north = std::abs(grid_.yV(gp_.Vn[1] + 1) - grid_.yV(gp_.Vn[1]));
+  pp_.wm_z0_south = cfg_.z0_side[South];
+  pp_.wm_z0_north = cfg_.z0_side[North];
   pp_.wm_z0_bottom = cfg_.z0_side[Bottom];
   pp_.wm_z0_top = cfg_.z0_side[Top];
   // Surface temperature flux of the wall points (GetOutsideBoundariesWM): the
@@ -395,6 +406,17 @@ void Simulation::allocate() {
     wm_ustar_.upload(ones.data(), ones.size());
   }
   wm_ = WallModel{wm_ustar_.get(), wm_flux_.get(), nxy};
+  if (gp_.wm_south || gp_.wm_north) {
+    const int nxz = gp_.nx * gp_.nz;
+    wm_ustar_y_.allocate(6 * std::size_t(nxz));
+    std::vector<real> ones(6 * std::size_t(nxz), real(1));
+    wm_ustar_y_.upload(ones.data(), ones.size());
+    wm_flux_y_.allocate(6 * std::size_t(nxz));
+    wm_flux_y_.zero();
+    wm_.ustar_y = wm_ustar_y_.get();
+    wm_.flux_y = wm_flux_y_.get();
+    wm_.nxz = nxz;
+  }
 
   st_.allocate(1);
   st_host_.allocate(1);
@@ -431,6 +453,182 @@ void Simulation::allocate() {
   frames_written_.assign(frames_.n, -1);
   frame_time_log_.assign(frames_.n, {});
   if (profiles_) setup_profiles();
+  if (!cfg_.obstacles.empty()) setup_obstacles();
+}
+
+// Immersed boundaries and wall-model points of the obstacles (GetSolidBodiesBC,
+// GetOutsideBoundariesWM, SetNullifiedPoints), uploaded for the kernels.
+void Simulation::setup_obstacles() {
+  const auto t0 = Clock::now();
+  const ObstacleSetup os = build_obstacles(cfg_, grid_);
+  const Layout& L = gp_.L;
+  prtype_ = os.Prtype;
+  utype_[0] = os.Utype;
+  utype_[1] = os.Vtype;
+  utype_[2] = os.Wtype;
+  auto conv = [&](const InterpStencil& st, int comp) {
+    IBPointDev p{};
+    p.id = L(st.i, st.j, st.k);
+    p.comp = comp;
+    p.i = st.i;
+    p.j = st.j;
+    p.k = st.k;
+    p.n = st.n;
+    for (int m = 0; m < st.n; ++m) {
+      p.src[m] = L(st.pi[m], st.pj[m], st.pk[m]);
+      p.coef[m] = st.coef[m];
+    }
+    return p;
+  };
+  // forcing points, then the nulled interior points (a stencil of no points sets zero)
+  std::vector<IBPointDev> ib;
+  for (int c = 0; c < 3; ++c)
+    for (const auto& st : os.ib[c]) ib.push_back(conv(st, c));
+  ob_.n_ib = int(ib.size());
+  for (int c = 0; c < 3; ++c)
+    for (const auto& st : os.nulled[c]) ib.push_back(conv(st, c));
+  ob_.n_ib_all = int(ib.size());
+  if (!ib.empty()) {
+    ob_ib_.allocate(ib.size());
+    ob_ib_.upload(ib.data(), ib.size());
+    ob_.ib = ob_ib_.get();
+  }
+
+  // Viscosity of the scalar IB points: ELMM updates them in list order, in place. A
+  // stencil point that is itself such a point must be read after its update if it
+  // comes earlier in the list, before it if later. These constraints only point
+  // to higher list positions, so dependency levels in list order reproduce the loop.
+  {
+    const std::size_t ns = os.scalfl.size();
+    std::vector<int> pos(std::size_t(L.size), -1), level(ns, 0);
+    std::vector<IBPointDev> pts(ns);
+    for (std::size_t q = 0; q < ns; ++q) {
+      pts[q] = conv(os.scalfl[q], -1);
+      pos[std::size_t(pts[q].id)] = int(q);
+    }
+    for (std::size_t q = 0; q < ns; ++q) {
+      for (int m = 0; m < pts[q].n; ++m) {  // reads the updated value of an earlier point
+        const int r = pos[std::size_t(pts[q].src[m])];
+        if (r >= 0 && std::size_t(r) < q) level[q] = std::max(level[q], level[std::size_t(r)] + 1);
+      }
+      for (int m = 0; m < pts[q].n; ++m) {  // reads the old value of a later point
+        const int r = pos[std::size_t(pts[q].src[m])];
+        if (r >= 0 && std::size_t(r) > q) level[std::size_t(r)] = std::max(level[std::size_t(r)], level[q] + 1);
+      }
+    }
+    const int nlev = ns ? *std::max_element(level.begin(), level.end()) + 1 : 0;
+    if (nlev > 8) throw std::runtime_error("obstacles: too many dependency levels of the scalar IB points");
+    std::vector<IBPointDev> sorted;
+    ob_.n_scalfl_levels = nlev;
+    for (int l = 0; l < nlev; ++l) {
+      ob_.scalfl_off[l] = int(sorted.size());
+      for (std::size_t q = 0; q < ns; ++q)
+        if (level[q] == l) sorted.push_back(pts[q]);
+    }
+    ob_.scalfl_off[nlev] = int(sorted.size());
+    if (!sorted.empty()) {
+      ob_scalfl_.allocate(sorted.size());
+      ob_scalfl_.upload(sorted.data(), sorted.size());
+      ob_.scalfl = ob_scalfl_.get();
+    }
+  }
+
+  // IBMassSources: which faces of each cell are forcing points
+  {
+    std::vector<unsigned char> faces(std::size_t(L.size), 0);
+    auto mark = [&](int i, int j, int k, unsigned bit) {
+      if (i >= 1 && i <= gp_.nx && j >= 1 && j <= gp_.ny && k >= 1 && k <= gp_.nz) faces[std::size_t(L(i, j, k))] |= bit;
+    };
+    for (const auto& st : os.ib[0]) {
+      mark(st.i, st.j, st.k, 2u);
+      mark(st.i + 1, st.j, st.k, 1u);
+    }
+    for (const auto& st : os.ib[1]) {
+      mark(st.i, st.j, st.k, 8u);
+      mark(st.i, st.j + 1, st.k, 4u);
+    }
+    for (const auto& st : os.ib[2]) {
+      mark(st.i, st.j, st.k, 32u);
+      mark(st.i, st.j, st.k + 1, 16u);
+    }
+    ob_ib_faces_.allocate(faces.size());
+    ob_ib_faces_.upload(faces.data(), faces.size());
+    ob_.ib_faces = ob_ib_faces_.get();
+  }
+
+  // wall-model points, the per-point records the momentum kernel reads, the ground points
+  {
+    std::vector<WallPointDev> wp;
+    std::vector<int> map[3];
+    for (auto& m : map) m.assign(std::size_t(L.size), -1);
+    std::vector<WallRec> recs;
+    std::vector<int> ground;
+    for (const WallPoint& w : os.wall) {
+      WallPointDev d{};
+      d.id = L(w.i, w.j, w.k);
+      d.comp = w.comp;
+      d.dir = w.dir;
+      d.i = w.i;
+      d.j = w.j;
+      d.k = w.k;
+      for (int a = 0; a < 3; ++a) d.dist[a] = w.dist[a];
+      d.z0 = w.z0;
+      const int t = int(wp.size());
+      wp.push_back(d);
+      int& r = map[w.comp][std::size_t(d.id)];
+      if (r < 0) {
+        r = int(recs.size());
+        WallRec rec{};
+        for (int& q : rec.pt) q = -1;
+        recs.push_back(rec);
+      }
+      if (recs[std::size_t(r)].mask & (1 << w.dir)) throw std::runtime_error("obstacles: duplicate wall-model point");
+      recs[std::size_t(r)].mask |= 1 << w.dir;
+      recs[std::size_t(r)].pt[w.dir] = t;
+      if (w.comp < 2 && w.k == 1) ground.push_back(t);  // GroundUstarUVW
+    }
+    ob_.n_wall = int(wp.size());
+    if (!wp.empty()) {
+      ob_wall_.allocate(wp.size());
+      ob_wall_.upload(wp.data(), wp.size());
+      ob_.wall = ob_wall_.get();
+      std::vector<real> ones(wp.size(), real(1));  // WMPointUVW%ustar = 1
+      ob_wall_ustar_.allocate(wp.size());
+      ob_wall_ustar_.upload(ones.data(), ones.size());
+      ob_wall_flux_.allocate(wp.size());
+      ob_wall_flux_.zero();
+      ob_.wall_ustar = ob_wall_ustar_.get();
+      ob_.wall_flux = ob_wall_flux_.get();
+      ob_wall_rec_.allocate(recs.size());
+      ob_wall_rec_.upload(recs.data(), recs.size());
+      ob_.wall_rec = ob_wall_rec_.get();
+    }
+    for (int c = 0; c < 3; ++c) {
+      ob_wall_map_[c].allocate(map[c].size());
+      ob_wall_map_[c].upload(map[c].data(), map[c].size());
+      ob_.wall_map[c] = ob_wall_map_[c].get();
+    }
+    if (!ground.empty()) {
+      ob_ground_.allocate(ground.size());
+      ob_ground_.upload(ground.data(), ground.size());
+      ob_.ground = ob_ground_.get();
+      ob_.n_ground = int(ground.size());
+    }
+  }
+  // point types for the near-obstacle form of CD4div
+  for (int c = 0; c < 3; ++c) {
+    std::vector<signed char> t(utype_[c].size());
+    for (std::size_t q = 0; q < t.size(); ++q) t[q] = utype_[c][q] > 0 ? 1 : (utype_[c][q] < 0 ? -1 : 0);
+    ob_adv_type_[c].allocate(t.size());
+    ob_adv_type_[c].upload(t.data(), t.size());
+    pp_.adv_type[c] = ob_adv_type_[c].get();
+  }
+  ob_.enabled = true;
+  out_->set_ptype(prtype_);
+  std::printf(" obstacles: %d IB points, %d nulled points, %zu scalar IB points (%d levels), %d wall-model points"
+              " (%.2f s)\n",
+              ob_.n_ib, ob_.n_ib_all - ob_.n_ib, os.scalfl.size(), ob_.n_scalfl_levels, ob_.n_wall,
+              seconds_since(t0));
 }
 
 // AllocateOutputs: the averaging windows and the instantaneous profiles.
@@ -600,11 +798,11 @@ void Simulation::initialize() {
     launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, false, st_.get(), stream_);
     launch_scalar_bounds(gp_, scalars(0), st_.get(), stream_);
   }
-  launch_end_step(gp_, pr_.get(), wm_, st_.get(), ts_.get(), ts_cap_, frames_, false, stream_);
+  launch_end_step(gp_, pr_.get(), wm_, st_.get(), ts_.get(), ts_cap_, frames_, false, stream_, &ob_);
   enqueue_scalar_sums(0, stream_);
   launch_frames(gp_, u, pr_.get(), scalar(0, 0), scalar(0, 1), frames_, st_.get(), stream_);
   end_of_step_outputs(u, 0, stream_);
-  // TMarchRK3, first call: BoundUVW(U, V, W)
+  // TMarchRK3, first call: BoundUVW(U, V, W) (IBMomentum follows in run())
   launch_fill_velocity_ghosts(gp_, u, stream_);
   stream_.sync();
   drain(false);
@@ -615,8 +813,19 @@ void Simulation::initialize() {
 }
 
 void Simulation::initial_conditions() {
-  const InitialFields iv = make_initial_fields(cfg_, grid_, opt_.rng_threads, opt_.stg_dt_aliased);
+  InitialFields iv = make_initial_fields(cfg_, grid_, opt_.rng_threads, opt_.stg_dt_aliased);
   const std::size_t n = std::size_t(gp_.L.size);
+  if (ob_.enabled) {  // InitialConditions sets the inlet profile only where Utype <= 0, zero elsewhere
+    std::vector<real>* f[3] = {&iv.U, &iv.V, &iv.W};
+    const int* cn[3] = {gp_.Un, gp_.Vn, gp_.Wn};
+    for (int c = 0; c < 3; ++c)
+      for (int k = 1; k <= cn[c][2]; ++k)
+        for (int j = 1; j <= cn[c][1]; ++j)
+          for (int i = 1; i <= cn[c][0]; ++i) {
+            const std::size_t id = std::size_t(gp_.L(i, j, k));
+            if (utype_[c][id] > 0) (*f[c])[id] = 0;
+          }
+  }
   u_[0][0].upload(iv.U.data(), n);
   u_[0][1].upload(iv.V.data(), n);
   u_[0][2].upload(iv.W.data(), n);
@@ -647,6 +856,7 @@ void Simulation::initial_conditions() {
   launch_stage_prologue(gp_, pp0, u, tmp3(adv_), nu_.get(), n_scalars_ ? tdiff_.get() : nullptr, wm_, false, false,
                         st, stream_);
   if (profiles_) launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, true, st, stream_);
+  if (ob_.enabled) launch_wall_points(gp_, pp_, u, ob_, st, stream_);  // ComputeUVWFluxesWM
   stream_.sync();
 }
 
@@ -667,6 +877,11 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     launch_stage_prologue(gp_, pp_, in, adv, nu_.get(), tdiff_dynamic_ ? tdiff_.get() : nullptr, wm_, true,
                           stage == 1, st, s);
     mark("prologue");
+    if (ob_.enabled) {
+      launch_ib_viscosity(gp_, nu_.get(), ob_, st, s);  // after BoundViscosity, as in SubgridStresses
+      launch_wall_points(gp_, pp_, in, ob_, st, s);
+      mark("ib_wall");
+    }
     if (n_scalars_) {
       launch_scalar_bounds(gp_, sf, st, s);  // BoundTemperature / BoundMoisture at the start of ScalarRK3
       mark("scalar_bounds");
@@ -686,6 +901,7 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     m.nu = nu_.get();
     m.pr = pr_.get();
     m.wm = wm_;
+    m.ob = &ob_;
     m.tend = tend;
     m.u_new = out;
     launch_momentum(gp_, pp_, m, stage, st, s);
@@ -696,8 +912,12 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
       launch_scalar_update(gp_, pp_, in, sf, stage, st, s);  // ScalarRK3
       mark("scalars");
     }
-    // PressureCorrection
-    launch_divergence(gp_, out, rhs_.get(), stage, st, s);
+    if (ob_.enabled) {
+      launch_ib_apply(gp_, out, ob_, false, st, s);  // IBMomentum(U2), BoundUVW(U2)
+      mark("ib_apply");
+    }
+    // PressureCorrection (with IBMassSources)
+    launch_divergence(gp_, out, rhs_.get(), stage, st, s, ob_.enabled ? ob_.ib_faces : nullptr);
     mark("divergence");
     poisson_->solve(phi_.get(), rhs_.get(), s);
     mark("poisson");
@@ -706,6 +926,10 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     mark("projection");
     std::swap(in, out);  // exchange_alloc(U, U2)
     sc_in = 1 - sc_in;
+    if (ob_.enabled) {
+      launch_ib_apply(gp_, in, ob_, true, st, s);  // NullInterior, BoundUVW, IBMomentum, BoundUVW
+      mark("ib_apply");
+    }
   }
   // time advance + OutTStep
   if (profiles_) launch_scalar_wall_points(gp_, pp_, in, nu_.get(), wm_, false, st, s);
@@ -714,7 +938,7 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     ScalarFields fin = scalars(sc_in);
     launch_scalar_bounds(gp_, fin, st, s);
   }
-  launch_end_step(gp_, pr_.get(), wm_, st, ts_.get(), ts_cap_, frames_, true, s);
+  launch_end_step(gp_, pr_.get(), wm_, st, ts_.get(), ts_cap_, frames_, true, s, &ob_);
   enqueue_scalar_sums(sc_in, s);
   if (cfg_.averaging()) {
     const real* sc[2] = {nullptr, nullptr};
@@ -842,6 +1066,9 @@ void Simulation::drain(bool print) {
 }
 
 void Simulation::run() {
+  // TMarchRK3, first call: IBMomentum(U, V, W) before the first time step (not
+  // part of the initial state, which is output when no step is taken)
+  if (ob_.enabled && !st_host_[0].stop && st_host_[0].step == 0) launch_ib_apply(gp_, vel(0), ob_, false, st_.get(), stream_);
   stream_.sync();
   const auto t0 = Clock::now();
   while (!st_host_[0].stop) {

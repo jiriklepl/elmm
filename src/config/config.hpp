@@ -65,6 +65,12 @@ struct AreaSourceConfig {
   real xc = 0, yc = 0, r = 0;
 };
 
+// obstacles.conf (get_obstacles): solid bodies. Only obstacle_file(file=...) with an
+// OFF polyhedron is ported; ELMM ignores roughness or fluxes given there (smooth walls).
+struct ObstacleConfig {
+  std::string file;  // path of the OFF file (relative paths: relative to the case directory)
+};
+
 // profiles.conf (vertical_profiles.f90)
 struct ProfilesConfig {  // ProfileSwitches defaults (in working precision)
   bool enabled = false;
@@ -170,6 +176,13 @@ struct Config {
   int num_scalars = 0;
   ScalarFieldConfig passive;
   std::vector<AreaSourceConfig> area_sources;
+
+  // obstacles.conf
+  std::vector<ObstacleConfig> obstacles;
+  // obstacles_bbox(xmin=..., ...): cells outside it are not tested (W, E, S, N, B, T)
+  std::array<real, 6> obstacles_bbox{-std::numeric_limits<real>::max() / 2, std::numeric_limits<real>::max(),
+                                     -std::numeric_limits<real>::max() / 2, std::numeric_limits<real>::max(),
+                                     -std::numeric_limits<real>::max() / 2, std::numeric_limits<real>::max()};
 
   // geostrophic_wind_profile.conf / pressure_gradient_profile.conf: rows of (z, a, b)
   std::vector<std::array<real, 3>> geostrophic_profile, pr_gradient_profile;

@@ -212,13 +212,48 @@ __device__ __forceinline__ real cd2adv_w(const Acc& U, const Acc& V, const Acc& 
          Az * (W(i, j, k + 1) - W(i, j, k - 1)) * W(i, j, k);
 }
 
+// CD4divU/V/W at a fluid point next to a solid (type < 0): 2nd-order divergence
+// form with ELMM's weights (coef2ord = 256 / 4, then the common factor -1/256).
+template <int C>
+__device__ inline real cd4_near(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real rdx, real rdy,
+                                real rdz) {
+  const real c = real(64);
+  real a = 0;
+  if constexpr (C == 0) {
+    const real up = U(i + 1, j, k) + U(i, j, k), um = U(i, j, k) + U(i - 1, j, k);
+    a = a + c * (up * up - um * um) * rdx;
+    a = a + c * ((U(i, j + 1, k) + U(i, j, k)) * (V(i + 1, j, k) + V(i, j, k)) -
+                 (U(i, j, k) + U(i, j - 1, k)) * (V(i + 1, j - 1, k) + V(i, j - 1, k))) * rdy;
+    a = a + c * ((U(i, j, k + 1) + U(i, j, k)) * (W(i + 1, j, k) + W(i, j, k)) -
+                 (U(i, j, k) + U(i, j, k - 1)) * (W(i + 1, j, k - 1) + W(i, j, k - 1))) * rdz;
+  } else if constexpr (C == 1) {
+    a = a + c * ((V(i + 1, j, k) + V(i, j, k)) * (U(i, j + 1, k) + U(i, j, k)) -
+                 (V(i, j, k) + V(i - 1, j, k)) * (U(i - 1, j + 1, k) + U(i - 1, j, k))) * rdx;
+    const real vp = V(i, j + 1, k) + V(i, j, k), vm = V(i, j, k) + V(i, j - 1, k);
+    a = a + c * (vp * vp - vm * vm) * rdy;
+    a = a + c * ((V(i, j, k + 1) + V(i, j, k)) * (W(i, j + 1, k) + W(i, j, k)) -
+                 (V(i, j, k) + V(i, j, k - 1)) * (W(i, j + 1, k - 1) + W(i, j, k - 1))) * rdz;
+  } else {
+    a = a + c * ((W(i + 1, j, k) + W(i, j, k)) * (U(i, j, k + 1) + U(i, j, k)) -
+                 (W(i, j, k) + W(i - 1, j, k)) * (U(i - 1, j, k + 1) + U(i - 1, j, k))) * rdx;
+    a = a + c * ((W(i, j + 1, k) + W(i, j, k)) * (V(i, j, k + 1) + V(i, j, k)) -
+                 (W(i, j, k) + W(i, j - 1, k)) * (V(i, j - 1, k) + V(i, j - 1, k + 1))) * rdy;
+    const real wp = W(i, j, k + 1) + W(i, j, k), wm = W(i, j, k) + W(i, j, k - 1);
+    a = a + c * (wp * wp - wm * wm) * rdz;
+  }
+  return a * (real(-1) / real(256));
+}
+
 // Advection tendency of component C with scheme `Scheme` (advection_method).
+// `type` is the point type with obstacles (CD4div only): 0 fluid, < 0 next to a
+// solid (2nd order), > 0 solid (no advection).
 template <int Scheme, int C>
 __device__ __forceinline__ real advection_tendency(const GridParams& gp, const Acc& U, const Acc& V, const Acc& W,
-                                                   int i, int j, int k) {
+                                                   int i, int j, int k, int type = 0) {
   const real dx = gp.dx, dy = gp.dy, dz = gp.dz;
   if constexpr (Scheme == 4) {
     const real rdx = real(1) / dx, rdy = real(1) / dy, rdz = real(1) / dz;
+    if (type != 0) return type > 0 ? real(0) : cd4_near<C>(U, V, W, i, j, k, rdx, rdy, rdz);
     if constexpr (C == 0) return cd4_u(U, V, W, i, j, k, rdx, rdy, rdz);
     else if constexpr (C == 1) return cd4_v(U, V, W, i, j, k, rdx, rdy, rdz);
     else return cd4_w(U, V, W, i, j, k, rdx, rdy, rdz);

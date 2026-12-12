@@ -22,3 +22,18 @@ while read -r name url commit; do
     git -C "$dir" -c advice.detachedHead=false checkout -q -f --detach "$commit"
     echo "ok     $name @ ${commit:0:12}"
 done < "$lock"
+
+# CGAL (header-only, polyhedral obstacles): a release tarball, much smaller than the
+# repository. Version and checksum must match ../CMakeLists.txt.
+cgal_version=6.0.1
+cgal_sha256=c752737f91d1af71fa96038f0e37945ce82a5f1fffb6200172cfcdd77755a356
+cgal_dir="$cache/src/cgal"
+if [[ ! -d "$cgal_dir/CGAL-$cgal_version/include/CGAL" ]]; then
+    echo "fetch  cgal $cgal_version"
+    mkdir -p "$cgal_dir"
+    tarball="$cgal_dir/CGAL-$cgal_version-library.tar.xz"
+    curl -fsSL -o "$tarball" "https://github.com/CGAL/cgal/releases/download/v$cgal_version/CGAL-$cgal_version-library.tar.xz"
+    echo "$cgal_sha256  $tarball" | sha256sum -c --quiet
+    tar -xf "$tarball" -C "$cgal_dir"
+fi
+echo "ok     cgal $cgal_version"
