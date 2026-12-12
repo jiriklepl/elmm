@@ -104,10 +104,12 @@ __device__ __forceinline__ real wm_ustar_uvw(real ustar, real vel, const WallSid
 }
 
 // u* of a scalar wall point (ComputeViscsWM: WM_MO_FLUX / WMRoughVisc / WMFlatVisc).
-__device__ __forceinline__ real wm_ustar_scalar(real ustar, real vel, const WallSide& w, real nu, real tref) {
+// `g_cos`: ELMM passes the cosine of the wall slope (|dist_z| / |dist|, 1 on z walls) in
+// place of the gravitational acceleration.
+__device__ __forceinline__ real wm_ustar_scalar(real ustar, real vel, const WallSide& w, real nu, real tref,
+                                                real g_cos = real(1)) {
   if (w.z0 > 0 && w.mo) {
-    // ELMM passes the cosine of the wall slope (1 here) in place of the gravitational acceleration.
-    ustar = vel != 0 ? wm_mo_flux_ustar(ustar, vel, w.dist, w.z0, w.tflux, tref, real(1), nu) : real(0);
+    ustar = vel != 0 ? wm_mo_flux_ustar(ustar, vel, w.dist, w.z0, w.tflux, tref, g_cos, nu) : real(0);
   } else if (w.z0 > 0) {
     if (vel != 0) ustar = wm_rough_ustar(ustar, vel, w.dist, w.z0, nu);
   } else {

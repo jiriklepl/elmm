@@ -96,7 +96,8 @@ std::vector<real> init_scalar(const ScalarProfileConfig& p, const std::vector<re
 
 }  // namespace
 
-InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_threads, bool dt_aliased) {
+InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_threads, bool dt_aliased,
+                                  std::unique_ptr<SyntheticTurbulenceGenerator>* keep) {
   const GridParams& p = g.p;
   const Layout& L = p.L;
   InitialFields iv;
@@ -104,9 +105,11 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
   iv.V.assign(std::size_t(L.size), real(0));
   iv.W.assign(std::size_t(L.size), real(0));
   std::vector<rng::Xoroshiro128Plus> streams;
+  std::unique_ptr<SyntheticTurbulenceGenerator> generator;
 
   if (c.inlet_type == InletType::Turbulent) {
-    SyntheticTurbulenceGenerator stg(c, g, rng_threads);
+    generator = std::make_unique<SyntheticTurbulenceGenerator>(c, g, rng_threads);
+    SyntheticTurbulenceGenerator& stg = *generator;
 
     // InitBoundaryConditions: one generator step with time_stepping%dt (= dt_min
     // for variable time steps at that point).
@@ -185,10 +188,12 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
   if (c.enable_buoyancy) {
     t_prof = scalar_profile(c.temperature.profile, g, c.temperature_ref);
     iv.T = init_scalar(c.temperature.profile, t_prof, g, streams);
+    iv.T_inlet.assign(t_prof.begin() + 2, t_prof.begin() + 2 + p.nz);
   }
   if (c.enable_moisture) {
     q_prof = scalar_profile(c.moisture.profile, g, c.moisture_ref);
     iv.Q = init_scalar(c.moisture.profile, q_prof, g, streams);
+    iv.Q_inlet.assign(q_prof.begin() + 2, q_prof.begin() + 2 + p.nz);
   }
 
   // ---- InitHydrostaticPressure ------------------------------------------------
@@ -222,6 +227,10 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
           tv_prev = tv;
         }
       }
+  }
+  if (keep && generator) {  // the inlet boundary goes on with the generator and the random streams
+    generator->streams() = streams;
+    *keep = std::move(generator);
   }
   return iv;
 }

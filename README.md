@@ -19,7 +19,7 @@ ELMM no longer reads, is folded into `ic(stg=(...))`.
 | case `channel` (128×64×64, 2.5k steps to t=50) | time loop | per step |
 |---|---|---|
 | ELMM (gfortran 16, `-O3 -fopenmp`, single precision, 10 threads) | 142.6 s | 55.4 ms |
-| elmm-gpu on RTX 3060 Ti (development GPU) | 4.37 s | 1.73 ms (**~32×**) |
+| elmm-gpu on RTX 3060 Ti (development GPU) | 3.77 s | 1.50 ms (**~37×**) |
 
 The Fortran baseline above is a plain `-O3` build on a shared desktop. For a fair
 comparison on the target node, with ELMM's release flags (`--fast-fp`), see
@@ -71,6 +71,7 @@ build/src/elmm-gpu -c cases/channel -o out/ --max-steps 100 -q
 | `--no-graphs` | launch kernels individually instead of CUDA graphs (debugging) |
 | `--no-output`, `-q` | benchmarking: no files, no per-step lines |
 | `--profile` | print the device time of each kernel group per step (sampled every 8th step; the loop itself gets slower) |
+| `--dump-obstacles FILE` | write the obstacle set-up (forcing stencils, wall-model points) as text and exit; for comparing with a debug build of ELMM |
 
 Output files have the same names and byte layout as ELMM's: `out.vtk`, `U/V/W.vtk`,
 `avg.vtk`, `U/V/Wavg.vtk`, `frame-<label>-<n>.vtk`, `frame-<label>-times.txt`,
@@ -102,8 +103,9 @@ src/
     wall_functions.cuh        smooth / rough / Monin-Obukhov wall functions
     scalar_kernels.cu         temperature, moisture and passive scalars: ghost cells, kappa-scheme
                               advection, diffusion, area sources, RK3 (kappa.hpp: the limited flux)
-    pressure_kernels.cu       divergence, projection, ghost filling
+    pressure_kernels.cu       divergence, projection, ghost filling (free slip, outflow, inlet)
     ibm_kernels.cu            immersed boundaries: forcing points, solid-cell viscosity, wall-model points
+    inlet_kernels.cu          turbulent inlet: the turbulence generator on the device; boundary flux correction
     step_kernels.cu           step begin/end bookkeeping, time averages, frames
     stats_kernels.cu          Reynolds and subgrid stresses, scalar statistics, scalar sums
     profile_kernels.cu        vertical profiles and the end-of-step wall model of the scalar points
@@ -113,7 +115,8 @@ src/
                               immersed-boundary stencils and wall-model points (obstacles.cpp)
   io/                         byte-compatible legacy-VTK writer, ELMM output files, profile files
   solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching, outputs
-tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regressions)
+tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regressions);
+                              tests/cases: small variants of the examples for the features they do not use
 cases/                        the four ELMM examples (DIPLOS and horseshoe converted to the current format)
 tools/                        Fortran reference build/run, case overrides, comparison tools
 cluster/                      Slurm/Apptainer scripts comparing both codes on a GPU node
@@ -133,11 +136,15 @@ The details of what ELMM executes for the channel case are in
 - `poisson-solver` consumes the pressure-sized arrays directly (ghost widths 3/3).
 
 **Ghost cells by scattering.**
-- For the supported boundary conditions (periodic, no-slip walls) every ghost value
-  is a signed copy of one interior value, or zero on a wall face.
+- For periodic sides and no-slip walls every ghost value is a signed copy of one
+  interior value, or zero on a wall face.
 - The kernel that computes a value therefore also writes all its ghost images
   (`store_with_ghosts`). This replaces ELMM's separate `BoundUVW` / `BoundViscosity`
   / `Bound_Pr` sweeps.
+- Free-slip walls and the outflow copy one value into all three ghost layers, and the
+  ghost cells of the inlet depend on the inlet planes. The scatter writes the first
+  layer at most; a small kernel over the boundary planes (`launch_replicate_ghosts`)
+  completes them, in ELMM's x, y, z order.
 - A test checks that the result equals the gather form (`BoundUVW`).
 
 **Kernels per Runge–Kutta stage.**
@@ -191,10 +198,35 @@ about 46 graph nodes per step.
   after the prologue. `ib_apply` (forcing points: `IBMomentum`; plus the interior of
   the solids: `NullInterior`) runs after the momentum update and after the projection.
   The mass sources of the forcing points are subtracted in the divergence kernel.
+- `ib_apply` gathers all values before it writes any, as ELMM does: where a body
+  stands on a wall or crosses a periodic side, the stencils read ghost images of
+  forcing points, including their own.
+- For the same reason the tendencies of solid points matter. ELMM applies every
+  wall-model flux to both points of the face, so the solid point behind a wall point
+  loses the viscous flux through it as well and gets the opposite wall flux.
 - The momentum kernel finds the wall-model points of a velocity point through a
   per-point index (`ObstacleDev::wall_map`). Without obstacles the faster plane-based
   wall models are used. The obstacle code paths are template parameters, so cases
   without obstacles keep the lean kernels.
+
+**Scalars.**
+- The scalar update is bound by memory traffic, not by the flux limiter: replacing the
+  limiter with a trivial formula changes its time by 6 %.
+- A block is therefore a tile of 31×8 cells that marches through 16 levels and
+  evaluates every face flux once: the x and y fluxes pass to the neighbouring thread
+  through shared memory, the z flux and the values along z stay in registers.
+- Up to four scalars share one launch, and with it the reads of the velocity and of
+  the diffusivity.
+- With side walls or obstacles a cell-wise kernel with per-cell face masks is used
+  instead (closed faces, wall fluxes of the scalar wall points).
+
+**Turbulent inlet.**
+- ELMM advances its synthetic turbulence generator once per time step. The host draws
+  the normal deviates of a whole batch of steps with ELMM's random streams (they do not
+  depend on the solution) and uploads them.
+- One kernel per step filters them, advances the time-correlated fields with the
+  previous step's `dt`, and writes the inlet planes. The step therefore stays inside
+  the CUDA graph, and the device needs no random number generator.
 
 **Precision.** `real` is `float` by default, like ELMM's release build, and
 `double` with `-DELMM_DOUBLE_PRECISION=ON`. Host code is compiled with
@@ -259,7 +291,30 @@ All comparisons are against the Fortran ELMM built from the same sources; see
      the `dt` sequence and `Retau.unf` to 2e-14. Without the obstacle (walls only)
      all fields are float32-identical;
    - single precision, 20 steps: fields agree to rel. L2 ≤ 1.9e-5, `Retau.unf` to 5e-6.
-9. `ctest` covers:
+9. **Variants from a code review**, double precision, 1 to 40 steps each. About 75
+   configurations derived from the four cases agree with ELMM to rel. L2 ≤ 6e-8
+   (most to ~1e-9; the eddy viscosity of one nearly quiescent case to 3e-7), including
+   frame and profile files:
+   - obstacles standing on the floor, reaching the top (no-slip or free-slip),
+     crossing periodic sides in x, y or z, and with every advection scheme and
+     subgrid model;
+   - `cbl` and `DIPLOS` with every scalar boundary type, no-slip and free-slip tops,
+     the MTS model, averaging, and grids that are no multiples of the block sizes;
+   - walls in y with periodic or free-slip z, and the explicit filter.
+10. **Walls and subgrid models:** free-slip and no-slip walls in x and y in the
+    combinations that ELMM's Poisson solver supports, `WALE` and `sigma_stability`:
+    double precision, 10 steps, rel. L2 ≤ 6e-9.
+11. **Scalars with side walls and obstacles**, double precision, 10 steps: a box on a
+    rough floor with buoyancy, moisture, surface fluxes and three passive scalars from
+    area sources agrees to rel. L2 ≤ 3e-10; the 17936 scalar wall points with their
+    area factors are bit-identical to ELMM's. The `horseshoe` geometry with
+    temperature cannot serve as a reference: ELMM produces NaN there in the first step
+    (quirk 23), and so does elmm-gpu.
+12. **Turbulent inlet with an outflow**, double precision: 150 steps agree to rel. L2
+    1.8e-10 (the same with batches of 7 steps and without CUDA graphs); with the mass
+    flux correction, free-slip sides, another grid, the `horseshoe` obstacle, and with
+    buoyancy, moisture and passive scalars around a box, 10 steps agree to ≤ 2.5e-10.
+13. `ctest` covers:
    - the parsers and the channel configuration;
    - RNG bit-exactness;
    - ghost scatter vs gather;
@@ -268,6 +323,9 @@ All comparisons are against the Fortran ELMM built from the same sources; see
    - the obstacle set-up of `horseshoe` against ELMM's counts;
    - end-to-end regressions of `channel` (10 steps), `cbl`, `DIPLOS` and `horseshoe`
      (20 steps) against ELMM values;
+   - the same for five variants in `tests/cases` (10 steps): turbulent inlet with the
+     mass flux correction; inlet with a box, buoyancy, moisture and passive scalars;
+     `WALE`; `sigma_stability`; free-slip walls in y;
    - graph vs eager execution being bit-identical.
 
 ## Performance
@@ -297,9 +355,10 @@ The optimisation steps, in order (ms/step on the 3060 Ti):
 | fused prologue, interleaved components, lazy pressure reference | 2.15 |
 | relative stencil addressing | 1.83 |
 | further tuning | 1.71 |
+| current (full run including outputs) | 1.50 |
 
-Scaling: a 256×128×128 channel (8× the cells) runs at 17.2 ms/step, i.e. throughput
-stays ~250–300 Mcell-steps/s. ELMM on the same machine needed 6.2 s/step for that
+Scaling: a 256×128×128 channel (8× the cells) runs at 13.8 ms/step, i.e. throughput
+stays ~300 Mcell-steps/s. ELMM on the same machine needed 6.2 s/step for that
 grid; it slows down super-linearly here and was not investigated further.
 
 Expected behaviour on the RTX PRO 6000:
@@ -308,19 +367,33 @@ Expected behaviour on the RTX PRO 6000:
 - The fixed ~46 graph nodes per step and the small single-block kernels will
   matter more there.
 
-With scalars the scalar transport dominates: `DIPLOS` at 384×192×192 (single
-precision, three scalars) runs at 88 ms/step on the 3060 Ti, 42 % of it in the scalar
-update. That kernel is ~4× above its memory-traffic minimum because each cell
-evaluates all six face fluxes and reads a 5-point stencil in each direction.
+With scalars the scalar transport is the largest part: `DIPLOS` at 384×192×192
+(single precision, three scalars) runs at 52 ms/step on the 3060 Ti, 25 % of it in
+the scalar update (4.4 ms per stage for the three scalars). The first, cell-wise
+version of that kernel took 9.2 ms per stage (67 ms/step):
 
-With obstacles, `horseshoe` at 200×150×30 runs at 3.7 ms/step on the 3060 Ti. The
-immersed-boundary kernels take ~20 % of it (`ib_wall` 12 %, `ib_apply` 7 %). The
+| scalar update, three scalars, per stage | ms |
+|---|---|
+| cell-wise: six face fluxes per cell, one launch per scalar | 9.2 |
+| marching tiles: every face flux once | 7.3 |
+| the same with all scalars in one launch | 4.4 |
+
+The first step gained less than halving the arithmetic suggests because the kernel is
+bound by memory traffic: with the limiter replaced by a trivial formula it still takes
+6.9 ms. Sharing the velocity and diffusivity reads between the scalars is what removes
+traffic. `cbl` at 256×256×128 (temperature and moisture, profiles) runs at 41 ms/step.
+
+With obstacles, `horseshoe` at 200×150×30 runs at 3.3 ms/step on the 3060 Ti. The
+immersed-boundary kernels take ~16 % of it (`ib_wall` 9 %, `ib_apply` 7 %). The
 host-side obstacle set-up takes 2.4 s there, most of it in CGAL queries (spread over
 the CPU threads).
 
+The turbulent inlet costs 12 µs per step for a 152×32 inlet plane (0.4 % of a step at
+200×152×32), plus drawing the normal deviates on the host once per batch.
+
 Ideas not yet implemented:
-- A scalar kernel that marches in z and evaluates each face flux once (shared-memory
-  tiles in x and y), with all scalars of a stage in one launch.
+- The marching scalar kernel for cases with side walls or obstacles (they use the
+  cell-wise kernel with face masks), and one launch for the ghost cells of all scalars.
 - Programmatic dependent launch (sm_90+) to overlap kernel tails.
 - Writing the divergence directly into poisson-solver's workspace, which removes
   its pack/unpack kernels. This needs a small API addition to the library.
@@ -330,21 +403,30 @@ Ideas not yet implemented:
 
 Anything outside this list is rejected at start-up with a message naming the feature.
 
-- **Grid:** uniform (no grid files), at least 8 cells per direction. Velocity
-  boundary conditions: periodic in x; periodic or no-slip walls in y; in z periodic,
-  or no-slip / free-slip walls (any combination of the two, e.g. a no-slip bottom and
-  a free-slip top). With walls in y, scalars and profiles are not supported.
+- **Grid:** uniform (no grid files), at least 8 cells per direction.
+- **Velocity boundary conditions:**
+  - periodic, no-slip or free-slip walls on every pair of sides, in any combination
+    except the two for which ELMM has no Poisson solver either (walls in x and z with
+    periodic y; walls in x and y with periodic z);
+  - a turbulent inlet in the west (`bc(side=w, type=turbulent_inlet, stg=(...))`, or
+    with the generator given in `ic(stg=(...))`) with a Neumann outflow in the east
+    (`type=neumann`), with walls in y and z;
+  - with walls in x or y, or with an inlet, vertical profiles are not supported.
 - **Obstacles** (`obstacles.conf`): `obstacle_file(file=...)` with a closed OFF
   polyhedron, and `obstacles_bbox(...)`. Immersed boundaries with forcing points,
   mass sources and the wall model on the solid surfaces (smooth: ELMM ignores
-  roughness given there). Not together with scalars, profiles or the explicit filter.
+  roughness given there), also with temperature, moisture and passive scalars. Not
+  together with profiles or the explicit filter, and not touching the inlet or
+  outflow plane.
 - **Numerics:**
   - advection `advection_method` 0 (none), 2 (CD2, skew-symmetric), 4 (`CD4div`),
     5 (CD2 divergence form), 6 (CD2 advective form);
   - `discretization_order` 2, explicit diffusion;
-  - subgrid model `none`, `Smagorinsky`, `sigma`, `Vreman` or `MTS`;
-  - wall model on the z walls: smooth, rough, and with a surface heat flux the
-    Monin-Obukhov law;
+  - subgrid model `none`, `Smagorinsky`, `sigma`, `Vreman`, `MTS`, `WALE` or
+    `sigma_stability` (the last one with scalars only together with buoyancy and
+    profiles, see quirk 21);
+  - wall model on all no-slip walls and obstacle surfaces: smooth, rough, and with a
+    surface heat flux the Monin-Obukhov law;
   - explicit filter on or off;
   - mean pressure gradients (uniform, `pressure_gradient_profile.conf`, or from a
     `geostrophic_wind_profile.conf`), Coriolis force.
@@ -352,39 +434,42 @@ Anything outside this list is rejected at start-up with a message naming the fea
   `temp_profile.conf` / `moist_profile.conf`):
   - advection with the flux-limited kappa scheme, diffusion with the subgrid
     diffusivity (Pr_sgs = 0.6), buoyancy (virtual temperature with moisture);
-  - boundary conditions periodic in x and y; in z Dirichlet, Neumann, constant
-    flux or zero gradient; surface fluxes through the wall-model points;
+  - boundary conditions on all six sides: periodic, Dirichlet, Neumann, constant
+    flux (except on the northern side) or zero gradient (on the northern side only
+    with nx = ny, quirk 25); surface fluxes through the wall-model points;
+  - behind a turbulent inlet a Dirichlet western side takes the initial profiles as
+    its values (ELMM's `TempIn`, `MoistIn`);
   - piecewise-linear initial profiles with random perturbations, hydrostatic
     initial pressure.
 - **Passive scalars** (`scalars.conf`, `area_sources.conf`):
   - any number of scalars sharing one set of boundary conditions, transported like
     temperature;
   - area sources of `Circle` shape;
-  - scalar boundary conditions on all six sides: periodic, Dirichlet, Neumann,
-    constant flux (except on the northern side) or zero gradient, also where the
-    velocity is periodic.
+  - the same boundary conditions as temperature, also where the velocity is periodic.
 - **Initial conditions:** `ic(stg=(...))` with the constant, logarithmic or power-law
   profile, or `ic(inlet_type=zero|constant|shear|parabolic|geostrophic)`.
 - **Time stepping:** variable time steps (CFL).
-- **Other files:** `pressure_solution.conf` (`bottom_pressure`, `check_divergence`),
+- **Other files:** `pressure_solution.conf` (`bottom_pressure`, `check_divergence`,
+  and `correct_mass_flux_west` / `correct_mass_flux_east`, which spread the net flux
+  through the open sides over them before the Poisson solve),
   `cmd.conf` (`enable_top_sponge`, which has no effect in ELMM because the sponge
   height cannot be configured, `windangle`, `tilesize`, `debugparam`, `debuglevel`).
 - **Outputs:**
   - `out.vtk` (p, temperature, moisture, ptype, div, visc, u), `U/V/W.vtk`, time
-    averages including `avg_UU_prime`, 2D `vtk_frame_domain` slices (p,
-    temperature, moisture, u);
+    averages including `avg_UU_prime`, 2D `vtk_frame_domain` slices (p, passive
+    scalars or their sum, temperature, moisture, u);
   - passive scalars: `scalars`, `scalars_avg`, `scalars_variance`,
     `avg_flux_scalar`, `scalsum_time`;
   - `times.unf`, `Retau.unf`, `tflux.unf`, `mflux.unf`;
   - vertical profiles (`profiles.conf`: average, instantaneous and running-average
     profiles).
 - **Not supported yet:**
-  - `plane` obstacles, obstacles with scalars (their immersed-boundary treatment);
-  - inlets and outlets (turbulent inlet), velocity walls in x, free-slip walls in y;
+  - `plane` obstacles;
+  - inlets on other sides, inlets from files, Dirichlet and no-backflow velocity
+    conditions, the `xcdf` inlet method;
   - line, point and volume scalar sources, puffs, deposition, gravitational
     settling, buoyant scalars, scalar removal zones; vertical profiles with passive
     scalars;
-  - subgrid models `sigma_stability`, `WALE`;
   - 4th-order projection and diffusion, implicit diffusion;
   - liquid water, sponges that act, fixed flow rate, probes, staggered frames,
     3D frames, vorticity / lambda2 frames, `scalars_max`, `scalars_intermitency`,
@@ -403,11 +488,13 @@ reference, and are worth reporting upstream.
    the wall model is enabled anyway by default.
 2. **STG flux correction:** `turbinlet.f90` *adds* `(sum(Uin) - compat)/N`
    (`call add(g%Uin, p)`), which doubles the deviation of the inlet flux instead of
-   removing it. Here it only affects the initial field.
+   removing it. This affects the initial field and every step of a turbulent inlet.
 3. **Initial STG time step:** `InitialConditions` receives `time_stepping%dt` as its
    dummy `dt` and also passes `time_stepping%dt` to the generator. This aliasing is
-   non-conforming Fortran. With gfortran the generator uses
-   `hypot(dx,dy)/U_scale`, which is our default (`--stg-dt aliased`).
+   non-conforming Fortran. With gfortran `dt = min(dt, time_stepping%dt)` then reads
+   the storage before the new `dt` is written to it, so the generator uses the smaller
+   of `hypot(dx,dy)/U_scale` and the "initial dummy value" `min(dx,dy,dz)/|Uinlet|`
+   (with `Uinlet = -1` when none is given). This is our default (`--stg-dt aliased`).
 4. **`bound_Uin` with periodic z** copies planes `nz-1:nz` instead of `1:2` (ghosts
    only).
 5. **Frame flags** carry over between consecutive `vtk_frame_domain` objects.
@@ -455,6 +542,36 @@ reference, and are worth reporting upstream.
     cells. elmm-gpu reproduces the order with dependency levels.
 20. **CD4 advection next to obstacles** switches to a 2nd-order form at fluid points
     next to a solid and is zero at solid points (not a quirk, but easy to miss).
+21. **`sigma_stability`:** the stability correction is dead code (it tests whether a
+    square root is negative), so the model is the sigma model with C = 1.04 and
+    Pr_sgs = 0.5; `model_constant` sets a variable it does not read. Pr_sgs is only
+    initialised with buoyancy and profiles, and without scalars the model writes into
+    an unallocated diffusivity (ELMM then crashes at exit). elmm-gpu rejects the model
+    with scalars unless buoyancy and profiles are on.
+22. **Poisson solver:** PoisFFT has no solver for walls in x and z with periodic y, nor
+    for walls in x and y with periodic z; ELMM stops with "Invalid combination of 3D
+    BCs". elmm-gpu rejects both.
+23. **Area factor of the scalar wall points:** `ComputeAreaFactor` divides by zero for
+    a wall normal with |n_x| = |n_y| and n_z = 0 (a vertical wall at 45° to the grid).
+    The infinite factor times a zero flux gives NaN in the temperature in the first
+    step. elmm-gpu reproduces the arithmetic, so such a case fails in both codes.
+24. **Duplicate scalar wall points** are removed after a sort that only orders them by
+    cell and distance; which of two equally distant points survives depends on the
+    sort being stable in practice.
+25. **Scalar ghost cells on the northern side:** the zero-gradient mirror loops over
+    `i = -1..ny+2` instead of `nx+2`, so with nx > ny some ghost cells are never
+    updated, and with ny > nx it writes out of bounds. elmm-gpu rejects that condition
+    unless nx = ny; a Neumann condition with a zero gradient is equivalent.
+26. **Frame domains:** one with `n = 1` is never saved (division by `n - 1`), and one
+    whose plane lies outside the domain is dropped. Behind schedule (a start time after
+    the first frame times) ELMM saves one frame per step until it has caught up.
+27. **First step with obstacles:** the first `IBMomentum` of a run is not followed by
+    `BoundUVW`, so the first stage sees the ghost images of the forcing points from
+    before it.
+
+Known differences: `out.vtk` written after a run of zero steps contains the wall-cell
+viscosity of ELMM's initial `ComputeViscsWM` only when profiles are enabled (it matches
+from the first step on).
 
 One quirk is *not* reproduced: without a `les.conf`, `get_les` returns before applying
 its defaults, so the model selectors stay at -1. ELMM then creates wall-model points

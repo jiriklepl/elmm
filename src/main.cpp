@@ -12,6 +12,7 @@
 
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
+#include "geometry/obstacles.hpp"
 #include "solver/simulation.hpp"
 
 int main(int argc, char** argv) {
@@ -30,6 +31,8 @@ int main(int argc, char** argv) {
     ("no-graphs", "launch kernels individually instead of CUDA graphs")
     ("no-output", "do not write output files")
     ("profile", "time every kernel on the device and print a table (slows the time loop down)")
+    ("dump-obstacles", "debugging: write the immersed-boundary stencils and wall-model points to FILE and exit",
+       cxxopts::value<std::string>())
     ("q,quiet", "do not print per-step lines")
     ("d,device", "CUDA device index", cxxopts::value<int>()->default_value("0"))
     ("h,help", "print help");
@@ -67,6 +70,12 @@ int main(int argc, char** argv) {
     std::printf(" Reading parameters...\n");
     const elmm::Config cfg = elmm::Config::load(case_dir);
     cfg.print_summary();
+
+    if (args.count("dump-obstacles")) {
+      const elmm::HostGrid grid = elmm::HostGrid::make(cfg);
+      elmm::dump_obstacles(elmm::build_obstacles(cfg, grid), args["dump-obstacles"].as<std::string>());
+      return 0;
+    }
 
     elmm::Simulation sim(cfg, opt);
     std::printf(" Setting up initial conditions...\n");

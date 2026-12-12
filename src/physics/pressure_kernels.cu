@@ -106,26 +106,50 @@ __global__ void fill_velocity_ghosts_kernel(GridParams gp, real* __restrict__ U,
   }
 }
 
+// BoundUVW on the turbulent inlet (western side) for the points with interior j, k:
+// U(0) = Uin and the outer layers extrapolate through it; V and W extrapolate through
+// Vin, Win at the boundary between the first point and the first ghost one. ELMM's y and z
+// passes then run over these ghost columns as well, hence the images.
+__global__ void inlet_ghosts_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V, real* __restrict__ W,
+                                    const StepState* st) {
+  if (st && !st->active) return;
+  const int j = blockIdx.x * blockDim.x + threadIdx.x + 1, k = blockIdx.y * blockDim.y + threadIdx.y + 1;
+  const int c = blockIdx.z;
+  const GhostSpec& gs = gp.ghost_vel[c];
+  if (j > gs.ax[1].n || k > gs.ax[2].n) return;
+  const Layout& L = gp.L;
+  real* f = c == 0 ? U : (c == 1 ? V : W);
+  const real in = gp.inlet[c][(j - 1) + (k - 1) * gp.ny];
+  const int first = c == 0 ? 0 : 1;  // U(0) lies on the boundary
+  if (c == 0) store_with_yz_ghosts(f, L, gs, 0, j, k, in);
+#pragma unroll
+  for (int m = 1; m <= 3 - (c == 0 ? 1 : 0); ++m)
+    store_with_yz_ghosts(f, L, gs, first - m, j, k, in + (in - f[L(m, j, k)]));
+}
+
 // Free slip: every ghost layer beyond the first copies the first one (which
-// store_with_ghosts wrote). Only z sides can be free-slip walls.
+// store_with_ghosts wrote), along `axis`, for all (padded) indices a, b of the
+// other two axes. BoundUVW does x, then y over all x, then z over all x and y,
+// so the axes are launched in that order.
 __global__ void replicate_ghosts_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V,
-                                        real* __restrict__ W, GhostSpec g0, GhostSpec g1, GhostSpec g2,
-                                        const StepState* st) {
+                                        real* __restrict__ W, AxisMap m0, AxisMap m1, AxisMap m2, int axis,
+                                        int ext_a, int ext_b, const StepState* st) {
   if (st && !st->active) return;
   const Layout& L = gp.L;
-  const int ii = blockIdx.x * blockDim.x + threadIdx.x, jj = blockIdx.y * blockDim.y + threadIdx.y;
-  if (ii >= L.ext_x() || jj >= L.ext_y()) return;
-  const int i = ii + 1 - L.g, j = jj + 1 - L.g;
+  const int aa = blockIdx.x * blockDim.x + threadIdx.x, bb = blockIdx.y * blockDim.y + threadIdx.y;
+  if (aa >= ext_a || bb >= ext_b) return;
+  const int a = aa + 1 - L.g, b = bb + 1 - L.g;
   const int c = blockIdx.z;
   real* f = c == 0 ? U : (c == 1 ? V : W);
-  const AxisMap& m = (c == 0 ? g0 : (c == 1 ? g1 : g2)).ax[2];
+  const AxisMap m = c == 0 ? m0 : (c == 1 ? m1 : m2);
+  const auto at = [&](int q) { return axis == 0 ? L(q, a, b) : (axis == 1 ? L(a, q, b) : L(a, b, q)); };
   if (m.lo == AxisRule::CopyEdge) {
-    const real v = f[L(i, j, 0)];
-    for (int k = 1; k < m.ghost; ++k) f[L(i, j, -k)] = v;
+    const real v = f[at(0)];
+    for (int q = 1; q < m.ghost; ++q) f[at(-q)] = v;
   }
   if (m.hi == AxisRule::CopyEdge) {
-    const real v = f[L(i, j, m.n + 1)];
-    for (int k = 2; k <= m.ghost; ++k) f[L(i, j, m.n + k)] = v;
+    const real v = f[at(m.n + 1)];
+    for (int q = 2; q <= m.ghost; ++q) f[at(m.n + q)] = v;
   }
 }
 
@@ -153,16 +177,32 @@ void launch_fill_velocity_ghosts(const GridParams& gp, Vel u, cudaStream_t s) {
   const int b = 256;
   fill_velocity_ghosts_kernel<<<div_up(gp.L.size, b), b, 0, s>>>(gp, u.u, u.v, u.w);
   CUDA_CHECK_LAUNCH();
+  if (gp.inlet[0]) launch_replicate_ghosts(gp, u, nullptr, s);  // the ghost cells of the inlet
 }
 
 void launch_replicate_ghosts(const GridParams& gp, Vel u, const StepState* st, cudaStream_t s) {
+  if (gp.inlet[0]) {
+    const dim3 b(32, 8), g(div_up(gp.ny, b.x), div_up(gp.nz, b.y), 3);
+    inlet_ghosts_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, st);
+    CUDA_CHECK_LAUNCH();
+  }
   if (!(has_replicated_ghosts(gp.ghost_vel[0]) || has_replicated_ghosts(gp.ghost_vel[1]) ||
         has_replicated_ghosts(gp.ghost_vel[2])))
     return;
-  const dim3 b(32, 8), g(div_up(gp.L.ext_x(), b.x), div_up(gp.L.ext_y(), b.y), 3);
-  replicate_ghosts_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, gp.ghost_vel[0], gp.ghost_vel[1], gp.ghost_vel[2],
-                                          st);
-  CUDA_CHECK_LAUNCH();
+  const int ext[3] = {gp.L.ext_x(), gp.L.ext_y(), gp.L.ext_z()};
+  for (int axis = 0; axis < 3; ++axis) {
+    bool any = false;
+    for (int c = 0; c < 3; ++c) {
+      const AxisMap& m = gp.ghost_vel[c].ax[axis];
+      any |= m.ghost > 1 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge);
+    }
+    if (!any) continue;
+    const int ea = ext[axis == 0 ? 1 : 0], eb = ext[axis == 2 ? 1 : 2];
+    const dim3 b(32, 8), g(div_up(ea, b.x), div_up(eb, b.y), 3);
+    replicate_ghosts_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, gp.ghost_vel[0].ax[axis], gp.ghost_vel[1].ax[axis],
+                                            gp.ghost_vel[2].ax[axis], axis, ea, eb, st);
+    CUDA_CHECK_LAUNCH();
+  }
 }
 
 void launch_fill_scalar(real* f, long n, real value, cudaStream_t s) {

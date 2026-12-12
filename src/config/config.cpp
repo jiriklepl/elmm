@@ -141,15 +141,21 @@ void read_boundconds(Config& c, const std::string& file) {
         c.btype[s] = t;
         if (z0 > 0) c.z0_side[s] = z0;
       }
-      if (o.find("stg")) unsupported("turbulent inlet boundary (bc(..., stg=...))");
+      if (const auto* stg = o.find("stg"); stg && stg->is_object() && t == BcType::TurbulentInlet) {
+        if (sides.size() > 1)
+          throw std::runtime_error("multiple sides selected for the turbulent inlet boundary condition in " + file);
+        read_stg(stg->nested.front(), c.stg, sides[0] + 1);  // get_stg_properties
+      }
       if (o.find("u")) unsupported("bc(u=...)");
     } else if (name == "ic") {
       std::array<real, 3> u_conf{0, 0, 0};
       with_field(o, "Uinlet", [&](auto& f) { u_conf = read_vec3(f.value); });
       const real un = std::sqrt(u_conf[0] * u_conf[0] + u_conf[1] * u_conf[1] + u_conf[2] * u_conf[2]);
       if (const auto* stg = o.find("stg"); stg && stg->is_object()) {
-        int side = 0;  // no turbulent inlet sides are supported
-        if (un > 0) {
+        int side = 0;  // a side with the turbulent inlet condition, if there is one
+        for (int s = West; s <= North; ++s)
+          if (side == 0 && c.btype[s] == BcType::TurbulentInlet) side = s + 1;
+        if (side == 0 && un > 0) {
           c.stg.Uinlet_vec = u_conf;
           c.stg.Uinlet = un;
           side = std::abs(u_conf[0]) >= std::abs(u_conf[1]) ? 1 : 3;
@@ -203,6 +209,8 @@ void read_les(Config& c, const std::string& file) {
           if (cm > 0 && sgs == 1) c.C_smagorinsky = cm;
           if (cm > 0 && sgs == 3) c.C_vreman = cm;
           if (cm > 0 && sgs == 5) c.C_mts = cm;
+          if (cm > 0 && sgs == 6) c.C_wale = cm;
+          // sgs == 4: get_les stores it in C_sigma, which sigma_stability does not use (it keeps 1.04)
         });
       } else if (name == "filter" || name == "wall_model") {
         // NOTE: ELMM (initial.f90, get_les) dispatches *both* filter() and
@@ -562,8 +570,20 @@ void read_pressure_solution(Config& c, const std::string& file) {
   for (const TreeObject& o : conf::parse_tree_file(file)) {
     if (downcase(o.name) != "pressure_solution") continue;
     with_field(o, "bottom_pressure", [&](auto& f) { c.bottom_pressure = real(parse_real(f.value)); });
+    static const char* side_names[6] = {"west", "east", "south", "north", "bottom", "top"};
+    for (int s = 0; s < 6; ++s)
+      with_field(o, (std::string("correct_mass_flux_") + side_names[s]).c_str(),
+                 [&](auto& f) { c.correct_mass_flux[std::size_t(s)] = parse_logical(f.value); });
+    with_field(o, "correct_mass_flux", [&](auto& f) {
+      const auto items = split_list(f.value);
+      for (std::size_t s = 0; s < items.size() && s < 6; ++s) c.correct_mass_flux[s] = parse_logical(items[s]);
+    });
     for (const auto& f : o.fields) {
-      if (f.name == "bottom_pressure" || f.name == "check_divergence") continue;  // the check only prints
+      // the checks and reports only print
+      if (f.name == "bottom_pressure" || f.name == "check_divergence" || f.name == "check_mass_flux" ||
+          f.name == "report_mass_flux" || f.name == "report_total_mass_flux" ||
+          f.name.rfind("correct_mass_flux", 0) == 0)
+        continue;
       unsupported("pressure_solution(" + f.name + "=...)");
     }
   }
@@ -695,9 +715,11 @@ Config Config::load(const std::string& dir) {
   if (c.steady != 0) unsupported("steady simulations");
   if (c.task_type != 0) unsupported("task_type != 0");
   if (c.initcondsfromfile != 0) unsupported("initial conditions from files");
-  if (c.sgs != SgsModel::None && c.sgs != SgsModel::Sigma && c.sgs != SgsModel::Vreman &&
-      c.sgs != SgsModel::Smagorinsky && c.sgs != SgsModel::MTS)
-    unsupported("subgrid models other than none, Smagorinsky, sigma, Vreman and MTS");
+  // SGS_Sigma_stability sets the scalar diffusivity with a subgrid Prandtl number that it only
+  // initialises with buoyancy and profiles
+  if (c.sgs == SgsModel::SigmaStability && c.has_scalars() && !(c.enable_buoyancy && c.profiles.enabled))
+    unsupported("subgrid_model(type=sigma_stability) with scalars but without buoyancy and profiles "
+                "(ELMM's scalar diffusivity is undefined there)");
   if (c.subsidence_gradient != 0) unsupported("subsidence");
   for (int axis = 0; axis < 3; ++axis) {
     const BcType a = c.btype[2 * axis], b = c.btype[2 * axis + 1];
@@ -705,16 +727,33 @@ Config Config::load(const std::string& dir) {
     if (a == BcType::Periodic && b == BcType::Periodic) continue;
     if ((a == BcType::Periodic) != (b == BcType::Periodic))
       throw std::runtime_error("Both boundary conditions of a direction must be periodic or not periodic.");
-    if (!wall(a) || !wall(b)) unsupported("boundary conditions other than periodic, noslip and freeslip");
-    if (axis == 0) unsupported("non-periodic boundaries in x (walls are ported in y and z)");
-    if (axis == 1 && (a != BcType::Noslip || b != BcType::Noslip))
-      unsupported("free-slip walls in y (y walls must be no-slip)");
+    // the one open pair: a turbulent inlet in the west and a Neumann outflow in the east
+    if (axis == 0 && a == BcType::TurbulentInlet && b == BcType::Neumann) continue;
+    if (!wall(a) || !wall(b))
+      unsupported("boundary conditions other than periodic, noslip, freeslip, and turbulent_inlet (west) with "
+                  "neumann (east)");
   }
-  if (c.btype[South] == BcType::Noslip) {
-    // the scalar wall-model points and the profiles are only ported for z walls
-    if (c.has_scalars()) unsupported("temperature, moisture or passive scalars with walls in y");
-    if (c.profiles.enabled) unsupported("vertical profiles with walls in y");
+  if (c.btype[West] == BcType::TurbulentInlet) {
+    c.inlet_type = InletType::Turbulent;  // initial.f90: Btype(We)==BC_TURBULENT_INLET sets the inlet type
+    if (!c.stg.enabled) throw std::runtime_error("The turbulent inlet needs stg=(...) in its bc() or in ic().");
+    if (c.stg.direction != 1) unsupported("a turbulence generator that does not point in +x with the turbulent inlet");
+    if (c.filtertype != 0) unsupported("the explicit filter with a turbulent inlet");
   }
+  for (int s = 0; s < 6; ++s) {
+    // get_pressure_solution: no correction on walls and periodic sides
+    if (c.btype[s] == BcType::Noslip || c.btype[s] == BcType::Periodic) c.correct_mass_flux[std::size_t(s)] = false;
+    if (c.correct_mass_flux[std::size_t(s)] && s > East)
+      unsupported("pressure_solution(correct_mass_flux) on the south, north, bottom or top side");
+  }
+  {  // PoisFFT (and its port) has no solver for these two combinations; ELMM stops there as well
+    const bool px = c.btype[West] == BcType::Periodic, py = c.btype[South] == BcType::Periodic,
+               pz = c.btype[Bottom] == BcType::Periodic;
+    if (!px && py && !pz) unsupported("walls in x and z with periodic y (no Poisson solver for it, as in ELMM)");
+    if (!px && !py && pz) unsupported("walls in x and y with periodic z (no Poisson solver for it, as in ELMM)");
+  }
+  // the profiles are only ported for walls in z
+  if ((c.btype[West] != BcType::Periodic || c.btype[South] != BcType::Periodic) && c.profiles.enabled)
+    unsupported("vertical profiles with walls in x or y");
   if (c.wallmodeltype > 0 && c.molecular_viscosity <= 0) {
     for (int s = Bottom; s <= Top; ++s)
       if (c.btype[s] == BcType::Noslip && c.z0_side[s] <= 0)
@@ -754,8 +793,7 @@ Config Config::load(const std::string& dir) {
   }
   if (c.num_scalars > 0 && c.profiles.enabled) unsupported("vertical profiles (profiles.conf) with passive scalars");
   if (!c.obstacles.empty()) {
-    // the immersed-boundary treatment of scalars and the profiles' solid-cell masks are not ported
-    if (c.has_scalars()) unsupported("temperature, moisture or passive scalars with obstacles");
+    // the profiles' solid-cell masks are not ported
     if (c.profiles.enabled) unsupported("vertical profiles with obstacles");
     if (c.filtertype != 0) unsupported("the explicit filter with obstacles");
   }

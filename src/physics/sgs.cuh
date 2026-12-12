@@ -200,15 +200,66 @@ __device__ __forceinline__ real mts_viscosity(const GridParams& gp, const Physic
   return pp.sgs_C * k_es * ts + pp.nu_mol;
 }
 
-// Total viscosity of the configured model (SubgridModel).
+// ---- WALE model (SGS_WALE, Nicoud & Ducros 1999) --------------------------------
+__device__ __forceinline__ real wale_viscosity(const GridParams& gp, const PhysicsParams& pp,
+                                               const real* __restrict__ U, const real* __restrict__ V,
+                                               const real* __restrict__ W, int i, int j, int k) {
+  const Layout& L = gp.L;
+  const Acc Ua(U, L, i, j, k), Va(V, L, i, j, k), Wa(W, L, i, j, k);
+  const real dx = gp.dx, dy = gp.dy, dz = gp.dz;
+  real D[3][3];  // S_Omega_IJ: D[a][b] = d u_a / d x_b
+  D[0][0] = (Ua(i, j, k) - Ua(i - 1, j, k)) / dx;
+  D[1][1] = (Va(i, j, k) - Va(i, j - 1, k)) / dy;
+  D[2][2] = (Wa(i, j, k) - Wa(i, j, k - 1)) / dz;
+  D[0][1] = (Ua(i, j + 1, k) + Ua(i - 1, j + 1, k) - Ua(i, j - 1, k) - Ua(i - 1, j - 1, k)) / (real(4) * dy);
+  D[0][2] = (Ua(i, j, k + 1) + Ua(i - 1, j, k + 1) - Ua(i, j, k - 1) - Ua(i - 1, j, k - 1)) / (real(4) * dz);
+  D[1][0] = (Va(i + 1, j, k) + Va(i + 1, j - 1, k) - Va(i - 1, j, k) - Va(i - 1, j - 1, k)) / (real(4) * dx);
+  D[1][2] = (Va(i, j, k + 1) + Va(i, j - 1, k + 1) - Va(i, j, k - 1) - Va(i, j - 1, k - 1)) / (real(4) * dz);
+  D[2][0] = (Wa(i + 1, j, k) + Wa(i + 1, j, k - 1) - Wa(i - 1, j, k) - Wa(i - 1, j, k - 1)) / (real(4) * dx);
+  D[2][1] = (Wa(i, j + 1, k) + Wa(i, j + 1, k - 1) - Wa(i, j - 1, k) - Wa(i, j - 1, k - 1)) / (real(4) * dy);
+  real S[3][3], O[3][3];
+#pragma unroll
+  for (int b = 0; b < 3; ++b)
+#pragma unroll
+    for (int a = 0; a < 3; ++a) {
+      S[a][b] = (D[a][b] + D[b][a]) / real(2);
+      O[a][b] = (D[a][b] - D[b][a]) / real(2);
+    }
+  real s2 = 0, o2 = 0, ivs = 0;
+#pragma unroll
+  for (int a = 0; a < 3; ++a)
+#pragma unroll
+    for (int b = 0; b < 3; ++b) {
+      s2 = s2 + S[a][b] * S[a][b];
+      o2 = o2 + O[a][b] * O[a][b];
+    }
+#pragma unroll
+  for (int a = 0; a < 3; ++a)
+#pragma unroll
+    for (int b = 0; b < 3; ++b)
+#pragma unroll
+      for (int c = 0; c < 3; ++c)
+#pragma unroll
+        for (int d = 0; d < 3; ++d) ivs = ivs + S[a][c] * S[c][b] * O[b][d] * O[d][a];
+  real sdsd = (real(1) / real(6)) * (s2 * s2 + o2 * o2) + (real(2) / real(3)) * (s2 * o2) + real(2) * ivs;
+  sdsd = fmax(sdsd, real(0));
+  const real op1 = pow(sdsd, real(3) / real(2));
+  const real op2 = pow(s2, real(5) / real(2)) + pow(sdsd, real(5) / real(4));
+  const real nu = op2 == 0 ? real(0) : pp.sgs_C * op1 / op2;
+  return nu + pp.nu_mol;
+}
+
+// Total viscosity of the configured model (SubgridModel). Model 4 (sigma_stability)
+// is the sigma model: its stability correction never applies in ELMM (README, quirks).
 template <int Model>
 __device__ __forceinline__ real subgrid_viscosity(const GridParams& gp, const PhysicsParams& pp,
                                                   const real* __restrict__ U, const real* __restrict__ V,
                                                   const real* __restrict__ W, int i, int j, int k) {
   if constexpr (Model == 1) return smagorinsky_viscosity(gp, pp, U, V, W, i, j, k);
-  else if constexpr (Model == 2) return sigma_viscosity(gp, pp, U, V, W, i, j, k);
+  else if constexpr (Model == 2 || Model == 4) return sigma_viscosity(gp, pp, U, V, W, i, j, k);
   else if constexpr (Model == 3) return vreman_viscosity(gp, pp, U, V, W, i, j, k);
   else if constexpr (Model == 5) return mts_viscosity(gp, pp, U, V, W, i, j, k);
+  else if constexpr (Model == 6) return wale_viscosity(gp, pp, U, V, W, i, j, k);
   else return pp.nu_mol;
 }
 

@@ -155,7 +155,8 @@ struct Config {
 
   // les.conf
   SgsModel sgs = SgsModel::None;
-  real C_sigma = real(1.04), C_smagorinsky = real(0.122), C_vreman = real(0.041), C_mts = real(0.05);
+  real C_sigma = real(1.04), C_smagorinsky = real(0.122), C_vreman = real(0.041), C_mts = real(0.05),
+       C_wale = real(0.58);
   int filtertype = 0;
   int wallmodeltype = 0;
 
@@ -190,6 +191,8 @@ struct Config {
 
   // pressure_solution.conf
   real bottom_pressure = 0;
+  // pressure_solution(correct_mass_flux_west=..., ...): spread the net boundary flux over these sides
+  std::array<bool, 6> correct_mass_flux{false, false, false, false, false, false};
 
   ProfilesConfig profiles;
 

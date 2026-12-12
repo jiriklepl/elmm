@@ -15,6 +15,7 @@ add_library(elmm_core STATIC
   physics/scalar_kernels.cu
   physics/stats_kernels.cu
   physics/ibm_kernels.cu
+  physics/inlet_kernels.cu
   physics/profile_kernels.cu
   geometry/obstacles.cpp
   solver/simulation.cpp

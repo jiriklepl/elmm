@@ -1,9 +1,11 @@
 #pragma once
 
 // Port of ELMM's synthetic turbulence generator (turbinlet.f90, Xie & Castro
-// method, "XC") as used to build turbulent initial conditions. It runs on the
-// host once at start-up, in `real` precision with the same loop and summation
-// order as the Fortran code so that the initial field can be reproduced exactly.
+// method, "XC"). It builds turbulent initial conditions on the host at start-up, in
+// `real` precision with the same loop and summation order as the Fortran code, so that
+// the initial field can be reproduced exactly. For a turbulent inlet boundary the
+// solver then continues from state() on the device (physics/inlet_kernels.cu) and
+// only draws the normals here (next_random).
 
 #include <vector>
 
@@ -43,6 +45,24 @@ class SyntheticTurbulenceGenerator {
 
   // The per-thread random streams (shared by all random initialisation in ELMM).
   std::vector<rng::Xoroshiro128Plus>& streams() { return streams_; }
+
+  // ---- the generator's state for the device version of step() (inlet boundary) ----
+  struct State {
+    int ny = 0, nz = 0;          // cells of the inlet plane
+    int big_ny = 0, big_nz = 0;  // half widths of the filter
+    int nu_y = 0, nu_z = 0;      // U points of the plane (flux compatibility)
+    real compat = 0, t_lag = 1;
+    std::vector<real> psi;     // 3 * ny * nz: the correlated fields
+    std::vector<real> avg;     // 3 * ny * nz: the mean Uin, Vin, Win
+    std::vector<real> tt;      // 6 * nz: the transform tensor per level
+    std::vector<real> filter;  // (2 big_ny + 1) * (2 big_nz + 1)
+  };
+  State state() const;
+  // normals of one step per component: (ny + 2 big_ny) * (nz + 2 big_nz)
+  std::size_t random_size() const { return R_[0][1].size(); }
+  // Copies the three sets of normals that the next step filters to dst (3 * random_size()),
+  // then draws the following ones, as the end of step() does.
+  void next_random(real* dst);
 
  private:
   void fill_random(int slot);

@@ -116,7 +116,8 @@ Notes on details that matter for reproducing results:
    - Cholesky factors of the prescribed Reynolds stress.
 2. The generator is stepped once with `dt_min`.
 3. 128 more steps are taken; step i fills the x-plane i of U, V, W (frozen turbulence).
-   The step size is `hypot(dx,dy)/U_scale` (argument-aliasing quirk).
+   The step size is `hypot(dx,dy)/U_scale` (argument-aliasing quirk; in general the
+   smaller of this and `min(dx,dy,dz)/|Uinlet|`, see the README).
 4. `BoundUVW`, then `PressureCorrection` with coef = 1. Pr is the projection potential,
    and velocity ghosts are not refreshed afterwards.
 5. `SubgridModel` and `ComputeUVWFluxesWM` run on these stale ghosts and seed the
@@ -138,3 +139,46 @@ is spread over:
 - The RK combination, pressure gradient and diffusion are folded into one momentum
   kernel.
 - The whole step runs as a CUDA graph with no host synchronisation.
+
+## What the other code paths add
+
+The channel case uses none of the following. Each was analysed the same way when its
+case was ported; the README lists the quirks found.
+
+**Scalars (`cbl`, `DIPLOS`).** `ScalarRK3` runs between the momentum terms and the
+pressure correction of a stage:
+- `Bound*` fill the ghost cells in three passes (x, then y from the x-pass values, then
+  z), so every ghost value is a function of interior values; one kernel per scalar
+  computes them without synchronisation;
+- `KappaScalar` (flux-limited advection), `ScalarDiffusion_nobranch`, the area sources,
+  the surface fluxes of the wall-model points with `DivergenceWM`, and the low-storage
+  RK3 update form one kernel for up to four scalars;
+- with buoyancy, the prologue also computes the subgrid diffusivity and the
+  Monin-Obukhov wall functions, and the momentum kernel adds the buoyancy term.
+
+**Obstacles (`horseshoe`).** ELMM classifies every U, V, W and pressure point against
+the polyhedra once (CGAL), and derives four lists from the types: forcing points with
+interpolation stencils, nullified points, solid cells whose viscosity is interpolated,
+and wall-model points per component and direction. Per stage:
+- `SubgridModel` is followed by the viscosity of the solid cells (in place, in list
+  order) and `ComputeUVWFluxesWM` over all wall points;
+- `MomentumDiffusion_nobranch_2ord` computes every face flux and then corrects both
+  points of each wall-model face;
+- `IBMomentum` gathers all forcing values and writes them, `IBMassSources` adds their
+  divergence to the Poisson right-hand side, and after the projection `NullInterior`
+  and `IBMomentum` run again, each followed by `BoundUVW`.
+
+With scalars, the scalar wall points (one per cell, the closest wall) carry the surface
+fluxes with an area factor, faces between fluid and solid cells are closed for advection
+and diffusion, and after each stage the temperature of solid cells is set to the mean of
+their fluid neighbours.
+
+**Turbulent inlet.** `TMarchRK3` calls the generator before `TimeStepLength`, with the
+length of the previous step. The new inlet planes first enter through `BoundUVW(U2)`
+after the momentum update of the first stage; the stage itself still sees the ghost
+cells of the previous planes. `BoundUVW` fills the x sides first and its y and z passes
+then run over the ghost columns, so the corner values are images of the inlet ghost
+values at interior (j, k). Temperature and moisture with a Dirichlet western side take
+the initial profiles (`TempIn`, `MoistIn`) there. Without
+`pressure_solution(correct_mass_flux_...)` the net flux through the open sides is not
+balanced, and the Poisson solver drops the mean of the right-hand side.

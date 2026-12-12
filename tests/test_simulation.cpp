@@ -140,3 +140,78 @@ TEST_CASE("horseshoe: polyhedral obstacle and side walls match ELMM", "[simulati
   REQUIRE(sim.series().size() == 21);
   CHECK(double(sim.series().back().ustar) == Approx(0.04502136).epsilon(1e-5));
 }
+
+// ---- variants of the examples that exercise the remaining ported features ----
+// (tests/cases; references: single-precision ELMM with CGAL, OMP_NUM_THREADS=1, 10 steps)
+namespace {
+struct VariantRef {
+  double time, ustar0, ustar_end, ustar_eps;
+  double time_eps = 2e-6;  // the references are single precision; the tests also run in a double-precision build
+};
+
+void run_variant(Simulation& sim, const VariantRef& ref) {
+  sim.initialize();
+  REQUIRE(sim.series().size() == 1);
+  CHECK(double(sim.series()[0].ustar) == Approx(ref.ustar0).epsilon(ref.ustar_eps));
+  sim.run();
+  const StepState s = sim.state();
+  CHECK(s.step == 10);
+  CHECK(s.time == Approx(ref.time).epsilon(ref.time_eps));
+  REQUIRE(sim.series().size() == 11);
+  CHECK(double(sim.series().back().ustar) == Approx(ref.ustar_end).epsilon(ref.ustar_eps));
+}
+
+RunOptions variant_options() {
+  RunOptions o = test_options();
+  o.max_steps = 10;
+  return o;
+}
+
+std::string variant(const char* name) { return std::string(ELMM_CASES_DIR) + "/../tests/cases/" + name; }
+}  // namespace
+
+TEST_CASE("turbulent inlet with an outflow and the mass flux correction match ELMM", "[simulation][inlet]") {
+  // The synthetic turbulence generator runs on the device every step (the host only draws
+  // its normals), Neumann outflow in the east, no-slip walls in y and z.
+  const Config c = Config::load(variant("inlet_walls"));
+  REQUIRE(c.btype[West] == BcType::TurbulentInlet);
+  REQUIRE(c.btype[East] == BcType::Neumann);
+  REQUIRE(c.correct_mass_flux[East]);
+  Simulation sim(c, variant_options());
+  run_variant(sim, {1.6300659, 0.044878382, 0.049044006, 2e-5});
+}
+
+TEST_CASE("inlet, obstacle on the floor, buoyancy, moisture and passive scalars match ELMM", "[simulation][inlet]") {
+  // General wall-point mode with scalars: a box standing on a rough floor, area sources, the
+  // initial temperature and moisture profiles as inlet values.
+  const Config c = Config::load(variant("inlet_box_scalars"));
+  REQUIRE(c.obstacles.size() == 1);
+  REQUIRE(c.num_scalars == 3);
+  Simulation sim(c, variant_options());
+  run_variant(sim, {1.5708808, 0.09358146, 0.10376406, 2e-5});
+  REQUIRE(sim.scalar_sums().size() == 11 * 3);
+  const double ref[3] = {0.0015711898, 0.0015711985, 0.0015712186};
+  for (int l = 0; l < 3; ++l) CHECK(double(sim.scalar_sums()[10 * 3 + l]) == Approx(ref[l]).epsilon(1e-5));
+}
+
+TEST_CASE("WALE model matches ELMM", "[simulation][sgs]") {
+  const Config c = Config::load(variant("channel_wale"));
+  REQUIRE(c.sgs == SgsModel::WALE);
+  Simulation sim(c, variant_options());
+  run_variant(sim, {0.05112692, 0.0694125, 0.068267442, 2e-5});
+}
+
+TEST_CASE("sigma_stability model matches ELMM", "[simulation][sgs]") {
+  // ELMM's stability correction is dead code: the sigma model with C = 1.04 and Pr_sgs = 0.5
+  const Config c = Config::load(variant("cbl_sigma_stability"));
+  REQUIRE(c.sgs == SgsModel::SigmaStability);
+  Simulation sim(c, variant_options());
+  run_variant(sim, {57.557259, 0.1935937, 0.19221772, 1e-3, 5e-5});
+}
+
+TEST_CASE("free-slip walls in y match ELMM", "[simulation]") {
+  const Config c = Config::load(variant("freeslip_y"));
+  REQUIRE(c.btype[South] == BcType::Freeslip);
+  Simulation sim(c, variant_options());
+  run_variant(sim, {1.6634296, 0.044869509, 0.044930939, 2e-5});
+}

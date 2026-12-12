@@ -56,6 +56,7 @@ struct PhysicsParams {
   int n_scalars = 0;   // temperature and/or moisture fields carried
   int scalar_wall = 0; // update u* of the scalar wall points (surface outputs, profiles)
   real diff_mol = 0;   // molecular diffusivity (nu / Prandtl)
+  real pr_sgs = real(0.6f);  // subgrid Prandtl number: constPr_sgs (a single-precision literal), 0.5 for sigma_stability
 };
 
 // Wall-model state on the z walls, planes of nx*ny values.
@@ -89,8 +90,13 @@ struct ScalarSide {
 // Fixed properties of one transported scalar.
 struct ScalarSpec {
   ScalarSide west, east, south, north, bottom, top;
-  const real* area_source = nullptr;  // AreaSources: tendency of the first-level cells (nx*ny), or nullptr
+  const real* area_source = nullptr;  // AreaSources: tendency of one cell per column (nx*ny), or nullptr
+  const int* area_k = nullptr;        // level of that cell per column (the first fluid cell above the floor)
+  const real* wall_flux = nullptr;    // general mode: surface flux * area factor per scalar wall point, or nullptr
   real* flux_profile = nullptr;       // sums of the advective z fluxes per level (stage 3), or nullptr
+  // Temperature and moisture behind a turbulent inlet with a Dirichlet western side: the
+  // initial profile per level (TempIn, MoistIn) takes the place of the side value; or nullptr.
+  const real* inlet_profile = nullptr;
 };
 
 // Transported scalars: temperature, moisture (if enabled), then the passive scalars.
@@ -102,6 +108,11 @@ struct ScalarFields {
   std::vector<real*> tend;  // advection + diffusion tendency, kept between stages
   real* flux_profile = nullptr;  // all flux profiles (cleared before the last stage), or nullptr
   const real* tdiff = nullptr;   // turbulent diffusivity (1 ghost layer)
+  // General mode (side walls or obstacles; nullptr otherwise): per cell, bits 0..5 = the
+  // face towards -x, +x, -y, +y, -z, +z is open for diffusion, bit 6 = solid cell; and the
+  // index of the cell's wall point (WMPoints) or -1.
+  const unsigned char* mask = nullptr;
+  const int* wall = nullptr;
 };
 
 // Time statistics of the passive scalars and the velocity fluctuations
@@ -137,10 +148,12 @@ struct IBPointDev {
   real coef[6];
 };
 // Wall-model point of a velocity component (WMPointUVW), on an obstacle or a domain wall.
+// comp 3: a cell (scalar wall point, WMPoint): only u* is computed (ComputeViscsWM).
 struct WallPointDev {
   int id, comp, dir, i, j, k;  // dir: 0..5 = -x, +x, -y, +y, -z, +z
   real dist[3];                // vector to the wall
   real z0;
+  real tflux;                  // surface temperature flux (Monin-Obukhov law with buoyancy)
 };
 // Wall-model points of one velocity point: bit d of `mask` is set if pt[d] is valid.
 struct WallRec {
@@ -164,6 +177,8 @@ struct ObstacleDev {
   const WallRec* wall_rec = nullptr;
   const int* ground = nullptr;  // U and V wall points in the first level (GroundUstarUVW)
   int n_ground = 0;
+  const int* ground_pr = nullptr;  // scalar wall points in the first level (GroundUstar)
+  int n_ground_pr = 0;
 };
 
 struct FrameDesc {
@@ -255,6 +270,10 @@ void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const St
 // Advection (kappa scheme with flux limiter), diffusion, wall fluxes and the RK3 update.
 void launch_scalar_update(const GridParams& gp, const PhysicsParams& pp, CVel u, const ScalarFields& sf, int stage,
                           const StepState* st, cudaStream_t s);
+// Scalars inside solids after a stage (ScalarRK3): mode 0 sets the cells `ids` to the mean of
+// their fluid neighbours (temperature; `mask` as in ScalarFields), mode 1 to `value` (moisture).
+void launch_scalar_solids(const GridParams& gp, real* f, const unsigned char* mask, const int* ids, int n, int mode,
+                          real value, const StepState* st, cudaStream_t s);
 
 // ---- pressure ---------------------------------------------------------------
 // stage 1..3: dt2 = 2*alpha(stage)*dt; stage 0: dt2 = 1 (initial projection)
@@ -277,6 +296,32 @@ void launch_profile_sums(const GridParams& gp, const PhysicsParams& pp, CVel u, 
 // Profile TimeStep: time-averaged windows and the instantaneous-profile ring.
 void launch_profile_accumulate(const ProfileBuffers& pb, const StepState* st, cudaStream_t s);
 
+// ---- turbulent inlet and outflow ------------------------------------------------
+// The synthetic turbulence generator of the western inlet on the device (turbinlet.f90).
+struct InletDev {
+  bool enabled = false;
+  int ny = 0, nz = 0;          // cells of the inlet plane
+  int big_ny = 0, big_nz = 0;  // half widths of the filter
+  int nu_y = 0, nu_z = 0;      // U points of the plane (flux compatibility)
+  int ring = 1;                // sets of normals in `random`; step n reads set n % ring
+  const real* random = nullptr;  // ring * 3 * (ny + 2 big_ny) * (nz + 2 big_nz)
+  const real* filter = nullptr;  // (2 big_ny + 1) * (2 big_nz + 1)
+  const real* avg = nullptr;     // 3 * ny * nz: mean Uin, Vin, Win
+  const real* tt = nullptr;      // 6 * nz: the transform tensor per level
+  real* psi = nullptr;           // 3 * ny * nz: the time-correlated fields
+  real* uin = nullptr;           // 3 * ny * nz: Uin, Vin, Win (GridParams::inlet points here)
+  real* partial = nullptr;       // inlet_partial_size(ny, nz) block sums
+  real compat = 0, t_lag = 1;
+};
+int inlet_partial_size(int ny, int nz);
+// One generator step (step_xc) with the length of the previous time step (st->dt before the
+// first stage sets the new one).
+void launch_inlet_step(const InletDev& in, const StepState* st, cudaStream_t s);
+// PrePoisson's correct_mass_flux for the western and eastern sides: changes the ghost layers
+// of U; the next launch_replicate_ghosts restores them. `partial`: inlet_partial_size values.
+void launch_boundary_flux_correction(const GridParams& gp, Vel u, real* partial, bool west, bool east,
+                                     const StepState* st, cudaStream_t s);
+
 // ---- immersed boundaries ------------------------------------------------------
 // NullInterior: zero at the solid points that are not forcing points, with the first ghost
 // layer (the points after the first n_ib of ob.ib).
@@ -286,8 +331,10 @@ void launch_ib_null(const GridParams& gp, Vel u, const ObstacleDev& ob, const St
 // `ghosts` the first ghost layer follows (BoundUVW); ELMM's first call of a run leaves it stale.
 void launch_ib_apply(const GridParams& gp, Vel u, const ObstacleDev& ob, bool ghosts, const StepState* st,
                      cudaStream_t s);
-// Viscosity of the scalar IB points (dynamics.f90, after BoundViscosity; no ghost images).
-void launch_ib_viscosity(const GridParams& gp, real* nu, const ObstacleDev& ob, const StepState* st, cudaStream_t s);
+// Viscosity of the scalar IB points (dynamics.f90, after BoundViscosity; no ghost images) and,
+// with `tdiff`, their diffusivity from it (ComputeTDiff, which ELMM runs afterwards).
+void launch_ib_viscosity(const GridParams& gp, const PhysicsParams& pp, real* nu, real* tdiff, const ObstacleDev& ob,
+                         const StepState* st, cudaStream_t s);
 // ComputeUVWFluxesWM for the general wall-model points.
 void launch_wall_points(const GridParams& gp, const PhysicsParams& pp, CVel u, const ObstacleDev& ob,
                         const StepState* st, cudaStream_t s);

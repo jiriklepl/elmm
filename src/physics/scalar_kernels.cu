@@ -65,7 +65,9 @@ __device__ __forceinline__ real x_pass(const GridParams& gp, const ScalarOne& sc
   if (i >= 1 && i <= nx) return f[L(i, j, k)];
   if (i < 1) {
     if (sc.spec.west.type == 3) return f[L(i + nx, j, k)];
-    return scalar_ghost(sc.spec.west, true, 1 - i, f[L(1, j, k)], f[L(2, j, k)], f[L(3, j, k)],
+    ScalarSide west = sc.spec.west;
+    if (sc.spec.inlet_profile && west.type == 4) west.value = sc.spec.inlet_profile[k - 1];
+    return scalar_ghost(west, true, 1 - i, f[L(1, j, k)], f[L(2, j, k)], f[L(3, j, k)],
                         [&] { return (tdiff[L(1, j, k)] + tdiff[L(0, j, k)]) / real(2); });
   }
   if (sc.spec.east.type == 3) return f[L(i - nx, j, k)];
@@ -327,6 +329,108 @@ void launch_scalar_group(const GridParams& gp, CVel u, const ScalarFields& sf, i
   CUDA_CHECK_LAUNCH();
 }
 
+// The same update in general mode (side walls or obstacles): KappaScalar passes
+// a face only between two fluid cells, the tendency of solid cells is cleared
+// after the advection, the diffusion skips faces between a fluid and a solid
+// cell (ScalarDiffusion_nobranch cancels them), and the surface flux and the
+// divergence correction come from the cell's wall point (WMPoints).
+__global__ void scalar_update_general_kernel(GridParams gp, const real* __restrict__ U, const real* __restrict__ V,
+                                             const real* __restrict__ W, ScalarOne sc,
+                                             const real* __restrict__ tdiff, const unsigned char* __restrict__ mask,
+                                             const int* __restrict__ wall, int stage, const StepState* st) {
+  if (!st->active) return;
+  const int k = blockIdx.z + 1;
+  const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
+  const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
+  if (i > gp.nx || j > gp.ny) return;
+  const Layout& L = gp.L;
+  const int id = L(i, j, k);
+  const Acc S(sc.in, L, i, j, k), u(U, L, i, j, k), v(V, L, i, j, k), w(W, L, i, j, k);
+  const real Ax = real(1) / gp.dx, Ay = real(1) / gp.dy, Az = real(1) / gp.dz;
+  const unsigned m = mask[id];
+  const bool solid = (m & 64u) != 0;
+
+  real a = 0;
+  if (!solid) {  // for a fluid cell an open face means a fluid neighbour
+    if (m & 1u) a = a + Ax * kappa_flux(u(i - 1, j, k), S(i - 2, j, k), S(i - 1, j, k), S(i, j, k), S(i + 1, j, k));
+    if (m & 2u) a = a - Ax * kappa_flux(u(i, j, k), S(i - 1, j, k), S(i, j, k), S(i + 1, j, k), S(i + 2, j, k));
+    if (m & 4u) a = a + Ay * kappa_flux(v(i, j - 1, k), S(i, j - 2, k), S(i, j - 1, k), S(i, j, k), S(i, j + 1, k));
+    if (m & 8u) a = a - Ay * kappa_flux(v(i, j, k), S(i, j - 1, k), S(i, j, k), S(i, j + 1, k), S(i, j + 2, k));
+    const real fzm =
+        (m & 16u) ? kappa_flux(w(i, j, k - 1), S(i, j, k - 2), S(i, j, k - 1), S(i, j, k), S(i, j, k + 1)) : real(0);
+    const real fzp =
+        (m & 32u) ? kappa_flux(w(i, j, k), S(i, j, k - 1), S(i, j, k), S(i, j, k + 1), S(i, j, k + 2)) : real(0);
+    if (k % 2 == 0) {  // face k is in the first (even) pass
+      if (m & 32u) a = a - Az * fzp;
+      if (m & 16u) a = a + Az * fzm;
+    } else {
+      if (m & 16u) a = a + Az * fzm;
+      if (m & 32u) a = a - Az * fzp;
+    }
+  }
+
+  if (tdiff) {
+    const Acc D(tdiff, L, i, j, k);
+    const real Dx = real(1) / (real(2) * gp.dx * gp.dx), Dy = real(1) / (real(2) * gp.dy * gp.dy),
+               Dz = real(1) / (real(2) * gp.dz * gp.dz);
+    const real s0 = S(i, j, k), d0 = D(i, j, k);
+    if (m & 2u) a = a + (D(i + 1, j, k) + d0) * (S(i + 1, j, k) - s0) * Dx;
+    if (m & 1u) a = a - (d0 + D(i - 1, j, k)) * (s0 - S(i - 1, j, k)) * Dx;
+    if (m & 8u) a = a + (D(i, j + 1, k) + d0) * (S(i, j + 1, k) - s0) * Dy;
+    if (m & 4u) a = a - (d0 + D(i, j - 1, k)) * (s0 - S(i, j - 1, k)) * Dy;
+    if (m & 32u) a = a + (D(i, j, k + 1) + d0) * (S(i, j, k + 1) - s0) * Dz;
+    if (m & 16u) a = a - (d0 + D(i, j, k - 1)) * (s0 - S(i, j, k - 1)) * Dz;
+  }
+
+  if (sc.spec.area_source && k == sc.spec.area_k[(i - 1) + (j - 1) * gp.nx])
+    a = a + sc.spec.area_source[(i - 1) + (j - 1) * gp.nx];
+
+  const int wp = wall[id];
+  if (wp >= 0) {  // a fluid cell: DivergenceWM counts the faces towards fluid neighbours
+    if (sc.spec.wall_flux) a = a + sc.spec.wall_flux[wp];
+    real div = 0;
+    if (m & 2u) div = div + u(i, j, k) / gp.dx;
+    if (m & 1u) div = div - u(i - 1, j, k) / gp.dx;
+    if (m & 8u) div = div + v(i, j, k) / gp.dy;
+    if (m & 4u) div = div - v(i, j - 1, k) / gp.dy;
+    if (m & 32u) div = div + w(i, j, k) / gp.dz;
+    if (m & 16u) div = div - w(i, j, k - 1) / gp.dz;
+    a = a + div * S(i, j, k);
+  }
+
+  const real dt = st->dt;
+  real s2 = stage > 1 ? sc.tend[id] * (rk_rho(stage) * dt) : real(0);
+  s2 = s2 + a * (rk_beta(stage) * dt);
+  if (stage < 3) sc.tend[id] = a;
+  sc.out[id] = S(i, j, k) + s2;
+}
+
+// ScalarRK3 after a stage: solid cells with a fluid neighbour take the mean of their
+// fluid neighbours (temperature), or all solid cells a constant (moisture_ref).
+__global__ void scalar_solids_kernel(GridParams gp, real* __restrict__ f, const unsigned char* __restrict__ mask,
+                                     const int* __restrict__ ids, int n, int mode, real value,
+                                     const StepState* st) {
+  if (!st->active) return;
+  const int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= n) return;
+  const int id = ids[t];
+  if (mode == 1) {
+    f[id] = value;
+    return;
+  }
+  const Layout& L = gp.L;
+  const int nb[6] = {id - 1, id + 1, id - L.sj, id + L.sj, id - L.sk, id + L.sk};
+  real sum = 0;
+  int cnt = 0;
+#pragma unroll
+  for (int d = 0; d < 6; ++d)
+    if (!(mask[nb[d]] & 64u)) {
+      sum = sum + f[nb[d]];
+      cnt += 1;
+    }
+  if (cnt > 0) f[id] = sum / real(cnt);
+}
+
 }  // namespace
 
 void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const StepState* st, cudaStream_t s) {
@@ -339,6 +443,15 @@ void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const St
 
 void launch_scalar_update(const GridParams& gp, const PhysicsParams&, CVel u, const ScalarFields& sf, int stage,
                           const StepState* st, cudaStream_t s) {
+  if (sf.mask) {
+    const dim3 b(32, 8), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), gp.nz);
+    for (int c = 0; c < sf.n; ++c) {
+      scalar_update_general_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, select_scalar(sf, c), sf.tdiff, sf.mask,
+                                                   sf.wall, stage, st);
+      CUDA_CHECK_LAUNCH();
+    }
+    return;
+  }
   for (int c = 0; c < sf.n;) {
     const int n = std::min(sf.n - c, kMaxScalarsPerLaunch);
     if (n == 1) launch_scalar_group<1>(gp, u, sf, c, stage, st, s);
@@ -347,6 +460,13 @@ void launch_scalar_update(const GridParams& gp, const PhysicsParams&, CVel u, co
     else launch_scalar_group<4>(gp, u, sf, c, stage, st, s);
     c += n;
   }
+}
+
+void launch_scalar_solids(const GridParams& gp, real* f, const unsigned char* mask, const int* ids, int n, int mode,
+                          real value, const StepState* st, cudaStream_t s) {
+  if (n == 0) return;
+  scalar_solids_kernel<<<div_up(n, 128), 128, 0, s>>>(gp, f, mask, ids, n, mode, value, st);
+  CUDA_CHECK_LAUNCH();
 }
 
 }  // namespace elmm

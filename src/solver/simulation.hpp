@@ -7,6 +7,7 @@
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
+#include "init/stg.hpp"
 #include "io/outputs.hpp"
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
@@ -109,18 +110,31 @@ class Simulation {
   bool passive(int c) const { return scalar_kind_[std::size_t(c)] >= 2; }
   bool scalar_stats_ = false;  // passive-scalar statistics read the ghost cells at the step end
 
-  // ---- obstacles (immersed boundaries) ----
+  // ---- obstacles (immersed boundaries) and general wall-model points ----
+  bool general_walls_ = false;  // obstacles, or wall-model walls in x
   ObstacleDev ob_{};
   std::vector<int> prtype_;  // cell types (Prtype) for the ptype outputs, empty without obstacles
   std::vector<int> utype_[3];  // velocity point types (initial conditions)
   DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;
   DeviceBuffer<real> ob_ib_val_;
   DeviceBuffer<unsigned char> frame_solid_;
+  // ---- turbulent inlet (west) with an outflow (east) ----
+  std::unique_ptr<SyntheticTurbulenceGenerator> stg_;  // host: random streams of the generator
+  InletDev inlet_;
+  DeviceBuffer<real> inlet_random_, inlet_filter_, inlet_avg_, inlet_tt_, inlet_psi_, inlet_uin_, inlet_partial_;
+  std::vector<real> inlet_host_;
+  void setup_inlet(real first_dt);
   DeviceBuffer<unsigned char> ob_ib_faces_;
   DeviceBuffer<signed char> ob_adv_type_[3];
   DeviceBuffer<WallPointDev> ob_wall_;
   DeviceBuffer<real> ob_wall_ustar_, ob_wall_flux_;
-  DeviceBuffer<int> ob_wall_map_[3], ob_ground_;
+  DeviceBuffer<int> ob_wall_map_[3], ob_ground_, ob_ground_pr_;
+  // general scalar mode (side walls or obstacles): face masks, wall points of the cells, solid cells
+  DeviceBuffer<unsigned char> sc_mask_;
+  DeviceBuffer<int> sc_wall_, sc_solids_, area_k_;
+  DeviceBuffer<real> sc_wall_tflux_, sc_wall_mflux_;
+  DeviceBuffer<real> sc_inlet_profile_[2];  // TempIn, MoistIn per level
+  int n_solids_ = 0;
   DeviceBuffer<WallRec> ob_wall_rec_;
   void setup_obstacles();
 

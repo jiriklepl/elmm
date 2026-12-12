@@ -29,6 +29,9 @@ struct GridParams {
   GhostSpec ghost_vel[3];      // U, V, W
   GhostSpec ghost_nu;          // viscosity: 1 layer, periodic / Neumann copy
   GhostSpec ghost_p;           // pressure: periodic images only (see projection kernel)
+  // Turbulent inlet on the western side: the planes Uin, Vin, Win, indexed (j-1) + (k-1)*ny
+  // (device memory, set by the solver; nullptr without an inlet).
+  const real* inlet[3] = {nullptr, nullptr, nullptr};
 };
 
 // Host-side grid description with coordinate arrays (computed in `real` precision
@@ -79,16 +82,14 @@ inline HostGrid HostGrid::make(const Config& c, int ghosts) {
       case BcType::Periodic: return AxisRule::Periodic;
       case BcType::Noslip: return a == comp ? AxisRule::MirrorFace : AxisRule::MirrorCell;
       case BcType::Freeslip: return a == comp ? AxisRule::MirrorFace : AxisRule::CopyEdge;
+      case BcType::Neumann: return AxisRule::CopyEdge;        // outflow: all ghost layers copy the last point
+      case BcType::TurbulentInlet: return AxisRule::Open;     // from the inlet planes
       default: throw std::runtime_error("HostGrid: unsupported velocity boundary condition");
     }
   };
   for (int c3 = 0; c3 < 3; ++c3)
-    for (int a = 0; a < 3; ++a) {
+    for (int a = 0; a < 3; ++a)
       p.ghost_vel[c3].ax[a] = {comp_n[c3][a], vel_rule(2 * a, c3), vel_rule(2 * a + 1, c3), ghosts};
-      const AxisMap& m = p.ghost_vel[c3].ax[a];
-      if (a < 2 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge))
-        throw std::runtime_error("HostGrid: free-slip walls are only supported in z");
-    }
   for (int a = 0; a < 3; ++a) {
     const AxisRule nu_rule = p.periodic[a] ? AxisRule::Periodic : AxisRule::CopyCell;
     p.ghost_nu.ax[a] = {n[a], nu_rule, nu_rule, 1};

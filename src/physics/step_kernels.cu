@@ -29,7 +29,8 @@ __device__ double float_spacing(double x) {  // spacing() of a single-precision 
 // and the pressure reference (mean of Pr over the top layer).
 __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, WallModel wm, StepState* st,
                                 TimeSeriesSample* ts, int ts_capacity, FrameSet frames, bool advance,
-                                const real* __restrict__ ob_ustar, const int* __restrict__ ob_ground, int n_ob_ground) {
+                                const real* __restrict__ ob_ustar, const int* __restrict__ ob_ground, int n_ob_ground,
+                                const int* __restrict__ ob_ground_pr, int n_ob_ground_pr) {
   if (!st->active) return;
   if (advance && threadIdx.x == 0) {
     const double dt = st->dt;
@@ -114,6 +115,7 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
     }
   }
   for (int t = threadIdx.x; t < n_ob_ground; t += blockDim.x) us += ob_ustar[ob_ground[t]];  // general points
+  for (int t = threadIdx.x; t < n_ob_ground_pr; t += blockDim.x) usp += ob_ustar[ob_ground_pr[t]];
   us = block_reduce_sum(us);
   usp = block_reduce_sum(usp);
   ps = block_reduce_sum(ps);
@@ -122,7 +124,7 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
     const int n_us = (gp.wm_bottom ? gp.Un[0] * gp.Un[1] + gp.Vn[0] * gp.Vn[1] : 0) +
                      (int(gp.wm_south) + int(gp.wm_north)) * (gp.Un[0] + gp.Vn[0]) + n_ob_ground;
     smp.ustar = (ground || n_ob_ground > 0) ? us / real(n_us) : real(0);
-    smp.ustar_pr = gp.wm_bottom ? usp / real(nxy) : real(0);
+    smp.ustar_pr = n_ob_ground_pr > 0 ? usp / real(n_ob_ground_pr) : (gp.wm_bottom ? usp / real(nxy) : real(0));
     st->ts_count += 1;
     st->pr_ref = ps / real(nxy);
   }
@@ -216,7 +218,8 @@ void launch_end_step(const GridParams& gp, const real* pr, const WallModel& wm, 
                      int ts_capacity, const FrameSet& frames, bool advance, cudaStream_t s, const ObstacleDev* ob) {
   const bool og = ob && ob->enabled;
   end_step_kernel<<<1, 1024, 0, s>>>(gp, pr, wm, st, ts, ts_capacity, frames, advance, og ? ob->wall_ustar : nullptr,
-                                     og ? ob->ground : nullptr, og ? ob->n_ground : 0);
+                                     og ? ob->ground : nullptr, og ? ob->n_ground : 0, og ? ob->ground_pr : nullptr,
+                                     og ? ob->n_ground_pr : 0);
   CUDA_CHECK_LAUNCH();
 }
 

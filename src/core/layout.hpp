@@ -64,7 +64,8 @@ enum class AxisRule : int {
   MirrorCell = 1,   // cell-centred (tangential) no-slip: u(0) = -u(1), u(-1) = -u(2), ...
   MirrorFace = 2,   // face-located (normal) no-slip / free-slip: u(0) = 0, u(-1) = -u(1), ...
   CopyCell = 3,     // Neumann copy at cell centres: u(0) = u(1), u(-1) = u(2), ...
-  CopyEdge = 4,     // replicate the boundary value: u(0) = u(-1) = u(-2) = u(1) (free-slip tangential)
+  CopyEdge = 4,     // replicate the boundary value: u(0) = u(-1) = u(-2) = u(1) (free-slip tangential, outflow)
+  Open = 5,         // no images: the ghost cells depend on other data (inlet), see launch_replicate_ghosts
 };
 
 struct AxisMap {
@@ -89,6 +90,7 @@ ELMM_HD bool axis_image(const AxisMap& m, int i, int& img, real& sign) {
       case AxisRule::CopyEdge:
         if (i == 1) { img = 0; sign = real(1); return true; }
         break;
+      case AxisRule::Open: break;
     }
   }
   if (i >= n + 1 - g) {
@@ -102,6 +104,7 @@ ELMM_HD bool axis_image(const AxisMap& m, int i, int& img, real& sign) {
       case AxisRule::CopyEdge:
         if (i == n) { img = n + 1; sign = real(1); return true; }
         break;
+      case AxisRule::Open: break;
     }
   }
   return false;
@@ -133,6 +136,19 @@ ELMM_HD void store_with_ghosts(real* __restrict__ f, const Layout& L, const Ghos
   if (hi && hj && hk) f[L(ii, jj, kk)] = v * (si * sj * sk);
 }
 
+// Writes v at (i,j,k), where i is a ghost index along x, and its images along y and z
+// (BoundUVW fills the x sides first; its y and z passes then cover the ghost columns too).
+ELMM_HD void store_with_yz_ghosts(real* __restrict__ f, const Layout& L, const GhostSpec& gs, int i, int j, int k,
+                                  real v) {
+  f[L(i, j, k)] = v;
+  int jj, kk;
+  real sj, sk;
+  const bool hj = axis_image(gs.ax[1], j, jj, sj), hk = axis_image(gs.ax[2], k, kk, sk);
+  if (hj) f[L(i, jj, k)] = v * sj;
+  if (hk) f[L(i, j, kk)] = v * sk;
+  if (hj && hk) f[L(i, jj, kk)] = v * (sj * sk);
+}
+
 // True if some side of the field replicates its boundary value into all ghost
 // layers (free slip), which store_with_ghosts leaves to launch_replicate_ghosts.
 inline bool has_replicated_ghosts(const GhostSpec& gs) {
@@ -158,6 +174,8 @@ ELMM_HD int axis_source(const AxisMap& m, int i, real& sign) {
       return low ? 1 - i : 2 * n + 1 - i;
     case AxisRule::CopyEdge:
       return low ? 1 : n;
+    case AxisRule::Open:
+      return -1;  // no interior source
     case AxisRule::MirrorFace:
       if (i == 0 || i == n + 1) {
         sign = real(0);

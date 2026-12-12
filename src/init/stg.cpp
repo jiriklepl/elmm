@@ -340,4 +340,37 @@ void SyntheticTurbulenceGenerator::step(real dt) {
   periodic_copy();
 }
 
+SyntheticTurbulenceGenerator::State SyntheticTurbulenceGenerator::state() const {
+  State st;
+  st.ny = ny_;
+  st.nz = nz_;
+  st.big_ny = bigNy_;
+  st.big_nz = bigNz_;
+  st.nu_y = n_comp_y_[0];
+  st.nu_z = n_comp_z_[0];
+  st.compat = compat_;
+  st.t_lag = T_lag_;
+  const std::size_t np = static_cast<std::size_t>(ny_) * nz_;
+  for (int c = 0; c < 3; ++c) st.psi.insert(st.psi.end(), Psi_[c][0].begin(), Psi_[c][0].end());
+  st.avg.resize(3 * np);
+  st.tt.resize(6 * static_cast<std::size_t>(nz_));
+  for (int k = 1; k <= nz_; ++k) {
+    for (int j = 1; j <= ny_; ++j) {
+      const std::size_t q = static_cast<std::size_t>(j - 1) + static_cast<std::size_t>(k - 1) * ny_;
+      st.avg[q] = Uavg_(j, k);
+      st.avg[np + q] = Vavg_(j, k);
+      st.avg[2 * np + q] = Wavg_(j, k);
+    }
+    for (int t = 0; t < 6; ++t) st.tt[static_cast<std::size_t>(t) * nz_ + (k - 1)] = tt_[t][static_cast<std::size_t>(k)];
+  }
+  st.filter = bfilt_;
+  return st;
+}
+
+void SyntheticTurbulenceGenerator::next_random(real* dst) {
+  for (int c = 0; c < 3; ++c) dst = std::copy(R_[c][1].begin(), R_[c][1].end(), dst);
+  fill_random(1);
+  periodic_copy();
+}
+
 }  // namespace elmm

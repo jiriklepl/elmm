@@ -49,7 +49,7 @@ gets one thread per core, so that the baseline has the whole machine.
 | `--threads N\|all` | OpenMP threads of the Fortran run (default `all`: one per allocated core). It also selects the random initial field, which elmm-gpu reproduces with `--rng-threads N`. |
 | `--fast-fp` | Fortran built as ELMM's own release build (`src/make_release`: `-O5 -ffast-math -fno-protect-parens -funroll-loops -march=native -mtune=native -flto`), GPU with `--use_fast_math`. Without it: `-O3 -march=native`, and IEEE-accurate CUDA math. |
 | `--repeats N` | run both codes N times; the report uses the median loop time |
-| `--config DIR` | any ELMM case directory within the supported subset (see the top-level README) |
+| `--config DIR` | any ELMM case directory within the supported subset (see the top-level README), e.g. `tests/cases/inlet_walls` for the turbulent inlet with an outflow |
 | `--no-wait`, `--interactive`, `--dry-run` | submission mode; `--dry-run` only prints the job script |
 
 Results go to `results/NODE-TIMESTAMP-…/` unless `-o DIR` is given:

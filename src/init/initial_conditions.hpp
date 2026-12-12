@@ -1,9 +1,11 @@
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "init/stg.hpp"
 
 namespace elmm {
 
@@ -11,6 +13,7 @@ struct InitialFields {
   std::vector<real> U, V, W;  // full fields in the common Layout (ghosts zero)
   std::vector<real> T, Q;     // temperature / moisture (empty when disabled); ghosts are filled later
   std::vector<real> Pr;       // initial pressure: hydrostatic with buoyancy, otherwise empty (zero)
+  std::vector<real> T_inlet, Q_inlet;  // their undisturbed profiles per level 1..nz (TempIn, MoistIn)
   real stg_dt = 0;            // time step used to advance the generator between planes
   double top_pressure = 0;    // InitHydrostaticPressure's reference at the top (printed only)
 };
@@ -30,6 +33,9 @@ struct InitialFields {
 // `time_stepping%dt` both as the dummy argument `dt` and as the actual STG time
 // step, so with visible aliasing the step is hypot(dx,dy)/U_scale; without it,
 // dt_min.
-InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_threads, bool dt_aliased);
+// With `keep`, the generator of a turbulent initial field is handed over in the state the
+// time loop continues from (the turbulent inlet boundary).
+InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_threads, bool dt_aliased,
+                                  std::unique_ptr<SyntheticTurbulenceGenerator>* keep = nullptr);
 
 }  // namespace elmm

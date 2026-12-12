@@ -61,7 +61,10 @@ __global__ void ib_write_kernel(GridParams gp, real* __restrict__ U, real* __res
 // ELMM updates these points one after another in place, and a few stencils read
 // other such points. The points are grouped in dependency levels (host side), so
 // that processing the levels in order reproduces the sequential loop. One block.
-__global__ void ib_viscosity_kernel(real* __restrict__ nu, ObstacleDev ob, const StepState* st) {
+// With `tdiff` (ComputeTDiff runs after this in ELMM, then BoundViscosity(TDiff)), the
+// diffusivity of these cells follows from the new viscosity, with its ghost images.
+__global__ void ib_viscosity_kernel(GridParams gp, PhysicsParams pp, real* __restrict__ nu, real* __restrict__ tdiff,
+                                    ObstacleDev ob, const StepState* st) {
   if (!st->active) return;
   for (int l = 0; l < ob.n_scalfl_levels; ++l) {
     const int b = ob.scalfl_off[l], e = ob.scalfl_off[l + 1];
@@ -70,6 +73,13 @@ __global__ void ib_viscosity_kernel(real* __restrict__ nu, ObstacleDev ob, const
       nu[p.id] = interpolate(p, nu);
     }
     __syncthreads();
+  }
+  if (!tdiff) return;
+  for (int t = int(threadIdx.x); t < ob.scalfl_off[ob.n_scalfl_levels]; t += int(blockDim.x)) {
+    const IBPointDev p = ob.scalfl[t];
+    const real v = nu[p.id];
+    const real td = pp.nu_mol > 0 ? (v - pp.nu_mol) / pp.pr_sgs + pp.diff_mol : v / pp.pr_sgs;
+    store_with_ghosts(tdiff, gp.L, gp.ghost_nu, p.i, p.j, p.k, td);
   }
 }
 
@@ -91,8 +101,8 @@ __device__ __forceinline__ void local_velocity(const Layout& L, const real* __re
   }
 }
 
-// ComputeUVWFluxesWM (smooth or rough walls, no buoyancy): u* from the velocity
-// tangential to the wall (vel_and_dist) and the signed flux of the component.
+// ComputeUVWFluxesWM: u* from the velocity tangential to the wall (vel_and_dist)
+// and the signed flux of the component; for cells (comp 3), ComputeViscsWM's u*.
 __global__ void wall_points_kernel(GridParams gp, PhysicsParams pp, const real* __restrict__ U,
                                    const real* __restrict__ V, const real* __restrict__ W, ObstacleDev ob,
                                    const StepState* st) {
@@ -101,7 +111,14 @@ __global__ void wall_points_kernel(GridParams gp, PhysicsParams pp, const real* 
   if (t >= ob.n_wall) return;
   const WallPointDev w = ob.wall[t];
   real vel[3];
-  local_velocity(gp.L, U, V, W, w.comp, w.i, w.j, w.k, vel);
+  if (w.comp < 3) {
+    local_velocity(gp.L, U, V, W, w.comp, w.i, w.j, w.k, vel);
+  } else {  // a cell (ComputeViscsWM)
+    const Layout& L = gp.L;
+    vel[0] = (U[L(w.i, w.j, w.k)] + U[L(w.i - 1, w.j, w.k)]) / real(2);
+    vel[1] = (V[L(w.i, w.j, w.k)] + V[L(w.i, w.j - 1, w.k)]) / real(2);
+    vel[2] = (W[L(w.i, w.j, w.k)] + W[L(w.i, w.j, w.k - 1)]) / real(2);
+  }
   const real d0 = w.dist[0], d1 = w.dist[1], d2 = w.dist[2];
   const real dist = sqrt(d0 * d0 + d1 * d1 + d2 * d2);
   const real dot = (vel[0] * d0 + vel[1] * d1) + vel[2] * d2;
@@ -111,8 +128,12 @@ __global__ void wall_points_kernel(GridParams gp, PhysicsParams pp, const real* 
   WallSide side;
   side.dist = dist;
   side.z0 = w.z0;
-  side.tflux = 0;
-  side.mo = false;
+  side.tflux = w.tflux;
+  side.mo = pp.buoyancy > 0 && w.tflux > 0;
+  if (w.comp == 3) {  // scalar wall point: u* only
+    ob.wall_ustar[t] = wm_ustar_scalar(ob.wall_ustar[t], mag, side, pp.nu_mol, pp.temperature_ref, fabs(d2) / dist);
+    return;
+  }
   real us = wm_ustar_uvw(ob.wall_ustar[t], mag, side, pp.nu_mol, pp.temperature_ref, pp.grav_acc);
   ob.wall_ustar[t] = us;
   const real eps = sqrt(sizeof(real) == 4 ? real(FLT_EPSILON) : real(DBL_EPSILON));
@@ -144,9 +165,10 @@ void launch_ib_apply(const GridParams& gp, Vel u, const ObstacleDev& ob, bool gh
   CUDA_CHECK_LAUNCH();
 }
 
-void launch_ib_viscosity(const GridParams&, real* nu, const ObstacleDev& ob, const StepState* st, cudaStream_t s) {
+void launch_ib_viscosity(const GridParams& gp, const PhysicsParams& pp, real* nu, real* tdiff, const ObstacleDev& ob,
+                         const StepState* st, cudaStream_t s) {
   if (ob.n_scalfl_levels == 0) return;
-  ib_viscosity_kernel<<<1, 1024, 0, s>>>(nu, ob, st);
+  ib_viscosity_kernel<<<1, 1024, 0, s>>>(gp, pp, nu, tdiff, ob, st);
   CUDA_CHECK_LAUNCH();
 }
 

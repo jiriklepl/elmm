@@ -166,10 +166,9 @@ __global__ void stage_prologue_kernel(GridParams gp, PhysicsParams pp, const rea
       if (in) {
         const real v = subgrid_viscosity<Sgs>(gp, pp, U, V, W, i, j, k);
         store_with_ghosts(nu, L, gp.ghost_nu, i, j, k, v);
-        // ComputeTDiff (constPr_sgs = 0.6, a single-precision literal); BoundViscosity(TDiff)
+        // ComputeTDiff (or the diffusivity SGS_Sigma_stability sets itself); BoundViscosity(TDiff)
         if (tdiff) {
-          const real pr_sgs = real(0.6f);
-          const real td = pp.nu_mol > 0 ? (v - pp.nu_mol) / pr_sgs + pp.diff_mol : v / pr_sgs;
+          const real td = pp.nu_mol > 0 ? (v - pp.nu_mol) / pp.pr_sgs + pp.diff_mol : v / pp.pr_sgs;
           store_with_ghosts(tdiff, L, gp.ghost_nu, i, j, k, td);
         }
       }
@@ -519,7 +518,9 @@ void launch_stage_prologue(const GridParams& gp, const PhysicsParams& pp, CVel u
     case 1: prologue_adv<1>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     case 2: prologue_adv<2>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     case 3: prologue_adv<3>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
+    case 4: prologue_adv<4>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     case 5: prologue_adv<5>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
+    case 6: prologue_adv<6>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     default: throw std::runtime_error("unsupported subgrid model");
   }
   CUDA_CHECK_LAUNCH();
@@ -546,10 +547,15 @@ void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const Moment
   const dim3 b(32, 8, 1), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), 3 * gp.nz);
   const bool prof = pp.pr_grad_profile_x || pp.pr_grad_profile_y;
   auto launch = [&](auto kernel) { kernel<<<g, b, 0, s>>>(gp, pp, p, stage, st, a.wm.nxy); };
-  if (ob) {  // obstacles: all wall-model points are general ones; scalars are rejected (no buoyancy)
-    if (pp.buoyancy) throw std::runtime_error("buoyancy with obstacles is not supported");
-    if (prof) launch(momentum_kernel<0, true, false, true>);
-    else launch(momentum_kernel<0, false, false, true>);
+  if (ob) {  // obstacles or general walls: all wall-model points are general ones
+    switch (pp.buoyancy * 2 + int(prof)) {
+      case 0: launch(momentum_kernel<0, false, false, true>); break;
+      case 1: launch(momentum_kernel<0, true, false, true>); break;
+      case 2: launch(momentum_kernel<1, false, false, true>); break;
+      case 3: launch(momentum_kernel<1, true, false, true>); break;
+      case 4: launch(momentum_kernel<2, false, false, true>); break;
+      default: launch(momentum_kernel<2, true, false, true>); break;
+    }
   } else if (gp.wm_south || gp.wm_north) {  // y walls are rejected with scalars, so no buoyancy here
     if (pp.buoyancy) throw std::runtime_error("buoyancy with walls in y is not supported");
     if (prof) launch(momentum_kernel<0, true, true, false>);

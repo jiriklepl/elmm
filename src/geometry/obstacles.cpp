@@ -153,6 +153,8 @@ class Builder {
     for (int comp = 0; comp < 3; ++comp) wall_points_bodies(comp, s.wall);
     for (int comp = 0; comp < 3; ++comp) wall_points_domain(comp, s.wall);
     for (int comp = 0; comp < 3; ++comp) nulled_points(comp, s.nulled[comp]);
+    scalar_wall_points(s.scalar_wall);
+    scalar_masks(s.scalar_mask);
     return s;
   }
 
@@ -496,7 +498,7 @@ class Builder {
     const Coord1D &X = *cg.x, &Y = *cg.y, &Z = *cg.z;
     const GridParams& p = g_.p;
     const int nx = cg.n[0], ny = cg.n[1], nz = cg.n[2];
-    auto add = [&](int dir, int i, int j, int k, real dx, real dy, real dz, real z0) {
+    auto add = [&](int dir, int i, int j, int k, real dx, real dy, real dz, real z0, real tflux = 0) {
       WallPoint w;
       w.comp = comp;
       w.dir = dir;
@@ -507,8 +509,13 @@ class Builder {
       w.dist[1] = dy;
       w.dist[2] = dz;
       w.z0 = z0;
+      w.tflux = tflux;
       out.push_back(w);
     };
+    // surface temperature flux of the bottom and top points (constant-flux condition)
+    const int cf = int(BcType::ConstFlux);
+    const real tf_b = c_.temperature.btype[Bottom] == cf ? c_.temperature.side[Bottom] : real(0);
+    const real tf_t = c_.temperature.btype[Top] == cf ? -c_.temperature.side[Top] : real(0);
     const auto noslip = [&](int side) { return c_.btype[side] == BcType::Noslip; };
     if (noslip(West))
       for (int k = 1; k <= nz; ++k)
@@ -531,12 +538,153 @@ class Builder {
     if (noslip(Bottom))
       for (int j = 1; j <= ny; ++j)
         for (int i = 1; i <= nx; ++i)
-          if (T(comp, i, j, 1) == 0 && T(comp, i, j, 0) <= 0) add(kMinusZ, i, j, 1, 0, 0, g_.zW(0) - Z(1), c_.z0_side[Bottom]);
+          if (T(comp, i, j, 1) == 0 && T(comp, i, j, 0) <= 0)
+            add(kMinusZ, i, j, 1, 0, 0, g_.zW(0) - Z(1), c_.z0_side[Bottom], tf_b);
     if (noslip(Top))
       for (int j = 1; j <= ny; ++j)
         for (int i = 1; i <= nx; ++i)
           if (T(comp, i, j, nz) == 0 && T(comp, i, j, nz + 1) <= 0)
-            add(kPlusZ, i, j, nz, 0, 0, g_.zW(p.Wn[2] + 1) - Z(nz), c_.z0_side[Top]);
+            add(kPlusZ, i, j, nz, 0, 0, g_.zW(p.Wn[2] + 1) - Z(nz), c_.z0_side[Top], tf_t);
+  }
+
+  // GetSolidBodiesWM, GetOutsideBoundariesWM_Pr, RemoveDuplicateWMPoints, ComputeAreaFactor
+  void scalar_wall_points(std::vector<ScalarWallPoint>& out) {
+    if (c_.wallmodeltype == 0) return;
+    const GridParams& p = g_.p;
+    const Coord1D &xPr = g_.xPr, &yPr = g_.yPr, &zPr = g_.zPr;
+    std::vector<ScalarWallPoint> pts;
+    // fluid cells with a solid 6-neighbour: the wall is the closest point of the nearest body
+    static const int nbr[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    for (int k = 1; k <= p.nz; ++k)
+      for (int j = 1; j <= p.ny; ++j)
+        for (int i = 1; i <= p.nx; ++i) {
+          if (T(3, i, j, k) > 0) continue;
+          real dist = std::numeric_limits<real>::max();
+          int nb = 0;
+          real xn = 0, yn = 0, zn = 0;  // of the last query, as in ELMM
+          for (const auto& d : nbr) {
+            const int t = T(3, i + d[0], j + d[1], k + d[2]);
+            if (t > 0 && t != nb) {
+              body(t).closest(xn, yn, zn, xPr(i), yPr(j), zPr(k));
+              const real dd = norm3(xn - xPr(i), yn - yPr(j), zn - zPr(k));
+              if (dd < dist) {
+                dist = dd;
+                nb = t;
+              }
+            }
+          }
+          if (nb == 0) continue;
+          ScalarWallPoint w;
+          w.i = i;
+          w.j = j;
+          w.k = k;
+          w.dist[0] = xn - xPr(i);
+          w.dist[1] = yn - yPr(j);
+          w.dist[2] = zn - zPr(k);
+          const real dl = norm3(w.dist[0], w.dist[1], w.dist[2]);
+          if (dl == 0) throw std::runtime_error("zero distance WM point");
+          if (dl < std::pow(p.dx * p.dy * p.dz, real(1) / real(3)) / real(20))
+            throw std::runtime_error("Error, WM point is too close to the wall!");
+          pts.push_back(w);  // smooth, no surface fluxes (obstacles.conf gives none)
+        }
+    // domain walls, where the cell is plain fluid (type 0). ELMM fills one template
+    // point side after side, so a flux that a side does not set keeps its last value.
+    ScalarWallPoint tpl;
+    auto add = [&](int i, int j, int k, real dx, real dy, real dz, real z0) {
+      tpl.i = i;
+      tpl.j = j;
+      tpl.k = k;
+      tpl.dist[0] = dx;
+      tpl.dist[1] = dy;
+      tpl.dist[2] = dz;
+      tpl.z0 = z0;
+      pts.push_back(tpl);
+    };
+    const auto noslip = [&](int side) { return c_.btype[side] == BcType::Noslip; };
+    const int cf = int(BcType::ConstFlux);
+    if (noslip(West))
+      for (int k = 1; k <= p.nz; ++k)
+        for (int j = 1; j <= p.ny; ++j)
+          if (T(3, 1, j, k) == 0) add(1, j, k, g_.xU(0) - xPr(1), 0, 0, c_.z0_side[West]);
+    if (noslip(East))
+      for (int k = 1; k <= p.nz; ++k)
+        for (int j = 1; j <= p.ny; ++j)
+          if (T(3, p.nx, j, k) == 0) add(p.nx, j, k, g_.xU(p.Un[0] + 1) - xPr(p.nx), 0, 0, c_.z0_side[East]);
+    if (noslip(South))
+      for (int k = 1; k <= p.nz; ++k)
+        for (int i = 1; i <= p.nx; ++i)
+          if (T(3, i, 1, k) == 0) add(i, 1, k, 0, g_.yV(0) - yPr(1), 0, c_.z0_side[South]);
+    if (noslip(North))
+      for (int k = 1; k <= p.nz; ++k)
+        for (int i = 1; i <= p.nx; ++i)
+          if (T(3, i, p.ny, k) == 0) add(i, p.ny, k, 0, g_.yV(p.Vn[1] + 1) - yPr(p.ny), 0, c_.z0_side[North]);
+    if (noslip(Bottom)) {
+      tpl.tflux = c_.temperature.btype[Bottom] == cf ? c_.temperature.side[Bottom] : real(0);
+      tpl.mflux = c_.moisture.btype[Bottom] == cf ? c_.moisture.side[Bottom] : real(0);
+      for (int j = 1; j <= p.ny; ++j)
+        for (int i = 1; i <= p.nx; ++i)
+          if (T(3, i, j, 1) == 0) add(i, j, 1, 0, 0, g_.zW(0) - zPr(1), c_.z0_side[Bottom]);
+    }
+    if (noslip(Top)) {
+      tpl.tflux = c_.temperature.btype[Top] == cf ? -c_.temperature.side[Top] : real(0);
+      if (c_.moisture.btype[Top] == cf) tpl.mflux = -c_.moisture.side[Top];  // else: the bottom value stays
+      for (int j = 1; j <= p.ny; ++j)
+        for (int i = 1; i <= p.nx; ++i)
+          if (T(3, i, j, p.nz) == 0) add(i, j, p.nz, 0, 0, g_.zW(p.Wn[2] + 1) - zPr(p.nz), c_.z0_side[Top]);
+    }
+    // RemoveDuplicateWMPoints: by cell, then by distance; of equal ones the first in the list
+    // (glibc's qsort is a stable merge sort here)
+    auto cell = [&](const ScalarWallPoint& w) {
+      return long(w.i) + long(w.j - 1) * p.nx + long(w.k - 1) * p.nx * p.ny;
+    };
+    auto d2 = [](const ScalarWallPoint& w) {
+      return w.dist[0] * w.dist[0] + w.dist[1] * w.dist[1] + w.dist[2] * w.dist[2];
+    };
+    std::stable_sort(pts.begin(), pts.end(), [&](const ScalarWallPoint& a, const ScalarWallPoint& b) {
+      return cell(a) != cell(b) ? cell(a) < cell(b) : d2(a) < d2(b);
+    });
+    for (std::size_t q = 0; q < pts.size(); ++q)
+      if (q == 0 || cell(pts[q]) != cell(pts[q - 1])) out.push_back(pts[q]);
+    // ComputeAreaFactor
+    for (ScalarWallPoint& w : out) {
+      w.area_factor = 0;
+      if (w.dist[0] == 0 && w.dist[1] == 0 && w.dist[2] == 0) continue;
+      const real V = p.dx * p.dy * p.dz;
+      const real nrm = norm3(w.dist[0], w.dist[1], w.dist[2]);
+      const real o1 = std::abs(-w.dist[0] / nrm), o2 = std::abs(-w.dist[1] / nrm), o3 = std::abs(-w.dist[2] / nrm);
+      real o, d;
+      if (o1 > o2 && o1 > o3) {
+        o = o1;
+        d = std::sqrt(p.dy * p.dz);
+      } else if (o2 > o1 && o2 > o3) {
+        o = o2;
+        d = std::sqrt(p.dx * p.dz);
+      } else {
+        o = o3;
+        d = std::sqrt(p.dx * p.dy);
+      }
+      const real l = d / o;
+      w.area_factor = (d * l) / V;
+    }
+  }
+
+  // InitWMMasks (scalar part) and the solid flag
+  void scalar_masks(std::vector<unsigned char>& mask) {
+    const GridParams& p = g_.p;
+    mask.assign(std::size_t(L_.size), 0);
+    static const int nb[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+    for (int k = 0; k <= p.nz + 1; ++k)
+      for (int j = 0; j <= p.ny + 1; ++j)
+        for (int i = 0; i <= p.nx + 1; ++i) {
+          const bool solid = T(3, i, j, k) > 0;
+          unsigned m = solid ? 64u : 0u;
+          for (int d = 0; d < 6; ++d) {
+            const bool ns = T(3, i + nb[d][0], j + nb[d][1], k + nb[d][2]) > 0;
+            // without a wall model ELMM's masks stay open everywhere
+            if (c_.wallmodeltype == 0 || ns == solid) m |= 1u << d;
+          }
+          mask[std::size_t(L_(i, j, k))] = static_cast<unsigned char>(m);
+        }
   }
 
   // SetNullifiedPoints: solid points whose six neighbours are all solid
@@ -565,5 +713,29 @@ class Builder {
 }  // namespace
 
 ObstacleSetup build_obstacles(const Config& c, const HostGrid& g) { return Builder(c, g).run(); }
+
+void dump_obstacles(const ObstacleSetup& s, const std::string& file) {
+  std::FILE* f = std::fopen(file.c_str(), "w");
+  if (!f) throw std::runtime_error("cannot write " + file);
+  std::fprintf(f, "IB %8zu%8zu%8zu\n", s.ib[0].size(), s.ib[1].size(), s.ib[2].size());
+  const char* tag[4] = {"U", "V", "W", "S"};
+  for (int c = 0; c < 4; ++c)
+    for (const InterpStencil& p : c < 3 ? s.ib[c] : s.scalfl) {
+      std::fprintf(f, "%s%6d%6d%6d%6d%6d", tag[c], p.i, p.j, p.k, p.n, 0);
+      for (int m = 0; m < p.n; ++m) std::fprintf(f, "%5d%5d%5d%25.16E", p.pi[m], p.pj[m], p.pk[m], double(p.coef[m]));
+      std::fprintf(f, "\n");
+    }
+  for (const ScalarWallPoint& w : s.scalar_wall)
+    std::fprintf(f, "P%6d%6d%6d%25.16E%25.16E%25.16E%25.16E%25.16E%25.16E%25.16E\n", w.i, w.j, w.k, double(w.dist[0]),
+                 double(w.dist[1]), double(w.dist[2]), double(w.z0), double(w.tflux), double(w.mflux),
+                 double(w.area_factor));
+  for (int c = 0; c < 3; ++c)
+    for (int d = 0; d < 6; ++d)
+      for (const WallPoint& w : s.wall)
+        if (w.comp == c && w.dir == d)
+          std::fprintf(f, "M%6d%6d%6d%6d%6d%25.16E%25.16E%25.16E%25.16E\n", c + 1, d + 1, w.i, w.j, w.k,
+                       double(w.dist[0]), double(w.dist[1]), double(w.dist[2]), double(w.z0));
+  std::fclose(f);
+}
 
 }  // namespace elmm
