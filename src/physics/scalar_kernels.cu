@@ -4,6 +4,8 @@
 //   al. 1995), diffusion (scalar_diffusion.f90 ScalarDiffusion_nobranch), the
 //   surface fluxes of the wall-model points and the low-storage RK3 update.
 
+#include <algorithm>
+
 #include "core/cuda_utils.hpp"
 #include "physics/kernels.hpp"
 #include "physics/kappa.hpp"
@@ -116,87 +118,213 @@ __global__ void scalar_bounds_kernel(GridParams gp, ScalarOne sc, const real* __
   }
 }
 
-// Sum of the advective z fluxes over the block, added to the profile of the
-// scalar (face k; the first level also adds the bottom face 0). Called by all
-// threads of the block.
-__device__ void scalar_flux_profile(real* prof, int k, real fzp, real fzm) {
-  const real sp = block_reduce_sum(fzp);
-  const real sm = k == 1 ? block_reduce_sum(fzm) : real(0);
-  if (threadIdx.x == 0 && threadIdx.y == 0) {
-    atomicAdd(&prof[k], sp);
-    if (k == 1) atomicAdd(&prof[0], sm);
+// Tendency and RK3 update of N scalars, with every face flux evaluated once. A block is a
+// tile of kTileX-1 by kTileY cells that marches through kSlab levels:
+//   x: every thread evaluates the flux through its +x face and leaves it in shared memory
+//      for its neighbour; the first thread of a row owns no cell, only the face behind the tile;
+//   y: the same, the first row (one warp) also evaluates its -y face;
+//   z: the flux through the upper face and the values along z stay in registers for the
+//      next level.
+// The kernel is bound by its memory traffic, not by the limiter arithmetic, so the scalars
+// of a launch share the reads of the velocity and of the diffusivity.
+// The terms are added in the order of the cell-wise form (ELMM's), so the results are the same.
+constexpr int kTileX = 32, kTileY = 8, kSlab = 16, kMaxScalarsPerLaunch = 4;
+
+struct ScalarUpd {  // what the update needs of one scalar
+  const real* in;
+  real* out;
+  real* tend;
+  const real* area_source;
+  real* flux_profile;
+  real bottom_flux, top_flux;
+  bool bottom_wall, top_wall;
+};
+template <int N>
+struct ScalarSet {
+  ScalarUpd s[N];
+};
+
+template <int N, bool Prof, bool Diff>
+__global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, const real* __restrict__ V,
+                                     const real* __restrict__ W, ScalarSet<N> set, const real* __restrict__ D,
+                                     int stage, const StepState* st) {
+  if (!st->active) return;
+  __shared__ real sfx[2][N][kTileY][kTileX], sfy[2][N][kTileY][kTileX];
+  const int tx = threadIdx.x, ty = threadIdx.y;
+  const int i = blockIdx.x * (kTileX - 1) + tx;
+  const int j = blockIdx.y * kTileY + ty + 1;
+  const int k0 = blockIdx.z * kSlab + 1;
+  const int k1 = min(k0 + kSlab - 1, gp.nz);
+  const bool in = i <= gp.nx && j <= gp.ny;
+  const bool cell = in && tx > 0;
+  const Layout& L = gp.L;
+  const int sj = L.sj, sk = L.sk;
+  const real Ax = real(1) / gp.dx, Ay = real(1) / gp.dy, Az = real(1) / gp.dz;
+  const real Dx = real(1) / (real(2) * gp.dx * gp.dx), Dy = real(1) / (real(2) * gp.dy * gp.dy),
+             Dz = real(1) / (real(2) * gp.dz * gp.dz);
+  const real dt = st->dt;
+
+  int id = L(i, j, k0);
+  real zm1[N], c[N], zp1[N], zp2[N], fzm[N];
+#pragma unroll
+  for (int n = 0; n < N; ++n) {
+    zm1[n] = c[n] = zp1[n] = zp2[n] = fzm[n] = 0;
+    if (cell) {
+      const real* __restrict__ S = set.s[n].in;
+      zm1[n] = S[id - sk];
+      c[n] = S[id];
+      zp1[n] = S[id + sk];
+      zp2[n] = S[id + 2 * sk];
+      fzm[n] = kappa_flux(W[id - sk], S[id - 2 * sk], zm1[n], c[n], zp1[n]);
+    }
+  }
+  for (int k = k0; k <= k1; ++k, id += sk) {
+    const int p = k & 1;  // the neighbours may still read the buffer of the previous level
+    real xm1[N], xp1[N], ym1[N], yp1[N], fxp[N], fyp[N], fym[N], fzp[N];
+    // KappaScalar
+    real uu = 0, vv = 0, ww = 0, vm = 0;
+    if (in) uu = U[id];
+    if (cell) {
+      vv = V[id];
+      ww = W[id];
+      if (ty == 0) vm = V[id - sj];
+    }
+#pragma unroll
+    for (int n = 0; n < N; ++n) {
+      xm1[n] = xp1[n] = ym1[n] = yp1[n] = fxp[n] = fyp[n] = fym[n] = fzp[n] = 0;
+      if (in) {
+        const real* __restrict__ S = set.s[n].in;
+        if (!cell) c[n] = S[id];
+        xm1[n] = S[id - 1];
+        xp1[n] = S[id + 1];
+        fxp[n] = kappa_flux(uu, xm1[n], c[n], xp1[n], S[id + 2]);
+        sfx[p][n][ty][tx] = fxp[n];
+        if (cell) {
+          ym1[n] = S[id - sj];
+          yp1[n] = S[id + sj];
+          fyp[n] = kappa_flux(vv, ym1[n], c[n], yp1[n], S[id + 2 * sj]);
+          sfy[p][n][ty][tx] = fyp[n];
+          if (ty == 0) fym[n] = kappa_flux(vm, S[id - 2 * sj], ym1[n], c[n], yp1[n]);
+          fzp[n] = kappa_flux(ww, zm1[n], c[n], zp1[n], zp2[n]);
+        }
+      }
+    }
+    __syncthreads();
+    if (cell) {
+      real d0 = 0, dxp = 0, dxm = 0, dyp = 0, dym = 0, dzp = 0, dzm = 0;
+      if constexpr (Diff) {
+        d0 = D[id];
+        dxp = D[id + 1] + d0;
+        dxm = d0 + D[id - 1];
+        dyp = D[id + sj] + d0;
+        dym = d0 + D[id - sj];
+        dzp = D[id + sk] + d0;
+        dzm = d0 + D[id - sk];
+      }
+      // DivergenceWM (from the stage velocity), for the cells with a wall-model point
+      real div = 0;
+      if (k == 1 || k == gp.nz) {
+        div = div + uu / gp.dx;
+        div = div - U[id - 1] / gp.dx;
+        div = div + vv / gp.dy;
+        div = div - V[id - sj] / gp.dy;
+        div = div + ww / gp.dz;
+        div = div - W[id - sk] / gp.dz;
+      }
+#pragma unroll
+      for (int n = 0; n < N; ++n) {
+        const ScalarUpd& sc = set.s[n];
+        const real fxm = sfx[p][n][ty][tx - 1];
+        if (ty > 0) fym[n] = sfy[p][n][ty - 1][tx];
+        real a = 0;  // x faces, then y faces, then z faces (odd/even passes in z)
+        a = a + Ax * fxm;
+        a = a - Ax * fxp[n];
+        a = a + Ay * fym[n];
+        a = a - Ay * fyp[n];
+        if (k % 2 == 0) a = (a - Az * fzp[n]) + Az * fzm[n];  // face k is in the first (even) pass
+        else a = (a + Az * fzm[n]) - Az * fzp[n];
+
+        // ScalarDiffusion_nobranch
+        if constexpr (Diff) {
+          a = a + dxp * (xp1[n] - c[n]) * Dx;
+          a = a - dxm * (c[n] - xm1[n]) * Dx;
+          a = a + dyp * (yp1[n] - c[n]) * Dy;
+          a = a - dym * (c[n] - ym1[n]) * Dy;
+          a = a + dzp * (zp1[n] - c[n]) * Dz;
+          a = a - dzm * (c[n] - zm1[n]) * Dz;
+        }
+
+        // ScalarVolumeSources: area sources in the first fluid cell above the floor
+        if (k == 1 && sc.area_source) a = a + sc.area_source[(i - 1) + (j - 1) * gp.nx];
+
+        // TemperatureExtra / MoistureExtra / ScalarExtra: surface flux of the wall-model
+        // points and the divergence correction
+        const bool wall = k == 1 ? sc.bottom_wall : (k == gp.nz && sc.top_wall);
+        if (wall) {
+          a = a + (k == 1 ? sc.bottom_flux : sc.top_flux);
+          a = a + div * c[n];
+        }
+
+        // RK3: Array2 = rho*dt*adv_old (stage > 1) + beta*dt*adv; Array = Array + Array2
+        real s2 = stage > 1 ? sc.tend[id] * (rk_rho(stage) * dt) : real(0);
+        s2 = s2 + a * (rk_beta(stage) * dt);
+        if (stage < 3) sc.tend[id] = a;
+        sc.out[id] = c[n] + s2;
+      }
+    }
+    // temperature_flux_profile of the last stage: face k from every cell, face 0 from the
+    // first level. All threads of the block take part in the sums.
+    if constexpr (Prof) {
+#pragma unroll
+      for (int n = 0; n < N; ++n) {
+        real* prof = set.s[n].flux_profile;
+        if (!prof) continue;
+        const real sp = block_reduce_sum(cell ? fzp[n] : real(0));
+        const real sm = k == 1 ? block_reduce_sum(cell ? fzm[n] : real(0)) : real(0);
+        if (tx == 0 && ty == 0) {
+          atomicAdd(&prof[k], sp);
+          if (k == 1) atomicAdd(&prof[0], sm);
+        }
+      }
+    }
+    if (cell) {
+#pragma unroll
+      for (int n = 0; n < N; ++n) {
+        zm1[n] = c[n];
+        c[n] = zp1[n];
+        zp1[n] = zp2[n];
+        if (k < k1) zp2[n] = set.s[n].in[id + 3 * sk];
+        fzm[n] = fzp[n];
+      }
+    }
   }
 }
 
-// One scalar at one interior cell: tendency and RK3 update.
-__global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, const real* __restrict__ V,
-                                     const real* __restrict__ W, ScalarOne sc, const real* __restrict__ tdiff,
-                                     int stage, const StepState* st) {
-  if (!st->active) return;
-  const int k = blockIdx.z + 1;
-  const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
-  const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
-  const bool profile = sc.spec.flux_profile && stage == 3;
-  if (i > gp.nx || j > gp.ny) {
-    if (profile) scalar_flux_profile(sc.spec.flux_profile, k, real(0), real(0));
-    return;
+template <int N>
+void launch_scalar_group(const GridParams& gp, CVel u, const ScalarFields& sf, int first, int stage,
+                         const StepState* st, cudaStream_t s) {
+  ScalarSet<N> set;
+  bool prof = false;
+  for (int n = 0; n < N; ++n) {
+    const ScalarSpec& sp = sf.spec[std::size_t(first + n)];
+    ScalarUpd& d = set.s[n];
+    d.in = sf.in[std::size_t(first + n)];
+    d.out = sf.out[std::size_t(first + n)];
+    d.tend = sf.tend[std::size_t(first + n)];
+    d.area_source = sp.area_source;
+    d.flux_profile = stage == 3 ? sp.flux_profile : nullptr;
+    d.bottom_flux = sp.bottom.wall_flux;
+    d.top_flux = sp.top.wall_flux;
+    d.bottom_wall = sp.bottom.wall_points;
+    d.top_wall = sp.top.wall_points;
+    prof |= d.flux_profile != nullptr;
   }
-  const Layout& L = gp.L;
-  const Acc S(sc.in, L, i, j, k), u(U, L, i, j, k), v(V, L, i, j, k), w(W, L, i, j, k);
-  const real Ax = real(1) / gp.dx, Ay = real(1) / gp.dy, Az = real(1) / gp.dz;
-
-  // KappaScalar: x faces, then y faces, then z faces (odd/even passes in z)
-  real a = 0;
-  a = a + Ax * kappa_flux(u(i - 1, j, k), S(i - 2, j, k), S(i - 1, j, k), S(i, j, k), S(i + 1, j, k));
-  a = a - Ax * kappa_flux(u(i, j, k), S(i - 1, j, k), S(i, j, k), S(i + 1, j, k), S(i + 2, j, k));
-  a = a + Ay * kappa_flux(v(i, j - 1, k), S(i, j - 2, k), S(i, j - 1, k), S(i, j, k), S(i, j + 1, k));
-  a = a - Ay * kappa_flux(v(i, j, k), S(i, j - 1, k), S(i, j, k), S(i, j + 1, k), S(i, j + 2, k));
-  const real fzm = kappa_flux(w(i, j, k - 1), S(i, j, k - 2), S(i, j, k - 1), S(i, j, k), S(i, j, k + 1));
-  const real fzp = kappa_flux(w(i, j, k), S(i, j, k - 1), S(i, j, k), S(i, j, k + 1), S(i, j, k + 2));
-  if (k % 2 == 0) a = (a - Az * fzp) + Az * fzm;  // face k is in the first (even) pass
-  else a = (a + Az * fzm) - Az * fzp;
-  // temperature_flux_profile of the last stage: face k from every cell, face 0 from the first level
-  if (profile) scalar_flux_profile(sc.spec.flux_profile, k, fzp, fzm);
-
-  // ScalarDiffusion_nobranch
-  if (tdiff) {
-    const Acc D(tdiff, L, i, j, k);
-    const real Dx = real(1) / (real(2) * gp.dx * gp.dx), Dy = real(1) / (real(2) * gp.dy * gp.dy),
-               Dz = real(1) / (real(2) * gp.dz * gp.dz);
-    const real s0 = S(i, j, k), d0 = D(i, j, k);
-    a = a + (D(i + 1, j, k) + d0) * (S(i + 1, j, k) - s0) * Dx;
-    a = a - (d0 + D(i - 1, j, k)) * (s0 - S(i - 1, j, k)) * Dx;
-    a = a + (D(i, j + 1, k) + d0) * (S(i, j + 1, k) - s0) * Dy;
-    a = a - (d0 + D(i, j - 1, k)) * (s0 - S(i, j - 1, k)) * Dy;
-    a = a + (D(i, j, k + 1) + d0) * (S(i, j, k + 1) - s0) * Dz;
-    a = a - (d0 + D(i, j, k - 1)) * (s0 - S(i, j, k - 1)) * Dz;
-  }
-
-  // ScalarVolumeSources: area sources in the first fluid cell above the floor
-  if (k == 1 && sc.spec.area_source) a = a + sc.spec.area_source[(i - 1) + (j - 1) * gp.nx];
-
-  // TemperatureExtra / MoistureExtra / ScalarExtra: surface flux of the wall-model
-  // points and the divergence correction (DivergenceWM, from the stage velocity)
-  const bool wall = k == 1 ? sc.spec.bottom.wall_points : (k == gp.nz && sc.spec.top.wall_points);
-  if (wall) {
-    a = a + (k == 1 ? sc.spec.bottom.wall_flux : sc.spec.top.wall_flux);
-    real div = 0;
-    div = div + u(i, j, k) / gp.dx;
-    div = div - u(i - 1, j, k) / gp.dx;
-    div = div + v(i, j, k) / gp.dy;
-    div = div - v(i, j - 1, k) / gp.dy;
-    div = div + w(i, j, k) / gp.dz;
-    div = div - w(i, j, k - 1) / gp.dz;
-    a = a + div * S(i, j, k);
-  }
-
-  // RK3: Array2 = rho*dt*adv_old (stage > 1) + beta*dt*adv; Array = Array + Array2
-  const real dt = st->dt;
-  const int id = L(i, j, k);
-  real s2 = stage > 1 ? sc.tend[id] * (rk_rho(stage) * dt) : real(0);
-  s2 = s2 + a * (rk_beta(stage) * dt);
-  if (stage < 3) sc.tend[id] = a;
-  sc.out[id] = S(i, j, k) + s2;
+  const dim3 b(kTileX, kTileY), g(div_up(gp.nx, kTileX - 1), div_up(gp.ny, kTileY), div_up(gp.nz, kSlab));
+  if (prof && sf.tdiff) scalar_update_kernel<N, true, true><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
+  else if (prof) scalar_update_kernel<N, true, false><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
+  else if (sf.tdiff) scalar_update_kernel<N, false, true><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
+  else scalar_update_kernel<N, false, false><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
+  CUDA_CHECK_LAUNCH();
 }
 
 }  // namespace
@@ -211,10 +339,13 @@ void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const St
 
 void launch_scalar_update(const GridParams& gp, const PhysicsParams&, CVel u, const ScalarFields& sf, int stage,
                           const StepState* st, cudaStream_t s) {
-  const dim3 b(32, 8), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), gp.nz);
-  for (int c = 0; c < sf.n; ++c) {
-    scalar_update_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, select_scalar(sf, c), sf.tdiff, stage, st);
-    CUDA_CHECK_LAUNCH();
+  for (int c = 0; c < sf.n;) {
+    const int n = std::min(sf.n - c, kMaxScalarsPerLaunch);
+    if (n == 1) launch_scalar_group<1>(gp, u, sf, c, stage, st, s);
+    else if (n == 2) launch_scalar_group<2>(gp, u, sf, c, stage, st, s);
+    else if (n == 3) launch_scalar_group<3>(gp, u, sf, c, stage, st, s);
+    else launch_scalar_group<4>(gp, u, sf, c, stage, st, s);
+    c += n;
   }
 }
 
