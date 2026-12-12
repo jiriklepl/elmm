@@ -102,6 +102,7 @@ class TextFile {
   void g0(std::initializer_list<real> v) {
     std::string line;
     for (real x : v) line += fortran_g0(x) + "  ";
+    if (!line.empty()) line.resize(line.size() - 2);  // the 2x after the last item moves past the record's end
     std::fprintf(f_, "%s\n", line.c_str());
   }
   void text(const std::string& s) { std::fprintf(f_, "%s\n", s.c_str()); }
@@ -235,9 +236,9 @@ void save_profiles(const Config& c, const HostGrid& g, std::vector<real> sums, c
   {
     TextFile f(path("profother"));
     if (c.enable_buoyancy)
-      f.text("#  z  Ri  Rf  shear  N_BV  u_star  theta_star  L_MO  L_Oz  L_Ko  Prt  Km  Kh  l_mix  ");
+      f.text("#  z  Ri  Rf  shear  N_BV  u_star  theta_star  L_MO  L_Oz  L_Ko  Prt  Km  Kh  l_mix");
     else
-      f.text("#  z  shear  u_star  L_Ko  Km  l_mix  ");
+      f.text("#  z  shear  u_star  L_Ko  Km  l_mix");
     for (int k = 1; k <= nz; ++k) {
       real du, dv, dth = 0;
       if (k == 1) {

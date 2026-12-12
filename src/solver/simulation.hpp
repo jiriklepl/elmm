@@ -114,6 +114,8 @@ class Simulation {
   std::vector<int> prtype_;  // cell types (Prtype) for the ptype outputs, empty without obstacles
   std::vector<int> utype_[3];  // velocity point types (initial conditions)
   DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;
+  DeviceBuffer<real> ob_ib_val_;
+  DeviceBuffer<unsigned char> frame_solid_;
   DeviceBuffer<unsigned char> ob_ib_faces_;
   DeviceBuffer<signed char> ob_adv_type_[3];
   DeviceBuffer<WallPointDev> ob_wall_;

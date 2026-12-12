@@ -283,6 +283,7 @@ Simulation::~Simulation() {
 }
 
 void Simulation::allocate() {
+  if (!cfg_.obstacles.empty()) setup_obstacles();  // also provides the cell types for the frames
   const std::size_t n = std::size_t(gp_.L.size);
   auto alloc = [&](DeviceBuffer<real>& b) {
     b.allocate(n);
@@ -435,25 +436,37 @@ void Simulation::allocate() {
     // Ring capacity = most frames one batch can produce: one per step, and no
     // more than the frame times crossed while time advances by batch * dt_max.
     const auto& fr = cfg_.frames[f];
+    // A run that starts after the first frame times catches up with one frame per step.
     long fcap = opt_.batch + 1;
     if (fr.nframes > 1 && fr.end > fr.start && cfg_.ts.dt_max > 0) {
       const double interval = (fr.end - fr.start) / double(fr.nframes - 1);
-      fcap = std::min<long>(fcap, long(opt_.batch * double(cfg_.ts.dt_max) / interval) + 2);
+      const double behind = std::max(0.0, (cfg_.ts.start_time - fr.start) / interval + 1.0);
+      const double bound = opt_.batch * double(cfg_.ts.dt_max) / interval + 2.0 + behind;
+      if (bound < double(fcap)) fcap = long(bound);
     }
     const std::size_t np = std::size_t(out_->frame_plane_size(f));
     const bool ft = cfg_.enable_buoyancy && fr.flags.temperature, fq = cfg_.enable_moisture && fr.flags.moisture;
-    const int nv = 4 + int(ft) + int(fq);
+    const int ns = out_->frame_scalars(f);
+    const int nv = 4 + ns + int(ft) + int(fq);
     frame_data_.emplace_back(std::size_t(fcap) * nv * np);
     frame_times_.emplace_back(std::size_t(fcap));
     frame_host_.emplace_back(std::size_t(fcap) * nv * np);
     frame_times_host_.emplace_back(std::size_t(fcap));
-    frames_.f[f] = FrameDesc{fr.direction, out_->frame_index(f), int(fcap), nv, ft, fq, frame_data_.back().get(),
-                             frame_times_.back().get()};
+    frames_.f[f] = FrameDesc{fr.direction, out_->frame_index(f), int(fcap), nv, ns, fr.flags.scalars != 1, ft, fq,
+                             frame_data_.back().get(), frame_times_.back().get()};
+  }
+  frames_.temperature_ref = cfg_.temperature_ref;
+  frames_.moisture_ref = cfg_.moisture_ref;
+  if (frames_.n > 0 && !prtype_.empty()) {  // obstacles
+    std::vector<unsigned char> solid(prtype_.size());
+    for (std::size_t q = 0; q < solid.size(); ++q) solid[q] = prtype_[q] > 0;
+    frame_solid_.allocate(solid.size());
+    frame_solid_.upload(solid.data(), solid.size());
+    frames_.solid = frame_solid_.get();
   }
   frames_written_.assign(frames_.n, -1);
   frame_time_log_.assign(frames_.n, {});
   if (profiles_) setup_profiles();
-  if (!cfg_.obstacles.empty()) setup_obstacles();
 }
 
 // Immersed boundaries and wall-model points of the obstacles (GetSolidBodiesBC,
@@ -492,6 +505,8 @@ void Simulation::setup_obstacles() {
     ob_ib_.allocate(ib.size());
     ob_ib_.upload(ib.data(), ib.size());
     ob_.ib = ob_ib_.get();
+    ob_ib_val_.allocate(std::size_t(std::max(ob_.n_ib, 1)));
+    ob_.ib_val = ob_ib_val_.get();
   }
 
   // Viscosity of the scalar IB points: ELMM updates them in list order, in place. A
@@ -536,7 +551,14 @@ void Simulation::setup_obstacles() {
   // IBMassSources: which faces of each cell are forcing points
   {
     std::vector<unsigned char> faces(std::size_t(L.size), 0);
+    // Bound_Q folds the source of the cell behind a periodic side into the first cell (the
+    // face is then the ghost image of the forcing point)
+    const bool per[3] = {cfg_.btype[East] == BcType::Periodic, cfg_.btype[North] == BcType::Periodic,
+                         cfg_.btype[Top] == BcType::Periodic};
     auto mark = [&](int i, int j, int k, unsigned bit) {
+      if (i == gp_.nx + 1 && per[0]) i = 1;
+      if (j == gp_.ny + 1 && per[1]) j = 1;
+      if (k == gp_.nz + 1 && per[2]) k = 1;
       if (i >= 1 && i <= gp_.nx && j >= 1 && j <= gp_.ny && k >= 1 && k <= gp_.nz) faces[std::size_t(L(i, j, k))] |= bit;
     };
     for (const auto& st : os.ib[0]) {
@@ -586,6 +608,32 @@ void Simulation::setup_obstacles() {
       recs[std::size_t(r)].mask |= 1 << w.dir;
       recs[std::size_t(r)].pt[w.dir] = t;
       if (w.comp < 2 && w.k == 1) ground.push_back(t);  // GroundUstarUVW
+    }
+    // MomentumDiffusion_nobranch applies each wall flux to both points of the face: the
+    // point behind the wall (solid) loses the viscous flux as well and gets the opposite
+    // wall flux. Forcing points on a wall read their own ghost images, so their
+    // tendencies matter.
+    {
+      static const int nb[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+      const int* comp_n[3] = {gp_.Un, gp_.Vn, gp_.Wn};
+      for (std::size_t t = 0; t < os.wall.size(); ++t) {
+        const WallPoint& w = os.wall[t];
+        const int i = w.i + nb[w.dir][0], j = w.j + nb[w.dir][1], k = w.k + nb[w.dir][2];
+        const int* n = comp_n[w.comp];
+        if (i < 1 || i > n[0] || j < 1 || j > n[1] || k < 1 || k > n[2]) continue;
+        const int back = w.dir ^ 1;
+        int& r = map[w.comp][std::size_t(L(i, j, k))];
+        if (r < 0) {
+          r = int(recs.size());
+          WallRec rec{};
+          for (int& q : rec.pt) q = -1;
+          recs.push_back(rec);
+        }
+        if (recs[std::size_t(r)].mask & (1 << back))
+          throw std::runtime_error("obstacles: two wall-model points share a face");
+        recs[std::size_t(r)].mask |= 1 << back;
+        recs[std::size_t(r)].pt[back] = int(t);
+      }
     }
     ob_.n_wall = int(wp.size());
     if (!wp.empty()) {
@@ -679,11 +727,17 @@ void Simulation::setup_profiles() {
   const real filter_ratio = cfg_.filtertype == 1 ? real(2) : real(1);
   // Ck = 0.1 is a single-precision literal in StressProfiles
   pb.tke_width = real(0.1f) * (filter_ratio * std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3)));
-  pb.ground_tflux = gp_.wm_bottom ? pp_.wm_tflux_bottom : real(0);
+  // the flux of every bottom wall point, summed in ELMM's order (not n * flux in floating point)
+  const auto ground_sum = [&](real flux) {
+    real sum = 0;
+    if (gp_.wm_bottom)
+      for (long q = 0; q < long(gp_.nx) * gp_.ny; ++q) sum = sum + flux;
+    return sum;
+  };
+  pb.ground_tflux = ground_sum(pp_.wm_tflux_bottom);
   pb.ground_mflux = 0;
-  if (gp_.wm_bottom && cfg_.enable_moisture && cfg_.moisture.btype[Bottom] == int(BcType::ConstFlux))
-    pb.ground_mflux = cfg_.moisture.side[Bottom];
-  pb.n_ground = gp_.wm_bottom ? gp_.nx * gp_.ny : 0;
+  if (cfg_.enable_moisture && cfg_.moisture.btype[Bottom] == int(BcType::ConstFlux))
+    pb.ground_mflux = ground_sum(cfg_.moisture.side[Bottom]);
   pb.n_windows = int(prof_windows_.size());
   if (pb.n_windows) {
     prof_win_.allocate(n * prof_windows_.size());
@@ -782,7 +836,7 @@ void Simulation::initialize() {
   for (int f = 0; f < frames_.n; ++f) {
     const auto& fr = cfg_.frames[f];
     const double interval = fr.nframes > 1 ? (fr.end - fr.start) / double(fr.nframes - 1) : 0.0;
-    const bool due = fr.nframes > 1 ? (t >= fr.start && t <= fr.end + interval) : t >= fr.start;
+    const bool due = fr.nframes > 1 && t >= fr.start && t <= fr.end + interval;  // never with one frame, as in ELMM
     s.frame_trigger[f] = due ? 1 : 0;
     if (due) {
       s.frame_number[f] = 0;
@@ -801,6 +855,7 @@ void Simulation::initialize() {
   launch_end_step(gp_, pr_.get(), wm_, st_.get(), ts_.get(), ts_cap_, frames_, false, stream_, &ob_);
   enqueue_scalar_sums(0, stream_);
   launch_frames(gp_, u, pr_.get(), scalar(0, 0), scalar(0, 1), frames_, st_.get(), stream_);
+  for (int l = 0; l < cfg_.num_scalars; ++l) launch_frame_scalar(gp_, scalar(0, 2 + l), l, frames_, st_.get(), stream_);
   end_of_step_outputs(u, 0, stream_);
   // TMarchRK3, first call: BoundUVW(U, V, W) (IBMomentum follows in run())
   launch_fill_velocity_ghosts(gp_, u, stream_);
@@ -913,7 +968,9 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
       mark("scalars");
     }
     if (ob_.enabled) {
-      launch_ib_apply(gp_, out, ob_, false, st, s);  // IBMomentum(U2), BoundUVW(U2)
+      // BoundUVW(U2): the forcing-point stencils may read any ghost layer
+      launch_replicate_ghosts(gp_, out, st, s);
+      launch_ib_apply(gp_, out, ob_, true, st, s);  // IBMomentum(U2), BoundUVW(U2)
       mark("ib_apply");
     }
     // PressureCorrection (with IBMassSources)
@@ -927,7 +984,10 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     std::swap(in, out);  // exchange_alloc(U, U2)
     sc_in = 1 - sc_in;
     if (ob_.enabled) {
-      launch_ib_apply(gp_, in, ob_, true, st, s);  // NullInterior, BoundUVW, IBMomentum, BoundUVW
+      launch_ib_null(gp_, in, ob_, st, s);  // NullInterior, BoundUVW, IBMomentum, BoundUVW
+      launch_replicate_ghosts(gp_, in, st, s);
+      launch_ib_apply(gp_, in, ob_, true, st, s);
+      launch_replicate_ghosts(gp_, in, st, s);
       mark("ib_apply");
     }
   }
@@ -963,6 +1023,7 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     }
   }
   launch_frames(gp_, in, pr_.get(), scalar(sc_in, 0), scalar(sc_in, 1), frames_, st, s);
+  for (int l = 0; l < cfg_.num_scalars; ++l) launch_frame_scalar(gp_, scalar(sc_in, 2 + l), l, frames_, st, s);
   end_of_step_outputs(in, sc_in, s);
   mark("step_end");
 }
@@ -1068,7 +1129,9 @@ void Simulation::drain(bool print) {
 void Simulation::run() {
   // TMarchRK3, first call: IBMomentum(U, V, W) before the first time step (not
   // part of the initial state, which is output when no step is taken)
-  if (ob_.enabled && !st_host_[0].stop && st_host_[0].step == 0) launch_ib_apply(gp_, vel(0), ob_, false, st_.get(), stream_);
+  if (ob_.enabled && !st_host_[0].stop && st_host_[0].step == 0) {
+    launch_ib_apply(gp_, vel(0), ob_, false, st_.get(), stream_);  // no BoundUVW follows in ELMM
+  }
   stream_.sync();
   const auto t0 = Clock::now();
   while (!st_host_[0].stop) {

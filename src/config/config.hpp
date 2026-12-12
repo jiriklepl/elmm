@@ -105,6 +105,7 @@ struct TimeSteppingConfig {
 struct FrameFlags {  // vtkframes.f90 TFrameFlags defaults
   int U = 1, vorticity = 0, Pr = 0, lambda2 = 0;
   int temperature = 1, moisture = 1;
+  int scalars = 1, sumscalars = 0;  // passive scalars one by one, or else their sum
 };
 
 struct FrameDomainConfig {

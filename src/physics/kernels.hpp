@@ -151,6 +151,7 @@ struct ObstacleDev {
   bool enabled = false;
   const IBPointDev* ib = nullptr;  // forcing points of U, V, W, then the nulled interior points
   int n_ib = 0, n_ib_all = 0;
+  real* ib_val = nullptr;  // scratch: the gathered values of the forcing points
   const IBPointDev* scalfl = nullptr;  // viscosity of solid cells next to the fluid, by dependency level
   int n_scalfl_levels = 0;
   int scalfl_off[9] = {};
@@ -169,15 +170,21 @@ struct FrameDesc {
   int direction;  // 1 x, 2 y, 3 z (normal of the slice)
   int index;      // cell index of the slice
   int capacity;   // ring capacity (frames)
-  int nvalues;    // values per point: p, [temperature], [moisture], u, v, w
+  int nvalues;    // values per point: p, [passive scalars or their sum], [temperature], [moisture], u, v, w
+  int nscal;      // passive-scalar planes: one per scalar, or one for their sum
+  bool sum;       // the single passive-scalar plane is the sum of the scalars
   bool temperature, moisture;
-  real* data;     // capacity * nvalues * plane values: p, T, q, then (u,v,w) interleaved
+  real* data;     // capacity * nvalues * plane values: p, scalars, T, q, then (u,v,w) interleaved
   double* times;  // capacity
 };
 
 struct FrameSet {
   int n = 0;
   FrameDesc f[kMaxFrameDomains];
+  // Solid cells (Prtype > 0, nullptr without obstacles): ELMM saves zero velocity and zero
+  // scalars there, and the reference temperature and moisture.
+  const unsigned char* solid = nullptr;
+  real temperature_ref = 0, moisture_ref = 0;
 };
 
 // ---- vertical profiles (vertical_profiles.f90, outputs.f90 BLProfiles,
@@ -195,8 +202,9 @@ struct ProfileBuffers {
   real* cur = nullptr;          // [quantity][level] sums of the current step
   real* adv_flux = nullptr;     // [2][level] advective scalar fluxes (temperature, moisture) of the last stage
   real tke_width = 0;           // Ck * filter width (subgrid TKE estimate)
-  real ground_tflux = 0, ground_mflux = 0;  // fluxes of the bottom wall points
-  int n_ground = 0;             // number of bottom wall points
+  // sums of the temperature and moisture fluxes of the bottom wall points (added one by one,
+  // as in ELMM; constants of the run)
+  real ground_tflux = 0, ground_mflux = 0;
   // time-averaged windows (average_profiles and running_average_profiles)
   int n_windows = 0;
   const double* win_start = nullptr;  // in `real` precision, as ELMM stores them
@@ -270,8 +278,13 @@ void launch_profile_sums(const GridParams& gp, const PhysicsParams& pp, CVel u, 
 void launch_profile_accumulate(const ProfileBuffers& pb, const StepState* st, cudaStream_t s);
 
 // ---- immersed boundaries ------------------------------------------------------
-// IBMomentum (first n points of ob.ib) or NullInterior + IBMomentum (all), with ghosts.
-void launch_ib_apply(const GridParams& gp, Vel u, const ObstacleDev& ob, bool with_nulled, const StepState* st,
+// NullInterior: zero at the solid points that are not forcing points, with the first ghost
+// layer (the points after the first n_ib of ob.ib).
+void launch_ib_null(const GridParams& gp, Vel u, const ObstacleDev& ob, const StepState* st, cudaStream_t s);
+// IBMomentum (the first n_ib points of ob.ib): all values are gathered, then written. The
+// stencils may read ghost cells, which must be complete (launch_replicate_ghosts). With
+// `ghosts` the first ghost layer follows (BoundUVW); ELMM's first call of a run leaves it stale.
+void launch_ib_apply(const GridParams& gp, Vel u, const ObstacleDev& ob, bool ghosts, const StepState* st,
                      cudaStream_t s);
 // Viscosity of the scalar IB points (dynamics.f90, after BoundViscosity; no ghost images).
 void launch_ib_viscosity(const GridParams& gp, real* nu, const ObstacleDev& ob, const StepState* st, cudaStream_t s);
@@ -292,6 +305,9 @@ void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, co
                                 real* pr_avg, real* const scalar_avg[2], const StepState* st, cudaStream_t s);
 void launch_frames(const GridParams& gp, CVel u, const real* pr, const real* temperature, const real* moisture,
                    const FrameSet& frames, const StepState* st, cudaStream_t s);
+// Passive scalar `l` (0-based) of the triggered frames; call in the order of the scalars.
+void launch_frame_scalar(const GridParams& gp, const real* scalar, int l, const FrameSet& frames, const StepState* st,
+                         cudaStream_t s);
 // avg_UU_prime: resolved second moments and the subgrid stresses (with the weight of the step).
 void launch_accumulate_stresses(const GridParams& gp, CVel u, const real* nu, real nu_mol, const StressStats& ss,
                                 const StepState* st, cudaStream_t s);

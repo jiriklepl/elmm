@@ -306,8 +306,9 @@ void read_frames(Config& c, const std::string& file) {
       with_field(fo, "lambda2", [&](auto& f) { flags.lambda2 = int(parse_int(f.value)); });
       with_field(fo, "temperature", [&](auto& f) { flags.temperature = int(parse_int(f.value)); });
       with_field(fo, "moisture", [&](auto& f) { flags.moisture = int(parse_int(f.value)); });
-      for (const char* k : {"scalars", "sumscalars", "liquid_water"})  // nothing to save without scalars / liquid water
-        (void)fo.find(k);
+      with_field(fo, "scalars", [&](auto& f) { flags.scalars = int(parse_int(f.value)); });
+      with_field(fo, "sumscalars", [&](auto& f) { flags.sumscalars = int(parse_int(f.value)); });
+      (void)fo.find("liquid_water");  // nothing to save without liquid water
       for (const char* k : {"temperature_flux", "moisture_flux", "scalar_flux"})
         with_field(fo, k, [&](auto& f) {
           if (parse_int(f.value) != 0) unsupported(std::string("frame flag ") + k);
@@ -328,6 +329,13 @@ void read_frames(Config& c, const std::string& file) {
     if (d.nframes == 0 && interval > 0) {
       d.nframes = long((d.end - d.start) / interval) + 1;
       d.end = d.start + interval * double(d.nframes - 1);
+    }
+    // TFrameDomain InDomain: a plane outside the domain is not saved at all
+    const real lo = d.direction == 1 ? c.x0 : (d.direction == 2 ? c.y0 : c.z0);
+    const real hi = lo + (d.direction == 1 ? c.lx : (d.direction == 2 ? c.ly : c.lz));
+    if (!(d.position >= lo && d.position <= hi)) {
+      std::printf(" frame domain '%s' lies outside the domain, it is not saved\n", d.label.c_str());
+      continue;
     }
     c.frames.push_back(d);
   }
@@ -729,6 +737,11 @@ Config Config::load(const std::string& dir) {
     if (sc->btype[North] == int(BcType::ConstFlux))
       unsupported(std::string(what) + " constant-flux condition on the northern side (ELMM's ghost-cell update "
                                       "there depends on the previous ghost value)");
+    // ... and its zero-gradient mirror there loops over i = -1..ny+2 instead of nx+2
+    if (const int t = sc->btype[North]; c.nx != c.ny && (t < int(BcType::Periodic) || t > int(BcType::ConstFlux)))
+      unsupported(std::string(what) + " zero-gradient (mirror) condition on the northern side with nx /= ny (ELMM's "
+                                      "ghost-cell loop there has the wrong index range; type 5 with a zero gradient "
+                                      "is equivalent)");
     if (c.btype[Bottom] == BcType::Periodic)
       unsupported(std::string(what) + " with periodic z boundaries (ELMM's ghost-cell copies are inconsistent there)");
     for (int s = Bottom; s <= Top; ++s) {

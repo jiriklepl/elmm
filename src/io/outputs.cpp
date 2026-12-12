@@ -257,6 +257,10 @@ void OutputWriter::append_scalar_sums(const std::vector<real>& v) const {
 
 bool OutputWriter::frame_temperature(int d) const { return c_.enable_buoyancy && c_.frames[d].flags.temperature; }
 bool OutputWriter::frame_moisture(int d) const { return c_.enable_moisture && c_.frames[d].flags.moisture; }
+int OutputWriter::frame_scalars(int d) const {
+  if (c_.frames[d].flags.scalars == 1) return c_.num_scalars;
+  return c_.frames[d].flags.sumscalars == 1 && c_.num_scalars > 0 ? 1 : 0;
+}
 
 void OutputWriter::write_frame(int d, long number, const real* data) const {
   const auto& fr = c_.frames[d];
@@ -269,12 +273,19 @@ void OutputWriter::write_frame(int d, long number, const real* data) const {
   VtkFile f(path, x, y, z);
   const std::size_t np = std::size_t(frame_plane_size(d));
   const bool ft = frame_temperature(d), fq = frame_moisture(d);
-  const std::size_t nv = 4 + std::size_t(ft) + std::size_t(fq);
+  const int ns = frame_scalars(d);
+  const std::size_t nv = 4 + std::size_t(ns) + std::size_t(ft) + std::size_t(fq);
   std::vector<float> buf(nv * np);
   for (std::size_t t = 0; t < nv * np; ++t) buf[t] = static_cast<float>(data[t]);
   const float* q = buf.data();
   if (fr.flags.Pr) f.scalars("p", q, np);
   q += np;
+  for (int l = 0; l < ns; ++l) {
+    char name[16] = "scalar";
+    if (fr.flags.scalars == 1) std::snprintf(name, sizeof name, "scalar%02d", (l + 1) % 100);
+    f.scalars(name, q, np);
+    q += np;
+  }
   if (ft) {
     f.scalars("temperature", q, np);
     q += np;

@@ -107,7 +107,8 @@ TEST_CASE("diplos: passive scalars with area sources and the MTS model match ELM
   sim.initialize();
   REQUIRE(sim.series().size() == 1);
   // single-precision ELMM, OMP_NUM_THREADS=1
-  CHECK(double(sim.series()[0].ustar) == Approx(0.052044198).epsilon(1e-5));
+  // (double-precision ELMM gives 0.0520466 here, so a double-precision build needs a wider margin)
+  CHECK(double(sim.series()[0].ustar) == Approx(0.052044198).epsilon(sizeof(real) == 8 ? 1e-4 : 1e-5));
   sim.run();
   const StepState s = sim.state();
   CHECK(s.step == 20);

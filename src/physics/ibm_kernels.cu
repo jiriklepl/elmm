@@ -20,17 +20,42 @@ __device__ __forceinline__ real interpolate(const IBPointDev& p, const real* __r
   return v;
 }
 
-// The stencils only read fluid points, which this kernel never writes.
-__global__ void ib_apply_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V, real* __restrict__ W,
-                                const IBPointDev* __restrict__ pts, int n, const StepState* st) {
+// NullInterior followed by BoundUVW: zero inside the solids, with the ghost images.
+__global__ void ib_null_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V, real* __restrict__ W,
+                               const IBPointDev* __restrict__ pts, int n, const StepState* st) {
+  if (!st->active) return;
+  const int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= n) return;
+  const IBPointDev& p = pts[t];
+  const Layout& L = gp.L;
+  real* F = p.comp == 0 ? U : (p.comp == 1 ? V : W);
+  store_with_ghosts(F, L, gp.ghost_vel[p.comp], p.i, p.j, p.k, real(0));
+}
+
+// IBMomentum gathers all the values before it writes any: with a body on a wall or across
+// a periodic side, the stencils read ghost images of forcing points.
+__global__ void ib_gather_kernel(const real* __restrict__ U, const real* __restrict__ V, const real* __restrict__ W,
+                                 const IBPointDev* __restrict__ pts, real* __restrict__ val, int n,
+                                 const StepState* st) {
   if (!st->active) return;
   const int t = blockIdx.x * blockDim.x + threadIdx.x;
   if (t >= n) return;
   const IBPointDev p = pts[t];
+  val[t] = interpolate(p, p.comp == 0 ? U : (p.comp == 1 ? V : W));
+}
+
+// The values of the forcing points and, with `ghosts`, the following BoundUVW.
+__global__ void ib_write_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V, real* __restrict__ W,
+                                const IBPointDev* __restrict__ pts, const real* __restrict__ val, int n, bool ghosts,
+                                const StepState* st) {
+  if (!st->active) return;
+  const int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= n) return;
+  const IBPointDev& p = pts[t];
   const Layout& L = gp.L;
-  if (p.comp == 0) store_with_ghosts(U, L, gp.ghost_vel[0], p.i, p.j, p.k, interpolate(p, U));
-  else if (p.comp == 1) store_with_ghosts(V, L, gp.ghost_vel[1], p.i, p.j, p.k, interpolate(p, V));
-  else store_with_ghosts(W, L, gp.ghost_vel[2], p.i, p.j, p.k, interpolate(p, W));
+  real* F = p.comp == 0 ? U : (p.comp == 1 ? V : W);
+  if (ghosts) store_with_ghosts(F, L, gp.ghost_vel[p.comp], p.i, p.j, p.k, val[t]);
+  else F[L(p.i, p.j, p.k)] = val[t];
 }
 
 // ELMM updates these points one after another in place, and a few stencils read
@@ -103,11 +128,19 @@ __global__ void wall_points_kernel(GridParams gp, PhysicsParams pp, const real* 
 
 }  // namespace
 
-void launch_ib_apply(const GridParams& gp, Vel u, const ObstacleDev& ob, bool with_nulled, const StepState* st,
+void launch_ib_null(const GridParams& gp, Vel u, const ObstacleDev& ob, const StepState* st, cudaStream_t s) {
+  const int n = ob.n_ib_all - ob.n_ib;
+  if (n <= 0) return;
+  ib_null_kernel<<<div_up(n, 128), 128, 0, s>>>(gp, u.u, u.v, u.w, ob.ib + ob.n_ib, n, st);
+  CUDA_CHECK_LAUNCH();
+}
+
+void launch_ib_apply(const GridParams& gp, Vel u, const ObstacleDev& ob, bool ghosts, const StepState* st,
                      cudaStream_t s) {
-  const int n = with_nulled ? ob.n_ib_all : ob.n_ib;
-  if (n == 0) return;
-  ib_apply_kernel<<<div_up(n, 128), 128, 0, s>>>(gp, u.u, u.v, u.w, ob.ib, n, st);
+  if (ob.n_ib == 0) return;
+  ib_gather_kernel<<<div_up(ob.n_ib, 128), 128, 0, s>>>(u.u, u.v, u.w, ob.ib, ob.ib_val, ob.n_ib, st);
+  CUDA_CHECK_LAUNCH();
+  ib_write_kernel<<<div_up(ob.n_ib, 128), 128, 0, s>>>(gp, u.u, u.v, u.w, ob.ib, ob.ib_val, ob.n_ib, ghosts, st);
   CUDA_CHECK_LAUNCH();
 }
 

@@ -60,8 +60,8 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
       const long n = st->frame_n[f];
       const double interval = n > 1 ? (end - start) / double(n - 1) : 0.0;
       const long next = st->frame_number[f] + 1;
-      const bool due = n > 1 ? (t >= start && t <= end + interval && t >= start + double(next) * interval)
-                             : (next == 0 && t >= start);
+      // a domain of one frame is never saved (ELMM divides by nframes - 1 there)
+      const bool due = n > 1 && t >= start && t <= end + interval && t >= start + double(next) * interval;
       if (due) {
         st->frame_trigger[f] = 1;
         st->frame_number[f] = next;
@@ -161,7 +161,7 @@ __global__ void frames_kernel(GridParams gp, const real* __restrict__ U, const r
   const int np = na * nb;
   const long slot = st->frame_number[f] % d.capacity;
   real* out = d.data + slot * long(d.nvalues) * np;
-  real* outT = out + np;
+  real* outT = out + long(1 + d.nscal) * np;
   real* outQ = outT + (d.temperature ? np : 0);
   real* outU = outQ + (d.moisture ? np : 0);
   const real ref = st->pr_ref;
@@ -171,12 +171,37 @@ __global__ void frames_kernel(GridParams gp, const real* __restrict__ U, const r
     const int i = d.direction == 1 ? d.index : a;
     const int j = d.direction == 1 ? a : (d.direction == 2 ? d.index : b);
     const int k = d.direction == 3 ? d.index : b;
+    const bool solid = frames.solid && frames.solid[L(i, j, k)];
     out[t] = pr[L(i, j, k)] - ref;
-    if (d.temperature) outT[t] = T[L(i, j, k)];
-    if (d.moisture) outQ[t] = Q[L(i, j, k)];
-    outU[3 * t + 0] = (U[L(i, j, k)] + U[L(i - 1, j, k)]) / real(2);
-    outU[3 * t + 1] = (V[L(i, j, k)] + V[L(i, j - 1, k)]) / real(2);
-    outU[3 * t + 2] = (W[L(i, j, k)] + W[L(i, j, k - 1)]) / real(2);
+    if (d.temperature) outT[t] = solid ? frames.temperature_ref : T[L(i, j, k)];
+    if (d.moisture) outQ[t] = solid ? frames.moisture_ref : Q[L(i, j, k)];
+    outU[3 * t + 0] = solid ? real(0) : (U[L(i, j, k)] + U[L(i - 1, j, k)]) / real(2);
+    outU[3 * t + 1] = solid ? real(0) : (V[L(i, j, k)] + V[L(i, j - 1, k)]) / real(2);
+    outU[3 * t + 2] = solid ? real(0) : (W[L(i, j, k)] + W[L(i, j, k - 1)]) / real(2);
+  }
+}
+
+// Passive scalar l of the triggered frames, or its part of the sum of the scalars.
+__global__ void frame_scalar_kernel(GridParams gp, const real* __restrict__ S, int l, FrameSet frames,
+                                    const StepState* st) {
+  if (!st->active) return;
+  const int f = blockIdx.y;
+  if (!st->frame_trigger[f]) return;
+  const FrameDesc d = frames.f[f];
+  if (d.nscal == 0) return;
+  const int na = d.direction == 1 ? gp.ny : gp.nx;
+  const int nb = d.direction == 3 ? gp.ny : gp.nz;
+  const int np = na * nb;
+  const long slot = st->frame_number[f] % d.capacity;
+  real* out = d.data + slot * long(d.nvalues) * np + long(1 + (d.sum ? 0 : l)) * np;
+  const Layout& L = gp.L;
+  for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < np; t += gridDim.x * blockDim.x) {
+    const int a = t % na + 1, b = t / na + 1;
+    const int i = d.direction == 1 ? d.index : a;
+    const int j = d.direction == 1 ? a : (d.direction == 2 ? d.index : b);
+    const int k = d.direction == 3 ? d.index : b;
+    const real v = frames.solid && frames.solid[L(i, j, k)] ? real(0) : S[L(i, j, k)];
+    out[t] = d.sum && l > 0 ? out[t] + v : v;
   }
 }
 
@@ -208,6 +233,13 @@ void launch_frames(const GridParams& gp, CVel u, const real* pr, const real* tem
                    const FrameSet& frames, const StepState* st, cudaStream_t s) {
   if (frames.n == 0) return;
   frames_kernel<<<dim3(32, frames.n), 256, 0, s>>>(gp, u.u, u.v, u.w, pr, temperature, moisture, frames, st);
+  CUDA_CHECK_LAUNCH();
+}
+
+void launch_frame_scalar(const GridParams& gp, const real* scalar, int l, const FrameSet& frames, const StepState* st,
+                         cudaStream_t s) {
+  if (frames.n == 0) return;
+  frame_scalar_kernel<<<dim3(32, frames.n), 256, 0, s>>>(gp, scalar, l, frames, st);
   CUDA_CHECK_LAUNCH();
 }
 

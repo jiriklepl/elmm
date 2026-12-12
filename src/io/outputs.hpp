@@ -74,6 +74,7 @@ class OutputWriter {
   bool tflux_series() const;
   bool mflux_series() const;
   int frame_plane_size(int domain) const;
+  int frame_scalars(int domain) const;  // passive-scalar planes: one each, or one for their sum
 
  private:
   struct CellBlock {

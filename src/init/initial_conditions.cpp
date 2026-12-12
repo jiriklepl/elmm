@@ -118,7 +118,18 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
     if (c.ts.variable) U_scale = std::max(U_scale, std::max({c.ts.U_min[0], c.ts.U_min[1], c.ts.U_min[2]}));
     real dt = std::hypot(p.dx, p.dy) / U_scale;
     if (dt_aliased) {
-      ts_dt = dt;  // dt and time_stepping%dt are the same storage
+      // dt and time_stepping%dt are the same storage. gfortran keeps the new dt in a register
+      // while `dt = min(dt, time_stepping%dt)` reads the storage, which still holds the
+      // "initial dummy value" assigned at the top of InitialConditions.
+      real dummy = p.dx;
+      const real umin = std::max({std::fabs(c.ts.U_min[0]), std::fabs(c.ts.U_min[1]), std::fabs(c.ts.U_min[2])});
+      const real uin = c.stg.Uinlet;  // the module's Uinlet: -1 unless ic(Uinlet=...) is given
+      if (std::fabs(uin) > 0)
+        dummy = std::min({std::fabs(p.dx / uin), std::fabs(p.dy / uin), std::fabs(p.dz / uin)});
+      else if (umin > 0)
+        dummy = std::min({std::fabs(p.dx / c.ts.U_min[0]), std::fabs(p.dy / c.ts.U_min[1]),
+                          std::fabs(p.dz / c.ts.U_min[2])});
+      ts_dt = c.ts.variable ? std::min(dt, dummy) : dt;
     } else {
       dt = std::min(dt, ts_dt);  // local copy only; the generator keeps using time_stepping%dt
     }

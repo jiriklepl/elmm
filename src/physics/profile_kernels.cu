@@ -184,9 +184,7 @@ __global__ void profile_sums_kernel(GridParams gp, PhysicsParams pp, ProfileArgs
       for (int c = 0; c < 2; ++c) {
         if (c == 0 ? !a.T : !a.Q) continue;
         const int qs = c == 0 ? kProfTempFlSgs : kProfMoistFlSgs, qv = c == 0 ? kProfTempFlVisc : kProfMoistFlVisc;
-        real S = 0;
-        const real f = c == 0 ? pb.ground_tflux : pb.ground_mflux;
-        for (int p = 0; p < pb.n_ground; ++p) S = S + f;
+        real S = c == 0 ? pb.ground_tflux : pb.ground_mflux;
         if (fabs(S) < fabs(cur[qv * nl])) cur[qv * nl] = 0;
         else S = S - cur[qv * nl];
         cur[qs * nl] = S;
