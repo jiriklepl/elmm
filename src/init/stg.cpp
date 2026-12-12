@@ -22,7 +22,8 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
   const GridParams& p = g.p;
   const StgConfig& s = c.stg;
   if (s.direction != 1) throw std::runtime_error("STG: only x-directed generators are supported");
-  if (s.profile != 1) throw std::runtime_error("STG: only the constant mean profile is supported");
+  if (s.profile < 1 || s.profile > 3) throw std::runtime_error("STG: mean profiles from files are not supported");
+  const real karman = real(0.41);
 
   ny_ = p.ny;  // direction 1
   nz_ = p.nz;
@@ -34,11 +35,15 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
   n_comp_z_[2] = p.Wn[2];
 
   // ---- init_turbulence_profiles (Cholesky factor of the Reynolds stress) ----
+  real ustar_surf = s.u_star;
+  if (s.profile != 1 && ustar_surf <= 0) ustar_surf = std::abs(karman * s.U_ref / std::log(s.z0 / s.z_ref));
   const real R11 = s.stress[0], R22 = s.stress[1], R33 = s.stress[2];
   const real R21 = s.stress[3], R31 = s.stress[4], R32 = s.stress[5];
+  std::vector<real> ustar_inlet(static_cast<std::size_t>(nz_) + 1);
   for (auto& t : tt_) t.resize(static_cast<std::size_t>(nz_) + 1);
   for (int k = 1; k <= nz_; ++k) {
-    const real ust = s.u_star * std::sqrt(std::max(real(1) + s.stress_gradient * g.zPr(k), real(1e-5)));
+    const real ust = ustar_surf * std::sqrt(std::max(real(1) + s.stress_gradient * g.zPr(k), real(1e-5)));
+    ustar_inlet[std::size_t(k)] = ust;
     const real us2 = ust * ust;
     const real t1 = std::sqrt(us2 * R11);
     const real t2 = us2 * R21 / t1;
@@ -54,14 +59,73 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
     tt_[5][k] = t6;
   }
 
-  // ---- init_mean_profiles (constant profile) ----
+  // ---- init_mean_profiles ----
   Uavg_ = Array2(-2, n_comp_y_[0] + 3, -2, n_comp_z_[0] + 3, real(0));
   Vavg_ = Array2(-2, n_comp_y_[1] + 3, -2, n_comp_z_[1] + 3, real(0));
   Wavg_ = Array2(-2, n_comp_y_[2] + 3, -2, n_comp_z_[2] + 3, real(0));
-  for (int k = 1; k <= nz_; ++k) {
-    for (int j = Uavg_.lo1; j <= Uavg_.hi1(); ++j) Uavg_(j, k) = s.Uinlet_vec[0];
-    for (int j = Vavg_.lo1; j <= Vavg_.hi1(); ++j) Vavg_(j, k) = s.Uinlet_vec[1];
-    for (int j = Wavg_.lo1; j <= Wavg_.hi1(); ++j) Wavg_(j, k) = s.Uinlet_vec[2];
+  auto set_u_level = [&](int k, real u) {
+    for (int j = Uavg_.lo1; j <= Uavg_.hi1(); ++j) Uavg_(j, k) = u;
+  };
+  bool fix_direction = false;
+  if (s.profile == 1) {  // constant
+    for (int k = 1; k <= nz_; ++k) {
+      set_u_level(k, s.Uinlet_vec[0]);
+      for (int j = Vavg_.lo1; j <= Vavg_.hi1(); ++j) Vavg_(j, k) = s.Uinlet_vec[1];
+      for (int j = Wavg_.lo1; j <= Wavg_.hi1(); ++j) Wavg_(j, k) = s.Uinlet_vec[2];
+    }
+  } else if (s.profile == 2) {  // logarithmic; below u*/2 a linear profile (the literal 1.22 is single precision)
+    const real c122 = real(1.22f);
+    if (s.U_ref != 0 && s.z_ref > 0) {
+      const real ustar_prof = s.U_ref * karman / std::log(s.z_ref / s.z0);
+      for (int k = 1; k <= nz_; ++k) {
+        const real z = g.zPr(k);
+        real u = z > 0 ? (ustar_prof / karman) * std::log(z / s.z0) : real(0);
+        if (std::copysign(real(1), ustar_prof) * u < std::abs(ustar_prof) / 2) u = (ustar_prof / 2) * z / (s.z0 * c122);
+        set_u_level(k, u);
+      }
+    } else {
+      const real us1 = ustar_inlet[1];
+      bool first_point = true;
+      real z = g.zPr(1), u = 0;
+      if (z > 0) {
+        u = (us1 / karman) * std::log(z / s.z0);
+        first_point = false;
+      }
+      set_u_level(1, u);
+      for (int k = 2; k <= nz_; ++k) {
+        z = g.zPr(k);
+        if (z > 0 && first_point) {
+          u = (us1 / karman) * std::log(z / s.z0);
+          first_point = false;
+        } else if (z > 0) {
+          u = (ustar_inlet[std::size_t(k)] / karman) * std::log(z / g.zPr(k - 1)) + u;
+        } else {
+          u = 0;
+        }
+        if (std::copysign(real(1), us1) * u < std::abs(us1) / 2) u = (us1 / 2) * z / (s.z0 * c122);
+        set_u_level(k, u);
+      }
+    }
+    fix_direction = true;
+  } else {  // power law
+    for (int k = 1; k <= nz_; ++k) set_u_level(k, s.U_ref * std::pow(g.zPr(k) / s.z_ref, s.power_exponent));
+  }
+  if (fix_direction) {  // turn the profile into the direction of Uinlet (or of the wind angle)
+    const int maxj = std::min({Uavg_.hi1(), Vavg_.hi1(), Wavg_.hi1()});
+    const int maxk = std::min({Uavg_.hi2(), Vavg_.hi2(), Wavg_.hi2()});
+    const real n23 = std::sqrt(s.Uinlet_vec[1] * s.Uinlet_vec[1] + s.Uinlet_vec[2] * s.Uinlet_vec[2]);
+    if (s.Uinlet > 0 && n23 > 0) {
+      for (int k = -2; k <= maxk; ++k)
+        for (int j = -2; j <= maxj; ++j) {
+          Vavg_(j, k) = (s.Uinlet_vec[1] / s.Uinlet) * Uavg_(j, k);
+          Wavg_(j, k) = (s.Uinlet_vec[2] / s.Uinlet) * Uavg_(j, k);
+          Uavg_(j, k) = (s.Uinlet_vec[0] / s.Uinlet) * Uavg_(j, k);
+        }
+    } else if (c.windangle != 0) {
+      for (int k = -2; k <= maxk; ++k)
+        for (int j = -2; j <= maxj; ++j) Vavg_(j, k) = Uavg_(j, k) * std::sin(c.windangle / real(180) * PI);
+      for (auto& x : Uavg_.v) x = x * std::cos(c.windangle / real(180) * PI);
+    }
   }
 
   // ---- filter sizes ----

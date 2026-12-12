@@ -13,6 +13,7 @@ add_library(elmm_core STATIC
   physics/pressure_kernels.cu
   physics/step_kernels.cu
   physics/scalar_kernels.cu
+  physics/stats_kernels.cu
   physics/profile_kernels.cu
   solver/simulation.cpp
 )

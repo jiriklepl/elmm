@@ -51,14 +51,16 @@ class Simulation {
   // ---- access for tests / tools ----
   const HostGrid& grid() const { return grid_; }
   HostField download_u(int comp) const;  // current velocity component
-  HostField download_scalar(int kind) const;  // current temperature (0) or moisture (1)
+  HostField download_scalar(int kind) const;  // current temperature (0), moisture (1), passive scalar l (2 + l)
   StepState state() const;
   const std::vector<TimeSeriesSample>& series() const { return series_; }
+  // scalsum_time samples not yet written: [sample][passive scalar]
+  const std::vector<real>& scalar_sums() const { return scalsum_series_; }
 
  private:
   Vel vel(int buffer) const { return {u_[buffer][0].get(), u_[buffer][1].get(), u_[buffer][2].get()}; }
   Vel tmp3(const DeviceBuffer<real> (&b)[3]) const { return {b[0].get(), b[1].get(), b[2].get()}; }
-  // Scalar field of kind `kind` (0 temperature, 1 moisture) in ping-pong buffer `buffer`, or nullptr.
+  // Scalar field of kind `kind` (see scalar_kind_) in ping-pong buffer `buffer`, or nullptr.
   real* scalar(int buffer, int kind) const;
   ScalarFields scalars(int in_buffer) const;
   void setup_scalars();
@@ -90,15 +92,32 @@ class Simulation {
   DeviceBuffer<real> wm_ustar_, wm_flux_;
   WallModel wm_{};
 
-  // ---- scalars: 0 = temperature, 1 = moisture (when enabled) ----
+  // ---- scalars: temperature, moisture (when enabled), then the passive scalars ----
+  // kind: 0 temperature, 1 moisture, 2 + l passive scalar l (0-based)
   int n_scalars_ = 0;
-  int scalar_kind_[2] = {-1, -1};     // 0 temperature, 1 moisture
-  DeviceBuffer<real> sc_[2][2];       // ping-pong per scalar
-  DeviceBuffer<real> sc_tend_[2];     // tendency kept between stages
-  DeviceBuffer<real> sc_avg_[2];      // time averages
+  std::vector<int> scalar_kind_;
+  std::vector<DeviceBuffer<real>> sc_[2];     // ping-pong per scalar
+  std::vector<DeviceBuffer<real>> sc_tend_;   // tendency kept between stages
+  std::vector<DeviceBuffer<real>> sc_avg_;    // time averages (or unallocated)
+  std::vector<DeviceBuffer<real>> sc_var_;    // <s^2> (scalars_variance, passive scalars)
+  std::vector<DeviceBuffer<real>> sc_fl_;     // mean fluxes [3 * scalar + component] (avg_flux_scalar)
+  std::vector<DeviceBuffer<real>> area_src_;  // area-source tendencies per scalar (or unallocated)
   DeviceBuffer<real> tdiff_;          // turbulent diffusivity
+  bool tdiff_dynamic_ = false;        // ComputeTDiff every stage (with buoyancy); frozen otherwise
   ScalarFields sf_{};                 // sides, diffusivity; field pointers set per stage
   DeviceBuffer<real> pr_grad_prof_[2];  // pressure-gradient profiles in x and y (per level)
+  bool passive(int c) const { return scalar_kind_[std::size_t(c)] >= 2; }
+  bool scalar_stats_ = false;  // passive-scalar statistics read the ghost cells at the step end
+
+  // ---- avg_UU_prime ----
+  std::vector<DeviceBuffer<real>> stress_buf_;
+  StressStats stress_{};
+
+  // ---- scalsum_time: volume integrals of the passive scalars per sample ----
+  DeviceBuffer<real> scalsum_partial_, scalsum_ring_;
+  PinnedBuffer<real> scalsum_host_;
+  std::vector<real> scalsum_series_;  // [sample][scalar], drained
+  void enqueue_scalar_sums(int sc_buffer, cudaStream_t s);
 
   // ---- vertical profiles (profiles.conf) ----
   bool profiles_ = false;

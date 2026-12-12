@@ -3,6 +3,8 @@
 // Subgrid viscosity models (subgrid.f90), uniform grid, 2nd-order gradients.
 // Each returns the total viscosity (subgrid + molecular) at cell (i,j,k).
 
+#include <cfloat>
+
 #include "core/grid.hpp"
 #include "physics/kernels.hpp"
 #include "physics/stencil.cuh"
@@ -129,6 +131,75 @@ __device__ __forceinline__ real smagorinsky_viscosity(const GridParams& gp, cons
   return sqrt(real(2) * s2) * pp.sgs_C + pp.nu_mol;
 }
 
+// ---- mixed time scale model (SGS_MixedTimeScale, Inagaki et al. 2005) ---------
+// FilterTopHat_no_Utype of component C at its own staggered point (i, j, k):
+// inside the component's box the separable (1, 2, 1) / 4 filter in x, then y,
+// then z; outside the box the unfiltered value.
+template <int C>
+__device__ __forceinline__ real mts_filtered(const GridParams& gp, const PhysicsParams& pp, const real* __restrict__ F,
+                                             int i, int j, int k) {
+  const Acc A(F, gp.L, i, j, k);
+  if (i < pp.mts_lo[C][0] || i > pp.mts_hi[C][0] || j < pp.mts_lo[C][1] || j > pp.mts_hi[C][1] ||
+      k < pp.mts_lo[C][2] || k > pp.mts_hi[C][2])
+    return A(i, j, k);
+  real fy[3];
+#pragma unroll
+  for (int dk = -1; dk <= 1; ++dk) {
+    real fx[3];
+#pragma unroll
+    for (int dj = -1; dj <= 1; ++dj)
+      fx[dj + 1] =
+          real(0.25) * ((A(i + 1, j + dj, k + dk) + real(2) * A(i, j + dj, k + dk)) + A(i - 1, j + dj, k + dk));
+    fy[dk + 1] = real(0.25) * ((fx[2] + real(2) * fx[1]) + fx[0]);
+  }
+  return real(0.25) * ((fy[2] + real(2) * fy[1]) + fy[0]);
+}
+
+__device__ __forceinline__ real mts_viscosity(const GridParams& gp, const PhysicsParams& pp,
+                                              const real* __restrict__ U, const real* __restrict__ V,
+                                              const real* __restrict__ W, int i, int j, int k) {
+  const Layout& L = gp.L;
+  const Acc Ua(U, L, i, j, k), Va(V, L, i, j, k), Wa(W, L, i, j, k);
+  // subgrid kinetic energy estimate (the components are not interpolated to the cell centre)
+  const real du = Ua(i, j, k) - mts_filtered<0>(gp, pp, U, i, j, k);
+  const real dv = Va(i, j, k) - mts_filtered<1>(gp, pp, V, i, j, k);
+  const real dw = Wa(i, j, k) - mts_filtered<2>(gp, pp, W, i, j, k);
+  const real k_es = (du * du + dv * dv) + dw * dw;
+  // TimeScale: GradientTensorUG, g[a][b] = d u_b / d x_a
+  const real dx = gp.dx, dy = gp.dy, dz = gp.dz;
+  real g[3][3];
+  g[0][0] = (Ua(i, j, k) - Ua(i - 1, j, k)) / dx;
+  g[1][0] = (Ua(i, j + 1, k) + Ua(i - 1, j + 1, k) - Ua(i, j - 1, k) - Ua(i - 1, j - 1, k)) / (real(4) * dy);
+  g[2][0] = (Ua(i, j, k + 1) + Ua(i - 1, j, k + 1) - Ua(i, j, k - 1) - Ua(i - 1, j, k - 1)) / (real(4) * dz);
+  g[1][1] = (Va(i, j, k) - Va(i, j - 1, k)) / dy;
+  g[0][1] = (Va(i + 1, j, k) + Va(i + 1, j - 1, k) - Va(i - 1, j, k) - Va(i - 1, j - 1, k)) / (real(4) * dx);
+  g[2][1] = (Va(i, j, k + 1) + Va(i, j - 1, k + 1) - Va(i, j, k - 1) - Va(i, j - 1, k - 1)) / (real(4) * dz);
+  g[2][2] = (Wa(i, j, k) - Wa(i, j, k - 1)) / dz;
+  g[0][2] = (Wa(i + 1, j, k) + Wa(i + 1, j, k - 1) - Wa(i - 1, j, k) - Wa(i - 1, j, k - 1)) / (real(4) * dx);
+  g[1][2] = (Wa(i, j + 1, k) + Wa(i, j + 1, k - 1) - Wa(i, j - 1, k) - Wa(i, j - 1, k - 1)) / (real(4) * dy);
+  // symmetric part, then ELMM subtracts trace/3 from *every* element (not only the diagonal)
+  real D[3][3];
+#pragma unroll
+  for (int a = 0; a < 3; ++a)
+#pragma unroll
+    for (int b = 0; b < 3; ++b) D[a][b] = (g[a][b] + g[b][a]) / real(2);
+  const real t3 = ((D[0][0] + D[1][1]) + D[2][2]) / real(3);
+  real s2 = 0;  // sum(D**2) in column-major order
+#pragma unroll
+  for (int b = 0; b < 3; ++b)
+#pragma unroll
+    for (int a = 0; a < 3; ++a) {
+      const real d = D[a][b] - t3;
+      s2 = s2 + d * d;
+    }
+  const real magD = sqrt(real(2) * s2);
+  const real eps = sizeof(real) == 4 ? real(FLT_EPSILON) : real(DBL_EPSILON);
+  real ts = sqrt(k_es) * pp.mts_rec_width;
+  ts = ts + magD / real(10);  // Ct = 10
+  ts = real(1) / fmax(ts, eps);
+  return pp.sgs_C * k_es * ts + pp.nu_mol;
+}
+
 // Total viscosity of the configured model (SubgridModel).
 template <int Model>
 __device__ __forceinline__ real subgrid_viscosity(const GridParams& gp, const PhysicsParams& pp,
@@ -137,6 +208,7 @@ __device__ __forceinline__ real subgrid_viscosity(const GridParams& gp, const Ph
   if constexpr (Model == 1) return smagorinsky_viscosity(gp, pp, U, V, W, i, j, k);
   else if constexpr (Model == 2) return sigma_viscosity(gp, pp, U, V, W, i, j, k);
   else if constexpr (Model == 3) return vreman_viscosity(gp, pp, U, V, W, i, j, k);
+  else if constexpr (Model == 5) return mts_viscosity(gp, pp, U, V, W, i, j, k);
   else return pp.nu_mol;
 }
 

@@ -56,7 +56,8 @@ __device__ __forceinline__ real psi_m_mo(real zeta) {
 // gravitational acceleration (ELMM passes 1 for the scalar wall points).
 __device__ inline real wm_mo_flux_ustar(real ustar, real vel, real dist, real z0, real tflux, real tref, real g,
                                         real nu) {
-  const real eps = real(1e-3), yplcrit = real(11.225);
+  // eps, 1E-5 and 1E-4 are single-precision literals in WM_MO_Flux_ustar
+  const real eps = real(1e-3f), yplcrit = real(11.225);
   if (dist <= z0) {
     if (nu > 0) {
       if ((dist * ustar / nu) < yplcrit) return sqrt(nu * vel / dist);
@@ -67,8 +68,8 @@ __device__ inline real wm_mo_flux_ustar(real ustar, real vel, real dist, real z0
   real zL = 0, psi = 0;
   for (int it = 1;; ++it) {
     const real ustar2 = ustar;
-    ustar = ustar + (fmax(vel * real(0.4) / log(fmax((dist / z0) - psi, real(1e-5))), real(0)) - ustar) / real(2);
-    if (ustar < real(1e-4)) {
+    ustar = ustar + (fmax(vel * real(0.4) / log(fmax((dist / z0) - psi, real(1e-5f))), real(0)) - ustar) / real(2);
+    if (ustar < real(1e-4f)) {
       zL = real(-10000);
     } else {
       const real zL2 = dist * (real(0.4) * (g / tref) * tflux) / (-(ustar * ustar * ustar));  // Obukhov_zL

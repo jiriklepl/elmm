@@ -6,6 +6,7 @@
 
 #include "core/cuda_utils.hpp"
 #include "physics/kernels.hpp"
+#include "physics/kappa.hpp"
 #include "physics/reduce.cuh"
 #include "physics/stencil.cuh"
 
@@ -13,24 +14,24 @@ namespace elmm {
 
 namespace {
 
-__device__ __forceinline__ int periodic_index(int i, int n) { return i < 1 ? i + n : (i > n ? i - n : i); }
-
-// Ghost value of a scalar column at ghost level `m` (1..3) beyond the side.
+// Ghost value at ghost level `m` (1..3) beyond a side that is not periodic.
 // `a1..a3` are the first three interior values counted from the side, `td`
-// the mean diffusivity across the boundary face.
-__device__ __forceinline__ real scalar_ghost(const ScalarSide& s, bool bottom, int m, real a1, real a2, real a3,
-                                             real td) {
+// the diffusivity at the boundary face (read only for a constant flux).
+template <class TD>
+__device__ __forceinline__ real scalar_ghost(const ScalarSide& s, bool low, int m, real a1, real a2, real a3,
+                                             TD td) {
   const real am = m == 1 ? a1 : (m == 2 ? a2 : a3);
   switch (s.type) {
     case 4:  // Dirichlet: reflection about the side value
       return s.value - (am - s.value);
     case 5: {  // Neumann
       const real d = m == 1 ? s.d[0] : (m == 2 ? s.d[1] : s.d[2]);
-      return bottom ? a1 - s.value * d : a1 + s.value * d;
+      return low ? a1 - s.value * d : a1 + s.value * d;
     }
     case 6: {  // constant flux
-      const real g0 = bottom ? a1 + s.value * s.d[0] / td : a1 - s.value * s.d[0] / td;
-      return g0 - real(m - 1) * (a1 - g0);
+      const real t = td();
+      const real g0 = low ? a1 + s.value * s.d[0] / t : a1 - s.value * s.d[0] / t;
+      return m == 1 ? g0 : g0 - (m == 2 ? s.flux_f2 : real(2)) * (a1 - g0);
     }
     default:  // zero-gradient mirror
       return am;
@@ -43,17 +44,52 @@ struct ScalarOne {
   real* in;
   real* out;
   real* tend;
-  ScalarSide bottom, top;
-  real* flux_profile;  // this scalar's level sums, or nullptr
+  ScalarSpec spec;
 };
 
-ScalarOne select_scalar(const ScalarFields& sf, int c, int nlev) {
-  return {sf.in[c], sf.out[c], sf.tend[c], sf.bottom[c], sf.top[c],
-          sf.flux_profile ? sf.flux_profile + c * nlev : nullptr};
+ScalarOne select_scalar(const ScalarFields& sf, int c) { return {sf.in[c], sf.out[c], sf.tend[c], sf.spec[c]}; }
+
+// CommonBase fills the ghost cells in three passes: x (rows j = 1..ny,
+// k = 1..nz), then y (from the x-pass values), then z (from both). Every
+// ghost value is thus a function of interior values only, which lets each
+// thread compute its cells without synchronisation.
+
+// value after the x pass at (i, j, k); j and k interior
+__device__ __forceinline__ real x_pass(const GridParams& gp, const ScalarOne& sc, const real* __restrict__ tdiff,
+                                       int i, int j, int k) {
+  const Layout& L = gp.L;
+  const real* f = sc.in;
+  const int nx = gp.nx;
+  if (i >= 1 && i <= nx) return f[L(i, j, k)];
+  if (i < 1) {
+    if (sc.spec.west.type == 3) return f[L(i + nx, j, k)];
+    return scalar_ghost(sc.spec.west, true, 1 - i, f[L(1, j, k)], f[L(2, j, k)], f[L(3, j, k)],
+                        [&] { return (tdiff[L(1, j, k)] + tdiff[L(0, j, k)]) / real(2); });
+  }
+  if (sc.spec.east.type == 3) return f[L(i - nx, j, k)];
+  return scalar_ghost(sc.spec.east, false, i - nx, f[L(nx, j, k)], f[L(nx - 1, j, k)], f[L(nx - 2, j, k)],
+                      [&] { return (tdiff[L(nx, j, k)] + tdiff[L(nx + 1, j, k)]) / real(2); });
 }
 
-// Fills all ghost cells of a scalar: periodic in x and y, the z rules of
-// CommonBase on the bottom and top. One thread per padded (x, y) column.
+// value after the y pass at (i, j, k); k interior
+__device__ __forceinline__ real xy_pass(const GridParams& gp, const ScalarOne& sc, const real* __restrict__ tdiff,
+                                        int i, int j, int k) {
+  const Layout& L = gp.L;
+  const int ny = gp.ny;
+  if (j >= 1 && j <= ny) return x_pass(gp, sc, tdiff, i, j, k);
+  if (j < 1) {
+    if (sc.spec.south.type == 3) return x_pass(gp, sc, tdiff, i, j + ny, k);
+    return scalar_ghost(sc.spec.south, true, 1 - j, x_pass(gp, sc, tdiff, i, 1, k), x_pass(gp, sc, tdiff, i, 2, k),
+                        x_pass(gp, sc, tdiff, i, 3, k),
+                        [&] { return (tdiff[L(i, 1, k)] + tdiff[L(i, 0, k)]) / real(2); });
+  }
+  if (sc.spec.north.type == 3) return x_pass(gp, sc, tdiff, i, j - ny, k);
+  return scalar_ghost(sc.spec.north, false, j - ny, x_pass(gp, sc, tdiff, i, ny, k),
+                      x_pass(gp, sc, tdiff, i, ny - 1, k), x_pass(gp, sc, tdiff, i, ny - 2, k),
+                      [&] { return (tdiff[L(i, ny, k)] + tdiff[L(i, ny + 1, k)]) / real(2); });
+}
+
+// Fills all ghost cells of a scalar. One thread per padded (x, y) column.
 __global__ void scalar_bounds_kernel(GridParams gp, ScalarOne sc, const real* __restrict__ tdiff,
                                      const StepState* st) {
   if (!st->active) return;
@@ -61,43 +97,23 @@ __global__ void scalar_bounds_kernel(GridParams gp, ScalarOne sc, const real* __
   const int ii = blockIdx.x * blockDim.x + threadIdx.x, jj = blockIdx.y * blockDim.y + threadIdx.y;
   if (ii >= L.ext_x() || jj >= L.ext_y()) return;
   const int i = ii + 1 - L.g, j = jj + 1 - L.g;
-  const int si = periodic_index(i, gp.nx), sj = periodic_index(j, gp.ny);
-  const bool interior_column = si == i && sj == j;
+  const bool interior_column = i >= 1 && i <= gp.nx && j >= 1 && j <= gp.ny;
   const int nz = gp.nz;
   real* f = sc.in;
+  // x and y passes (they read interior cells only)
   if (!interior_column)
-    for (int k = 1; k <= nz; ++k) f[L(i, j, k)] = f[L(si, sj, k)];
-  const real b1 = f[L(si, sj, 1)], b2 = f[L(si, sj, 2)], b3 = f[L(si, sj, 3)];
-  const real t1 = f[L(si, sj, nz)], t2 = f[L(si, sj, nz - 1)], t3 = f[L(si, sj, nz - 2)];
-  const real tdb = tdiff ? (tdiff[L(si, sj, 1)] + tdiff[L(si, sj, 0)]) / real(2) : real(1);
-  const real tdt = tdiff ? (tdiff[L(si, sj, nz)] + tdiff[L(si, sj, nz + 1)]) / real(2) : real(1);
+    for (int k = 1; k <= nz; ++k) f[L(i, j, k)] = xy_pass(gp, sc, tdiff, i, j, k);
+  // z pass
+  const real b1 = xy_pass(gp, sc, tdiff, i, j, 1), b2 = xy_pass(gp, sc, tdiff, i, j, 2),
+             b3 = xy_pass(gp, sc, tdiff, i, j, 3);
+  const real t1 = xy_pass(gp, sc, tdiff, i, j, nz), t2 = xy_pass(gp, sc, tdiff, i, j, nz - 1),
+             t3 = xy_pass(gp, sc, tdiff, i, j, nz - 2);
   for (int m = 1; m <= L.g; ++m) {
-    f[L(i, j, 1 - m)] = scalar_ghost(sc.bottom, true, m, b1, b2, b3, tdb);
-    f[L(i, j, nz + m)] = scalar_ghost(sc.top, false, m, t1, t2, t3, tdt);
+    f[L(i, j, 1 - m)] = scalar_ghost(sc.spec.bottom, true, m, b1, b2, b3,
+                                     [&] { return (tdiff[L(i, j, 1)] + tdiff[L(i, j, 0)]) / real(2); });
+    f[L(i, j, nz + m)] = scalar_ghost(sc.spec.top, false, m, t1, t2, t3,
+                                      [&] { return (tdiff[L(i, j, nz)] + tdiff[L(i, j, nz + 1)]) / real(2); });
   }
-}
-
-// FluxLimiter of KappaScalar
-__device__ __forceinline__ real kappa_limiter(real r) {
-  return fmax(real(0), fmin(real(2) * r, fmin(real(2), (real(1) + real(2) * r) / real(3))));
-}
-
-// Advective flux through the face between cells 0 and 1 (velocity u on the
-// face), from the values at cells -1, 0, 1, 2 along the face normal.
-__device__ __forceinline__ real kappa_flux(real u, real sm1, real s0, real s1, real s2) {
-  const real eps = real(1e-8);
-  real sr, sl;
-  if (u > 0) {
-    sr = s1 - s0;
-    sl = s0 - sm1;
-  } else {
-    sr = s0 - s1;
-    sl = s1 - s2;
-  }
-  const real sg = copysign(real(1), sl);
-  const real slope = kappa_limiter((sr + eps * sg) / (sl + eps * sg));
-  if (u > 0) return u * (s0 + (s0 - sm1) * slope / real(2));
-  return u * (s1 + (s1 - s2) * slope / real(2));
 }
 
 // Sum of the advective z fluxes over the block, added to the profile of the
@@ -120,9 +136,9 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
   const int k = blockIdx.z + 1;
   const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
   const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
-  const bool profile = sc.flux_profile && stage == 3;
+  const bool profile = sc.spec.flux_profile && stage == 3;
   if (i > gp.nx || j > gp.ny) {
-    if (profile) scalar_flux_profile(sc.flux_profile, k, real(0), real(0));
+    if (profile) scalar_flux_profile(sc.spec.flux_profile, k, real(0), real(0));
     return;
   }
   const Layout& L = gp.L;
@@ -140,7 +156,7 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
   if (k % 2 == 0) a = (a - Az * fzp) + Az * fzm;  // face k is in the first (even) pass
   else a = (a + Az * fzm) - Az * fzp;
   // temperature_flux_profile of the last stage: face k from every cell, face 0 from the first level
-  if (profile) scalar_flux_profile(sc.flux_profile, k, fzp, fzm);
+  if (profile) scalar_flux_profile(sc.spec.flux_profile, k, fzp, fzm);
 
   // ScalarDiffusion_nobranch
   if (tdiff) {
@@ -156,11 +172,14 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
     a = a - (d0 + D(i, j, k - 1)) * (s0 - S(i, j, k - 1)) * Dz;
   }
 
-  // TemperatureExtra / MoistureExtra: surface flux of the wall-model points and
-  // the divergence correction (DivergenceWM, computed from the stage velocity)
-  const bool wall = k == 1 ? sc.bottom.wall_points : (k == gp.nz && sc.top.wall_points);
+  // ScalarVolumeSources: area sources in the first fluid cell above the floor
+  if (k == 1 && sc.spec.area_source) a = a + sc.spec.area_source[(i - 1) + (j - 1) * gp.nx];
+
+  // TemperatureExtra / MoistureExtra / ScalarExtra: surface flux of the wall-model
+  // points and the divergence correction (DivergenceWM, from the stage velocity)
+  const bool wall = k == 1 ? sc.spec.bottom.wall_points : (k == gp.nz && sc.spec.top.wall_points);
   if (wall) {
-    a = a + (k == 1 ? sc.bottom.wall_flux : sc.top.wall_flux);
+    a = a + (k == 1 ? sc.spec.bottom.wall_flux : sc.spec.top.wall_flux);
     real div = 0;
     div = div + u(i, j, k) / gp.dx;
     div = div - u(i - 1, j, k) / gp.dx;
@@ -185,7 +204,7 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
 void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const StepState* st, cudaStream_t s) {
   const dim3 b(32, 8), g(div_up(gp.L.ext_x(), b.x), div_up(gp.L.ext_y(), b.y));
   for (int c = 0; c < sf.n; ++c) {
-    scalar_bounds_kernel<<<g, b, 0, s>>>(gp, select_scalar(sf, c, gp.nz + 2), sf.tdiff, st);
+    scalar_bounds_kernel<<<g, b, 0, s>>>(gp, select_scalar(sf, c), sf.tdiff, st);
     CUDA_CHECK_LAUNCH();
   }
 }
@@ -194,7 +213,7 @@ void launch_scalar_update(const GridParams& gp, const PhysicsParams&, CVel u, co
                           const StepState* st, cudaStream_t s) {
   const dim3 b(32, 8), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), gp.nz);
   for (int c = 0; c < sf.n; ++c) {
-    scalar_update_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, select_scalar(sf, c, gp.nz + 2), sf.tdiff, stage, st);
+    scalar_update_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, select_scalar(sf, c), sf.tdiff, stage, st);
     CUDA_CHECK_LAUNCH();
   }
 }

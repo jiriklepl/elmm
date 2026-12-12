@@ -106,18 +106,26 @@ def main():
     rep["steps"] = {"ref": steps_ref, "gpu": steps_gpu}
 
     fields = {}
-    for name in ("out.vtk", "U.vtk", "V.vtk", "W.vtk"):
+    optional = ("scalars.vtk", "avg.vtk", "Uavg.vtk", "Vavg.vtk", "Wavg.vtk", "Urms.vtk", "Vrms.vtk", "Wrms.vtk",
+                "Urms_sgs.vtk", "Vrms_sgs.vtk", "Wrms_sgs.vtk", "scalars_avg.vtk", "scalflu.vtk", "scalflv.vtk",
+                "scalflw.vtk")
+    for name in ("out.vtk", "U.vtk", "V.vtk", "W.vtk") + optional:
         r, g = os.path.join(a.ref, name), os.path.join(a.gpu, name)
         if os.path.exists(r) and os.path.exists(g):
             fields[name] = field_errors(r, g)
-        else:
+        elif name not in optional or os.path.exists(r) or os.path.exists(g):
             fields[name] = {"error": "missing output"}
     rep["fields"] = fields
     dtype = "<f4" if a.precision == "sp" else "<f8"
     series = {}
-    for name, width in (("times.unf", 1), ("Retau.unf", 2), ("tflux.unf", 2), ("mflux.unf", 2)):
+    n_times = os.path.getsize(os.path.join(a.ref, "times.unf")) // np.dtype(dtype).itemsize \
+        if os.path.exists(os.path.join(a.ref, "times.unf")) else 0
+    for name, width in (("times.unf", 1), ("Retau.unf", 2), ("tflux.unf", 2), ("mflux.unf", 2),
+                        ("scalsumtime.unf", None)):
         r, g = os.path.join(a.ref, name), os.path.join(a.gpu, name)
         if os.path.exists(r) and os.path.exists(g):
+            if width is None:  # one column per passive scalar
+                width = max(1, os.path.getsize(r) // np.dtype(dtype).itemsize // max(n_times, 1))
             series[name] = series_errors(r, g, dtype, width)
     rep["time_series"] = series
 
@@ -137,7 +145,7 @@ def main():
     for fname, errs in fields.items():
         for comp, e in errs.items():
             if isinstance(e, dict) and "rel_l2" in e:
-                print(f"  {fname:8s} {comp:6s} rel.L2 {e['rel_l2']:9.2e}  max|diff| {e['max_abs']:9.2e}"
+                print(f"  {fname:8s} {comp:13s} rel.L2 {e['rel_l2']:9.2e}  max|diff| {e['max_abs']:9.2e}"
                       f"  (max|ref| {e['max_ref']:.3e})")
             else:
                 print(f"  {fname:8s} {comp}: {e}")

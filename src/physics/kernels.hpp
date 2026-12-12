@@ -6,6 +6,8 @@
 
 #include <cuda_runtime.h>
 
+#include <vector>
+
 #include "core/grid.hpp"
 #include "physics/state.hpp"
 
@@ -27,8 +29,12 @@ struct CVel {
 
 struct PhysicsParams {
   real nu_mol = 0;
-  int sgs = 0;       // SgsModel numbering: 0 none, 1 Smagorinsky, 2 sigma, 3 Vreman
-  real sgs_C = 0;    // sigma, Smagorinsky: (C * filter width)^2; Vreman: C * filter_ratio^2
+  int sgs = 0;       // SgsModel numbering: 0 none, 1 Smagorinsky, 2 sigma, 3 Vreman, 5 MTS
+  real sgs_C = 0;    // sigma, Smagorinsky: (C * filter width)^2; Vreman: C * filter_ratio^2; MTS: C
+  // MTS (SGS_MixedTimeScale): 1 / grid width, and per velocity component the index box
+  // [lo, hi] per axis in which FilterTopHat_no_Utype filters (Uf = U outside of it)
+  real mts_rec_width = 0;
+  int mts_lo[3][3] = {}, mts_hi[3][3] = {};
   int filter = 0;    // explicit filtering of the advection term (Filter3ord)
   int advection = 4; // advection_method: 0 none, 2 CD2 (skew), 4 CD4div, 5 CD2 divergence, 6 CD2 advective
   real coriolis = 0;
@@ -57,24 +63,59 @@ struct WallModel {
   int nxy;
 };
 
-// Boundary condition of a scalar on one z side (CommonBase in scalarboundaries.f90).
+// Boundary condition of a scalar on one side (CommonBase in scalarboundaries.f90).
 struct ScalarSide {
-  int type = 0;       // 4 Dirichlet, 5 Neumann, 6 constant flux, otherwise zero-gradient mirror
+  int type = 0;       // 3 periodic, 4 Dirichlet, 5 Neumann, 6 constant flux, otherwise zero-gradient mirror
   real value = 0;     // side value / gradient / flux
   real d[3] = {0, 0, 0};  // distances of the 3 ghost layers from the first interior point (Neumann, flux)
+  // constant flux: second ghost = g1 - f2 * (interior - g1); CommonBase uses f2 = 2 on the
+  // eastern side (it assigns the second ghost twice and leaves the third one unchanged)
+  real flux_f2 = 1;
   real wall_flux = 0; // flux into the first cell from wall-model points (already divided by dz), 0 = none
   bool wall_points = false;  // wall-model points on this side (adds div(U) * scalar, DivergenceWM)
 };
 
-// Transported scalars (temperature = 0, moisture = 1 when both are present).
+// Fixed properties of one transported scalar.
+struct ScalarSpec {
+  ScalarSide west, east, south, north, bottom, top;
+  const real* area_source = nullptr;  // AreaSources: tendency of the first-level cells (nx*ny), or nullptr
+  real* flux_profile = nullptr;       // sums of the advective z fluxes per level (stage 3), or nullptr
+};
+
+// Transported scalars: temperature, moisture (if enabled), then the passive scalars.
 struct ScalarFields {
   int n = 0;
-  real* flux_profile = nullptr;  // [scalar][level] sums of the advective z fluxes (stage 3), or nullptr
-  real* in[2] = {nullptr, nullptr};    // value at the stage start (ghosts filled by launch_scalar_bounds)
-  real* out[2] = {nullptr, nullptr};   // value at the stage end (interior)
-  real* tend[2] = {nullptr, nullptr};  // advection + diffusion tendency, kept between stages
-  ScalarSide bottom[2], top[2];
-  const real* tdiff = nullptr;          // turbulent diffusivity (1 ghost layer)
+  std::vector<ScalarSpec> spec;
+  std::vector<real*> in;    // value at the stage start (ghosts filled by launch_scalar_bounds)
+  std::vector<real*> out;   // value at the stage end (interior)
+  std::vector<real*> tend;  // advection + diffusion tendency, kept between stages
+  real* flux_profile = nullptr;  // all flux profiles (cleared before the last stage), or nullptr
+  const real* tdiff = nullptr;   // turbulent diffusivity (1 ghost layer)
+};
+
+// Time statistics of the passive scalars and the velocity fluctuations
+// (outputs.f90 OutTStep / AddSubgridStresses / AddScalarFluxes).
+struct StressStats {    // avg_UU_prime: dense fields, staggered like U, V, W or cell-centred
+  real* uu = nullptr;  // <uu>, <vv>, <ww> (whole arrays, ghosts included)
+  real* vv = nullptr;
+  real* ww = nullptr;
+  real* uv = nullptr;  // cell centres
+  real* uw = nullptr;
+  real* vw = nullptr;
+  real* uu_sgs = nullptr;
+  real* vv_sgs = nullptr;
+  real* ww_sgs = nullptr;
+  real* uv_sgs = nullptr;
+  real* uw_sgs = nullptr;
+  real* vw_sgs = nullptr;
+  real* tke_sgs = nullptr;
+  real tke_width = 0;  // Ck * filter width
+};
+struct ScalarStats {
+  const real* s = nullptr;  // current value (with ghosts)
+  real* avg = nullptr;      // <s> (whole array) or nullptr
+  real* var = nullptr;      // <s^2> (whole array) or nullptr
+  real* fl[3] = {nullptr, nullptr, nullptr};  // <flux> through the U, V, W faces (advective + diffusive) or nullptr
 };
 
 struct FrameDesc {
@@ -189,5 +230,16 @@ void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, co
                                 real* pr_avg, real* const scalar_avg[2], const StepState* st, cudaStream_t s);
 void launch_frames(const GridParams& gp, CVel u, const real* pr, const real* temperature, const real* moisture,
                    const FrameSet& frames, const StepState* st, cudaStream_t s);
+// avg_UU_prime: resolved second moments and the subgrid stresses (with the weight of the step).
+void launch_accumulate_stresses(const GridParams& gp, CVel u, const real* nu, real nu_mol, const StressStats& ss,
+                                const StepState* st, cudaStream_t s);
+// Passive scalars: <s>, <s^2> and the mean fluxes (kappa-scheme advective + diffusive).
+void launch_accumulate_scalar_stats(const GridParams& gp, CVel u, const real* tdiff, const ScalarStats& sc,
+                                    const StepState* st, cudaStream_t s);
+// scalsum_time: volume integral of each scalar into slot (ts_count - 1) of a ring
+// [ts_capacity][n] (`partial` holds kScalarSumBlocks values per scalar).
+constexpr int kScalarSumBlocks = 120;
+void launch_scalar_sums(const GridParams& gp, const std::vector<const real*>& scalars, real* partial, real* ring,
+                        int ts_capacity, const StepState* st, cudaStream_t s);
 
 }  // namespace elmm

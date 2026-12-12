@@ -94,3 +94,28 @@ TEST_CASE("cbl: buoyant convective boundary layer matches ELMM", "[simulation]")
   // tflux.unf: -GroundTFlux / GroundUstar with the surface heat flux 0.1
   CHECK(-0.1 / double(sim.series().back().ustar_pr) == Approx(-0.52382994).epsilon(1e-4));
 }
+
+TEST_CASE("diplos: passive scalars with area sources and the MTS model match ELMM", "[simulation]") {
+  // Three passive scalars released from circular area sources at the floor
+  // (Dirichlet inflow / Neumann outflow in x while the velocity is periodic),
+  // mixed time scale model, log-profile turbulent initial field (ELMM examples/DIPLOS).
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/diplos");
+  REQUIRE(c.num_scalars == 3);
+  RunOptions o = test_options();
+  o.max_steps = 20;
+  Simulation sim(c, o);
+  sim.initialize();
+  REQUIRE(sim.series().size() == 1);
+  // single-precision ELMM, OMP_NUM_THREADS=1
+  CHECK(double(sim.series()[0].ustar) == Approx(0.052044198).epsilon(1e-5));
+  sim.run();
+  const StepState s = sim.state();
+  CHECK(s.step == 20);
+  CHECK(s.time == Approx(0.22225554).epsilon(1e-6));
+  REQUIRE(sim.series().size() == 21);
+  CHECK(double(sim.series().back().ustar) == Approx(0.050710127).epsilon(1e-5));
+  // scalsumtime.unf: the released amount, flux * time, stays in the domain
+  REQUIRE(sim.scalar_sums().size() == 21 * 3);
+  const double ref[3] = {0.00022225577, 0.00022225565, 0.00022225580};
+  for (int l = 0; l < 3; ++l) CHECK(double(sim.scalar_sums()[20 * 3 + l]) == Approx(ref[l]).epsilon(1e-5));
+}

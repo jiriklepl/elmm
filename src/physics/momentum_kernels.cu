@@ -112,9 +112,10 @@ __global__ void stage_prologue_kernel(GridParams gp, PhysicsParams pp, const rea
       if (in) {
         const real v = subgrid_viscosity<Sgs>(gp, pp, U, V, W, i, j, k);
         store_with_ghosts(nu, L, gp.ghost_nu, i, j, k, v);
-        // ComputeTDiff (Pr_sgs = 0.6); BoundViscosity(TDiff)
+        // ComputeTDiff (constPr_sgs = 0.6, a single-precision literal); BoundViscosity(TDiff)
         if (tdiff) {
-          const real td = pp.nu_mol > 0 ? (v - pp.nu_mol) / real(0.6) + pp.diff_mol : v / real(0.6);
+          const real pr_sgs = real(0.6f);
+          const real td = pp.nu_mol > 0 ? (v - pp.nu_mol) / pr_sgs + pp.diff_mol : v / pr_sgs;
           store_with_ghosts(tdiff, L, gp.ghost_nu, i, j, k, td);
         }
       }
@@ -414,6 +415,7 @@ void launch_stage_prologue(const GridParams& gp, const PhysicsParams& pp, CVel u
     case 1: prologue_adv<1>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     case 2: prologue_adv<2>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     case 3: prologue_adv<3>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
+    case 5: prologue_adv<5>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     default: throw std::runtime_error("unsupported subgrid model");
   }
   CUDA_CHECK_LAUNCH();

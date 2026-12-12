@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "io/vtk.hpp"
+#include "physics/kappa.hpp"
 
 namespace elmm {
 
@@ -42,18 +43,24 @@ int OutputWriter::frame_plane_size(int d) const {
 }
 
 void OutputWriter::write_cell_vtk(const std::string& path, const std::vector<CellBlock>& scalars, const HostField* U,
-                                  const HostField* V, const HostField* W) const {
+                                  const HostField* V, const HostField* W, const std::vector<CellBlock>& after) const {
   const GridParams& p = g_.p;
   VtkFile f(path, slice(g_.xPr, 1, p.nx), slice(g_.yPr, 1, p.ny), slice(g_.zPr, 1, p.nz));
   const std::size_t n = std::size_t(p.nx) * p.ny * p.nz;
   std::vector<float> buf(n);
-  for (const CellBlock& b : scalars) {
+  auto block = [&](const CellBlock& b) {
     std::size_t t = 0;
+    const int di = b.axis == 0, dj = b.axis == 1, dk = b.axis == 2;
     for (int k = 1; k <= p.nz; ++k)
       for (int j = 1; j <= p.ny; ++j)
-        for (int i = 1; i <= p.nx; ++i) buf[t++] = b.f ? static_cast<float>((*b.f)(i, j, k)) : 0.0f;
+        for (int i = 1; i <= p.nx; ++i) {
+          real v = 0;
+          if (b.f) v = b.axis < 0 ? (*b.f)(i, j, k) : ((*b.f)(i, j, k) + (*b.f)(i - di, j - dj, k - dk)) / real(2);
+          buf[t++] = static_cast<float>(v);
+        }
     f.scalars(b.name, buf.data(), n);
-  }
+  };
+  for (const CellBlock& b : scalars) block(b);
   if (U) {
     std::vector<float> uvw(3 * n);
     std::size_t t = 0;
@@ -66,6 +73,7 @@ void OutputWriter::write_cell_vtk(const std::string& path, const std::vector<Cel
         }
     f.vectors("u", uvw.data(), n);
   }
+  for (const CellBlock& b : after) block(b);
 }
 
 void OutputWriter::write_staggered(const std::string& path, const char* name, int comp, const HostField& F) const {
@@ -114,21 +122,137 @@ void OutputWriter::write_final_fields(const HostField& U, const HostField& V, co
 }
 
 void OutputWriter::write_averages(const HostField& U, const HostField& V, const HostField& W, const HostField& Pr,
-                                  const OutputScalars& sc) const {
+                                  const OutputScalars& sc, StressFields* st) const {
   const auto& o = c_.out;
+  const GridParams& p = g_.p;
+  if (st) {  // OutputAvg: <uu> - <u>^2 (whole arrays), products of the cell-centred means
+    for (std::size_t t = 0; t < st->uu.v.size(); ++t) {
+      st->uu.v[t] = st->uu.v[t] - U.v[t] * U.v[t];
+      st->vv.v[t] = st->vv.v[t] - V.v[t] * V.v[t];
+      st->ww.v[t] = st->ww.v[t] - W.v[t] * W.v[t];
+    }
+    for (int k = 1; k <= p.nz; ++k)
+      for (int j = 1; j <= p.ny; ++j)
+        for (int i = 1; i <= p.nx; ++i) {
+          const std::size_t id = std::size_t(g_.p.L(i, j, k));
+          const real su = U(i - 1, j, k) + U(i, j, k), sv = V(i, j - 1, k) + V(i, j, k),
+                     sw = W(i, j, k - 1) + W(i, j, k);
+          st->uv.v[id] = st->uv.v[id] - su * sv / real(4);
+          st->uw.v[id] = st->uw.v[id] - su * sw / real(4);
+          st->vw.v[id] = st->vw.v[id] - sv * sw / real(4);
+        }
+  }
   if (o.avg) {
-    std::vector<CellBlock> blocks;
+    std::vector<CellBlock> blocks, after;
     if (o.avg_Pr) blocks.push_back({"p", &Pr});
     if (o.avg_Prtype) blocks.push_back({"ptype", nullptr});
     if (c_.enable_buoyancy && o.avg_temperature && sc.T) blocks.push_back({"temperature", sc.T});
     if (c_.enable_moisture && o.avg_moisture && sc.Q) blocks.push_back({"moisture", sc.Q});
-    write_cell_vtk(dir_ + "avg.vtk", blocks, (o.avg_U & 1) ? &U : nullptr, &V, &W);
+    if (st && (o.avg_UU_prime & 1)) {
+      after = {{"uu_prime", &st->uu, 0},     {"vv_prime", &st->vv, 1},         {"ww_prime", &st->ww, 2},
+               {"uu_prime_sgs", &st->uu_sgs, 0}, {"vv_prime_sgs", &st->vv_sgs, 1}, {"ww_prime_sgs", &st->ww_sgs, 2},
+               {"tke_sgs", &st->tke_sgs},    {"uv_prime", &st->uv},            {"uw_prime", &st->uw},
+               {"vw_prime", &st->vw},        {"uv_prime_sgs", &st->uv_sgs},    {"uw_prime_sgs", &st->uw_sgs},
+               {"vw_prime_sgs", &st->vw_sgs}};
+    }
+    write_cell_vtk(dir_ + "avg.vtk", blocks, (o.avg_U & 1) ? &U : nullptr, &V, &W, after);
   }
   if (o.avg_U & 2) {
     write_staggered(dir_ + "Uavg.vtk", "U", 0, U);
     write_staggered(dir_ + "Vavg.vtk", "V", 1, V);
     write_staggered(dir_ + "Wavg.vtk", "W", 2, W);
   }
+  if (st && (o.avg_UU_prime & 2)) {
+    write_staggered(dir_ + "Urms.vtk", "U", 0, st->uu);
+    write_staggered(dir_ + "Vrms.vtk", "V", 1, st->vv);
+    write_staggered(dir_ + "Wrms.vtk", "W", 2, st->ww);
+    write_staggered(dir_ + "Urms_sgs.vtk", "U", 0, st->uu_sgs);
+    write_staggered(dir_ + "Vrms_sgs.vtk", "V", 1, st->vv_sgs);
+    write_staggered(dir_ + "Wrms_sgs.vtk", "W", 2, st->ww_sgs);
+  }
+}
+
+namespace {
+std::string scalar_name(const char* prefix, std::size_t l, const char* suffix = "") {
+  char b[8];
+  std::snprintf(b, sizeof b, "%02d", int(l + 1) % 100);  // write(scalname(7:8),"(I2.2)") l
+  return std::string(prefix) + b + suffix;
+}
+}  // namespace
+
+void OutputWriter::write_scalars(const std::vector<HostField>& S) const {
+  const GridParams& p = g_.p;
+  VtkFile f(dir_ + "scalars.vtk", slice(g_.xPr, 1, p.nx), slice(g_.yPr, 1, p.ny), slice(g_.zPr, 1, p.nz));
+  std::vector<float> buf;
+  for (std::size_t l = 0; l < S.size(); ++l) {
+    buf.clear();
+    for (int k = 1; k <= p.nz; ++k)
+      for (int j = 1; j <= p.ny; ++j)
+        for (int i = 1; i <= p.nx; ++i) buf.push_back(static_cast<float>(S[l](i, j, k)));
+    f.scalars(scalar_name("scalar", l), buf.data(), buf.size());
+  }
+}
+
+void OutputWriter::write_scalar_stats(std::vector<HostField>& avg, std::vector<HostField>* var) const {
+  const GridParams& p = g_.p;
+  if (var)
+    for (std::size_t l = 0; l < var->size(); ++l)
+      for (std::size_t t = 0; t < avg[l].v.size(); ++t) (*var)[l].v[t] = (*var)[l].v[t] - avg[l].v[t] * avg[l].v[t];
+  VtkFile f(dir_ + "scalars_avg.vtk", slice(g_.xPr, 1, p.nx), slice(g_.yPr, 1, p.ny), slice(g_.zPr, 1, p.nz));
+  std::vector<float> buf;
+  auto aux = [&](const std::vector<HostField>& S, const char* suffix) {
+    for (std::size_t l = 0; l < S.size(); ++l) {
+      buf.clear();
+      for (int k = 1; k <= p.nz; ++k)
+        for (int j = 1; j <= p.ny; ++j)
+          for (int i = 1; i <= p.nx; ++i) buf.push_back(static_cast<float>(S[l](i, j, k)));
+      f.scalars(scalar_name("scalar", l, suffix), buf.data(), buf.size());
+    }
+  };
+  aux(avg, "_avg");
+  if (var) aux(*var, "_variance");
+}
+
+void OutputWriter::write_scalar_fluxes(const std::vector<HostField>& fl, const std::vector<HostField>& S_avg,
+                                       const HostField& U, const HostField& V, const HostField& W) const {
+  const GridParams& p = g_.p;
+  const std::size_t ns = S_avg.size();
+  const HostField* vel[3] = {&U, &V, &W};
+  const char* files[3] = {"scalflu.vtk", "scalflv.vtk", "scalflw.vtk"};
+  for (int c = 0; c < 3; ++c) {
+    const int* n = c == 0 ? p.Un : (c == 1 ? p.Vn : p.Wn);
+    const Coord1D& cx = c == 0 ? g_.xU : g_.xPr;
+    const Coord1D& cy = c == 1 ? g_.yV : g_.yPr;
+    const Coord1D& cz = c == 2 ? g_.zW : g_.zPr;
+    VtkFile f(dir_ + files[c], slice(cx, 1, n[0]), slice(cy, 1, n[1]), slice(cz, 1, n[2]));
+    const int di = c == 0, dj = c == 1, dk = c == 2;
+    std::vector<std::vector<float>> avg(ns), adv(ns), trb(ns);
+    for (std::size_t l = 0; l < ns; ++l) {
+      const HostField& S = S_avg[l];
+      const HostField& F = fl[3 * l + std::size_t(c)];
+      for (int k = 1; k <= n[2]; ++k)
+        for (int j = 1; j <= n[1]; ++j)
+          for (int i = 1; i <= n[0]; ++i) {
+            // AddScalarAdvVector of the mean fields with weight 1
+            const real a = kappa_flux((*vel[c])(i, j, k), S(i - di, j - dj, k - dk), S(i, j, k),
+                                      S(i + di, j + dj, k + dk), S(i + 2 * di, j + 2 * dj, k + 2 * dk));
+            avg[l].push_back(static_cast<float>(F(i, j, k)));
+            adv[l].push_back(static_cast<float>(a));
+            trb[l].push_back(static_cast<float>(F(i, j, k) - a));
+          }
+    }
+    for (std::size_t l = 0; l < ns; ++l) f.scalars(scalar_name("scalfl-avg-", l), avg[l].data(), avg[l].size());
+    for (std::size_t l = 0; l < ns; ++l) f.scalars(scalar_name("scalfl-adv-", l), adv[l].data(), adv[l].size());
+    for (std::size_t l = 0; l < ns; ++l) f.scalars(scalar_name("scalfl-trb-", l), trb[l].data(), trb[l].size());
+  }
+}
+
+void OutputWriter::append_scalar_sums(const std::vector<real>& v) const {
+  if (c_.num_scalars <= 0 || !c_.out.scalsum_time) return;
+  std::FILE* f = std::fopen((dir_ + "scalsumtime.unf").c_str(), "ab");
+  if (!f) throw std::runtime_error("cannot open " + dir_ + "scalsumtime.unf");
+  if (!v.empty()) std::fwrite(v.data(), sizeof(real), v.size(), f);
+  std::fclose(f);
 }
 
 bool OutputWriter::frame_temperature(int d) const { return c_.enable_buoyancy && c_.frames[d].flags.temperature; }
@@ -182,6 +306,7 @@ void OutputWriter::init_time_series() const {
     if (f) std::fclose(f);
   };
   create("times.unf");
+  if (c_.num_scalars > 0 && c_.out.scalsum_time) create("scalsumtime.unf");
   if (c_.wallmodeltype > 0 && c_.out.ustar) create("Retau.unf");
   if (tflux_series()) create("tflux.unf");
   // created when tstar is stored (ELMM checks store%tstar here), written only with moisture

@@ -19,6 +19,7 @@ using conf::parse_int;
 using conf::parse_logical;
 using conf::parse_real;
 using conf::split_list;
+using conf::TreeField;
 using conf::TreeObject;
 
 [[noreturn]] void unsupported(const std::string& what) {
@@ -201,6 +202,7 @@ void read_les(Config& c, const std::string& file) {
           if (cm > 0 && sgs == 2) c.C_sigma = cm;
           if (cm > 0 && sgs == 1) c.C_smagorinsky = cm;
           if (cm > 0 && sgs == 3) c.C_vreman = cm;
+          if (cm > 0 && sgs == 5) c.C_mts = cm;
         });
       } else if (name == "filter" || name == "wall_model") {
         // NOTE: ELMM (initial.f90, get_les) dispatches *both* filter() and
@@ -358,18 +360,90 @@ void read_output(Config& c, const std::string& file) {
   get("store%out_moisture", c.out.out_moisture);
   get("store%avg_temperature", c.out.avg_temperature);
   get("store%avg_moisture", c.out.avg_moisture);
+  get("store%scalars", c.out.scalars);
+  get("store%scalars_avg", c.out.scalars_avg);
+  get("store%scalars_variance", c.out.scalars_variance);
+  get("store%avg_flux_scalar", c.out.avg_flux_scalar);
+  get("store%scalsum_time", c.out.scalsum_time);
+  // switches of outputs that are not ported: accepted only when off
+  for (const char* key : {"store%scalars_max", "store%scalars_intermitency", "store%avg_flux_scalar_sgs",
+                          "store%scaltotsum_time", "store%avg_vorticity", "store%out_vorticity", "store%out_lambda2",
+                          "store%deposition", "store%tke", "store%dissip", "store%probes_fluxes"}) {
+    int v = 0;
+    get(key, v);
+    if (v != 0) unsupported(std::string(key) + " = " + std::to_string(v));
+  }
   for (const auto& [k, v] : kv) {
-    static const char* known[] = {"store%u", "store%v", "store%w", "store%out", "store%avg", "store%out_u",
-                                  "store%out_pr", "store%out_prtype", "store%out_viscosity",
-                                  "store%out_divergence", "store%avg_u", "store%avg_pr", "store%avg_prtype",
-                                  "store%avg_uu_prime", "store%ustar", "store%tstar", "store%mstar",
-                                  "store%out_temperature", "store%out_moisture", "store%avg_temperature",
-                                  "store%avg_moisture"};
+    static const char* known[] = {
+        "store%u", "store%v", "store%w", "store%out", "store%avg", "store%out_u", "store%out_pr", "store%out_prtype",
+        "store%out_viscosity", "store%out_divergence", "store%avg_u", "store%avg_pr", "store%avg_prtype",
+        "store%avg_uu_prime", "store%ustar", "store%tstar", "store%mstar", "store%out_temperature",
+        "store%out_moisture", "store%avg_temperature", "store%avg_moisture", "store%scalars", "store%scalars_avg",
+        "store%scalars_variance", "store%avg_flux_scalar", "store%scalsum_time", "store%scalars_max",
+        "store%scalars_intermitency", "store%avg_flux_scalar_sgs", "store%scaltotsum_time", "store%avg_vorticity",
+        "store%out_vorticity", "store%out_lambda2", "store%deposition", "store%tke", "store%dissip",
+        "store%probes_fluxes"};
     bool ok = false;
     for (auto* kn : known) ok |= (k == kn);
-    if (!ok) std::fprintf(stderr, "Warning: output.conf entry '%s' is not supported and ignored.\n", k.c_str());
+    // display%... only selects what ELMM prints to the terminal
+    if (!ok && k.rfind("display%", 0) != 0)
+      std::fprintf(stderr, "Warning: output.conf entry '%s' is not supported and ignored.\n", k.c_str());
   }
-  if (c.out.avg_UU_prime) unsupported("store%avg_UU_prime");
+  // AllocateOutputs: the separate fluctuation files need the mean velocity
+  if (c.out.avg_U == 0 && c.out.avg_UU_prime > 1) c.out.avg_U = 1;
+}
+
+void read_scalar_sides(conf::GetFile& g, ScalarFieldConfig& sc);
+
+// scalars.conf (ReadConfiguration): passive scalars and their boundary conditions.
+void read_passive_scalars(Config& c, const std::string& file) {
+  if (!conf::file_exists(file)) return;
+  conf::GetFile g(file);
+  c.num_scalars = int(g.next_int());
+  const long deposition = g.next_int(), settling = g.next_int();
+  (void)g.next_int();   // partdistrib: particle categories, used only by deposition and settling
+  (void)g.next_real();  // totalscalsource: used only by the legacy point sources
+  (void)g.next_int();   // scalsourcetype: selects whether particle properties follow
+  if (c.num_scalars > 0 && deposition != 0) unsupported("scalar deposition (scalars.conf)");
+  if (c.num_scalars > 0 && settling != 0) unsupported("gravitational settling of scalars (scalars.conf)");
+  read_scalar_sides(g, c.passive);
+  c.passive.enabled = c.num_scalars > 0;
+  if (c.num_scalars < 0) c.num_scalars = 0;
+}
+
+// area_sources.conf (get_area_sources): read only when there are scalars.
+void read_area_sources(Config& c, const std::string& file) {
+  if (c.num_scalars == 0 || !conf::file_exists(file)) return;
+  for (const TreeObject& o : conf::parse_tree_file(file)) {
+    if (downcase(o.name) != "area_source")
+      throw std::runtime_error("Unknown object type " + downcase(o.name) + " in " + file);
+    if (o.fields.empty()) throw std::runtime_error("No fields in the AreaSource object in " + file);
+    AreaSourceConfig a;
+    bool shape = false;
+    for (const TreeField& f : o.fields) {
+      const std::string n = downcase(f.name);
+      if (n == "scalar_number") a.scalar = int(parse_int(f.value));
+      else if (n == "flux") a.flux = real(parse_real(f.value));
+      else if (n == "geometric_shape") {
+        if (!f.is_object()) throw std::runtime_error("Invalid geometric shape for area source in " + file);
+        const TreeObject& s = f.nested[0];
+        if (downcase(s.name) != "circle")
+          throw std::runtime_error("Invalid geometric shape for area source in " + file +
+                                   " (supported variants: Circle), received: " + s.name);
+        for (const TreeField& sf : s.fields) {
+          const std::string sn = downcase(sf.name);
+          if (sn == "xc") a.xc = real(parse_real(sf.value));
+          else if (sn == "yc") a.yc = real(parse_real(sf.value));
+          else if (sn == "r") a.r = real(parse_real(sf.value));
+        }
+        shape = true;
+      }
+    }
+    if (!shape) throw std::runtime_error("area_source without geometric_shape in " + file);
+    if (a.scalar < 1 || a.scalar > c.num_scalars)
+      throw std::runtime_error("area_source scalar_number out of range in " + file);
+    c.area_sources.push_back(a);
+  }
 }
 
 // thermal.conf / moisture.conf share one layout after their leading parameters.
@@ -493,9 +567,9 @@ Config Config::load(const std::string& dir) {
   Config c;
   c.case_dir = dir;
 
-  for (const char* f : {"scalars.conf", "obstacles.conf", "forcing.conf", "probes.conf", "stagframes.conf",
-                        "inlet.conf", "area_sources.conf", "line_sources.conf", "point_sources.conf",
-                        "buoyant_scalars.conf", "scalar_removal_zones.conf", "xgrid.txt", "ygrid.txt", "zgrid.txt"})
+  for (const char* f : {"obstacles.conf", "forcing.conf", "probes.conf", "stagframes.conf", "inlet.conf",
+                        "line_sources.conf", "point_sources.conf", "buoyant_scalars.conf",
+                        "scalar_removal_zones.conf", "xgrid.txt", "ygrid.txt", "zgrid.txt"})
     if (conf::file_exists(path_in(dir, f))) unsupported(std::string("presence of ") + f);
 
   read_cmd(c, path_in(dir, "cmd.conf"));
@@ -563,9 +637,13 @@ Config Config::load(const std::string& dir) {
   else c.moisture.btype.fill(0);
   c.molecular_diffusivity = c.molecular_viscosity / c.Prandtl;
 
+  read_passive_scalars(c, path_in(dir, "scalars.conf"));
+  read_area_sources(c, path_in(dir, "area_sources.conf"));
+
   read_time_stepping(c, path_in(dir, "time_stepping.conf"));
   read_frames(c, path_in(dir, "frames.conf"));
   read_output(c, path_in(dir, "output.conf"));
+  if (c.num_scalars < 1) c.out.scalars = c.out.scalars_avg = c.out.scalsum_time = 0;
   read_pressure_solution(c, path_in(dir, "pressure_solution.conf"));
   read_profiles(c, path_in(dir, "profiles.conf"));
   c.pr_gradient_profile = read_three_columns(path_in(dir, "pressure_gradient_profile.conf"));
@@ -580,8 +658,8 @@ Config Config::load(const std::string& dir) {
   if (c.task_type != 0) unsupported("task_type != 0");
   if (c.initcondsfromfile != 0) unsupported("initial conditions from files");
   if (c.sgs != SgsModel::None && c.sgs != SgsModel::Sigma && c.sgs != SgsModel::Vreman &&
-      c.sgs != SgsModel::Smagorinsky)
-    unsupported("subgrid models other than none, Smagorinsky, sigma and Vreman");
+      c.sgs != SgsModel::Smagorinsky && c.sgs != SgsModel::MTS)
+    unsupported("subgrid models other than none, Smagorinsky, sigma, Vreman and MTS");
   if (c.subsidence_gradient != 0) unsupported("subsidence");
   for (int axis = 0; axis < 3; ++axis) {
     const BcType a = c.btype[2 * axis], b = c.btype[2 * axis + 1];
@@ -597,19 +675,23 @@ Config Config::load(const std::string& dir) {
       if (c.btype[s] == BcType::Noslip && c.z0_side[s] <= 0)
         throw std::runtime_error("The wall model requires positive viscosity or roughness length.");
   }
-  if (c.stg.enabled && c.stg.profile != 1) unsupported("STG profiles other than 'constant'");
+  if (c.stg.enabled && c.stg.profile == 4) unsupported("STG profiles read from files");
   if (c.geostrophic_profile.size() > 1 && c.pr_gradient_profile.size() > 1)
     unsupported("both pressure_gradient_profile.conf and geostrophic_wind_profile.conf with profiles");
   if (c.inlet_type == InletType::Geostrophic && c.geostrophic_profile.size() < 2)
     unsupported("ic(inlet_type=geostrophic) without a geostrophic_wind_profile.conf of at least two rows");
   if (!c.ts.variable) unsupported("constant time steps");
   if (c.enable_moisture && !c.enable_buoyancy) unsupported("moisture without buoyancy (thermal.conf)");
-  for (const ScalarFieldConfig* sc : {&c.temperature, &c.moisture}) {
+  for (const ScalarFieldConfig* sc : {&c.temperature, &c.moisture, &c.passive}) {
     if (!sc->enabled) continue;
-    const char* what = sc == &c.temperature ? "temperature" : "moisture";
+    const char* what = sc == &c.temperature ? "temperature" : (sc == &c.moisture ? "moisture" : "passive scalars");
     for (int s = West; s <= North; ++s)
-      if (sc->btype[s] != int(BcType::Periodic))
-        unsupported(std::string(what) + " boundary conditions other than periodic in x and y");
+      if (sc->btype[s] < 0 || sc->btype[s] > int(BcType::ConstFlux))
+        unsupported(std::string(what) + " boundary type " + std::to_string(sc->btype[s]) + " in x or y");
+    // CommonBase updates the northern constant-flux ghost cell from its own old value
+    if (sc->btype[North] == int(BcType::ConstFlux))
+      unsupported(std::string(what) + " constant-flux condition on the northern side (ELMM's ghost-cell update "
+                                      "there depends on the previous ghost value)");
     if (c.btype[Bottom] == BcType::Periodic)
       unsupported(std::string(what) + " with periodic z boundaries (ELMM's ghost-cell copies are inconsistent there)");
     for (int s = Bottom; s <= Top; ++s) {
@@ -620,6 +702,10 @@ Config Config::load(const std::string& dir) {
         unsupported(std::string(what) + " Dirichlet condition on a wall with the wall model (prescribed surface values)");
     }
   }
+  if (c.num_scalars > 0 && c.profiles.enabled) unsupported("vertical profiles (profiles.conf) with passive scalars");
+  // OutputAvgFluxes reads Scalar_avg and U_avg, which ELMM allocates only when they are stored
+  if (c.num_scalars > 0 && c.averaging() && c.out.avg_flux_scalar && (!c.out.scalars_avg || c.out.avg_U == 0))
+    unsupported("store%avg_flux_scalar without store%scalars_avg and store%avg_U");
   if (c.nx < 8 || c.ny < 8 || c.nz < 8) unsupported("grids smaller than 8 cells in any direction");
   return c;
 }

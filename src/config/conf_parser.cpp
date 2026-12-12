@@ -189,9 +189,18 @@ class TreeParser {
       if (f.name.empty()) throw err("expected field name");
       expect('=');
       skip_ws();
-      if (p_ < t_.size() && t_[p_] == '(') {
-        ++p_;
+      std::size_t q = p_;  // a named object value: Name( ... )
+      while (q < t_.size() && (std::isalnum(static_cast<unsigned char>(t_[q])) || t_[q] == '_')) ++q;
+      std::size_t r = q;
+      while (r < t_.size() && (t_[r] == ' ' || t_[r] == '\t')) ++r;
+      const bool named = q > p_ && std::isalpha(static_cast<unsigned char>(t_[p_])) && r < t_.size() && t_[r] == '(';
+      if (named || (p_ < t_.size() && t_[p_] == '(')) {
         TreeObject o;
+        if (named) {
+          o.name = t_.substr(p_, q - p_);
+          p_ = r;
+        }
+        ++p_;
         o.fields = parse_fields();
         f.nested.push_back(std::move(o));
       } else {

@@ -86,3 +86,25 @@ TEST_CASE("cbl: scalars, free-slip top and profiles are read", "[config]") {
   CHECK(g.p.ghost_vel[0].ax[2].hi == AxisRule::CopyEdge);
   CHECK(g.p.ghost_vel[2].ax[2].hi == AxisRule::MirrorFace);
 }
+
+TEST_CASE("diplos: passive scalars, area sources and MTS are read", "[config]") {
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/diplos");
+  CHECK(c.sgs == SgsModel::MTS);
+  CHECK(c.advection_method == 5);
+  CHECK(c.num_scalars == 3);
+  CHECK(c.passive.btype[West] == int(BcType::Dirichlet));
+  CHECK(c.passive.btype[East] == int(BcType::Neumann));
+  CHECK(c.passive.btype[South] == int(BcType::Periodic));
+  REQUIRE(c.area_sources.size() == 3);
+  CHECK(c.area_sources[2].scalar == 3);
+  CHECK(c.area_sources[2].xc == Approx(1));
+  CHECK(c.area_sources[2].yc == Approx(-1.5));
+  CHECK(c.area_sources[2].r == Approx(0.1));
+  CHECK(c.area_sources[2].flux == Approx(1e-3));
+  CHECK(c.stg.enabled);
+  CHECK(c.stg.profile == 2);  // log
+  CHECK(c.stg.z0 == Approx(0.1));
+  CHECK(c.out.avg_UU_prime == 3);
+  CHECK(c.out.avg_flux_scalar == 1);
+  CHECK(c.out.scalars_variance == 1);
+}

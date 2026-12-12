@@ -123,6 +123,21 @@ Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) 
       case SgsModel::Sigma: pp_.sgs_C = (cfg_.C_sigma * width) * (cfg_.C_sigma * width); break;
       case SgsModel::Smagorinsky: pp_.sgs_C = (width * cfg_.C_smagorinsky) * (width * cfg_.C_smagorinsky); break;
       case SgsModel::Vreman: pp_.sgs_C = cfg_.C_vreman * (filter_ratio * filter_ratio); break;
+      case SgsModel::MTS: {
+        pp_.sgs_C = cfg_.C_mts;
+        pp_.mts_rec_width = real(1) / std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3));
+        // FilterTopHat_no_Utype: the box of each component steps back from no-slip / Dirichlet sides
+        const auto wall = [&](int side) {
+          return cfg_.btype[side] == BcType::Noslip || cfg_.btype[side] == BcType::Dirichlet;
+        };
+        const int* n[3] = {gp_.Un, gp_.Vn, gp_.Wn};
+        for (int c = 0; c < 3; ++c)
+          for (int a = 0; a < 3; ++a) {
+            pp_.mts_lo[c][a] = 1 + (wall(2 * a) ? 1 : 0);
+            pp_.mts_hi[c][a] = n[c][a] - (wall(2 * a + 1) ? 1 : 0);
+          }
+        break;
+      }
       default: break;
     }
   }
@@ -149,6 +164,9 @@ Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) 
 
   setup_scalars();
   pp_.n_scalars = n_scalars_;
+  // TimeStepEuler / dynamics: ComputeTDiff runs only with buoyancy; otherwise the
+  // diffusivity keeps its value from InitialConditions
+  tdiff_dynamic_ = cfg_.enable_buoyancy;
   profiles_ = cfg_.profiles.enabled;
   pp_.scalar_wall = (gp_.wm_bottom || gp_.wm_top) && (n_scalars_ > 0 || profiles_);
 
@@ -168,10 +186,14 @@ Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) 
 // Scalar boundary conditions and wall-model surface fluxes
 // (CommonBase, GetOutsideBoundariesWM_Pr, TemperatureExtra/MoistureExtra).
 void Simulation::setup_scalars() {
-  n_scalars_ = 0;
-  if (cfg_.enable_buoyancy) scalar_kind_[n_scalars_++] = 0;
-  if (cfg_.enable_moisture) scalar_kind_[n_scalars_++] = 1;
+  scalar_kind_.clear();
+  if (cfg_.enable_buoyancy) scalar_kind_.push_back(0);
+  if (cfg_.enable_moisture) scalar_kind_.push_back(1);
+  for (int l = 0; l < cfg_.num_scalars; ++l) scalar_kind_.push_back(2 + l);
+  n_scalars_ = int(scalar_kind_.size());
+  sf_ = ScalarFields{};
   sf_.n = n_scalars_;
+  sf_.spec.resize(std::size_t(n_scalars_));
   // ComputeAreaFactor for a wall-normal z distance: (sqrt(dx dy))^2 / (dx dy dz)
   const real d = std::sqrt(gp_.dx * gp_.dy);
   const real area_factor = (d * (d / real(1))) / (gp_.dx * gp_.dy * gp_.dz);
@@ -179,11 +201,24 @@ void Simulation::setup_scalars() {
   const int nz = gp_.nz;
   real stale_moisture_flux = 0;  // the WMPoint template ELMM reuses from the bottom to the top
   for (int c = 0; c < n_scalars_; ++c) {
-    const bool moisture = scalar_kind_[c] == 1;
-    const ScalarFieldConfig& sc = moisture ? cfg_.moisture : cfg_.temperature;
+    const int kind = scalar_kind_[std::size_t(c)];
+    const bool moisture = kind == 1;
+    const ScalarFieldConfig& sc = kind == 0 ? cfg_.temperature : (moisture ? cfg_.moisture : cfg_.passive);
+    ScalarSpec& sp = sf_.spec[std::size_t(c)];
+    // x and y sides (uniform spacing h: dxmin, dxU(0) = dxU(nx) = dxmin)
+    for (int side = West; side <= North; ++side) {
+      ScalarSide& ss = side == West ? sp.west : side == East ? sp.east : side == South ? sp.south : sp.north;
+      const real h = side <= East ? gp_.dx : gp_.dy;
+      ss.type = sc.btype[side];
+      ss.value = sc.side[side];
+      ss.d[0] = h;
+      ss.d[1] = 2 * h;
+      ss.d[2] = 3 * h;
+      if (side == East) ss.flux_f2 = 2;
+    }
     for (int side : {int(Bottom), int(Top)}) {
       const bool bottom = side == Bottom;
-      ScalarSide& ss = bottom ? sf_.bottom[c] : sf_.top[c];
+      ScalarSide& ss = bottom ? sp.bottom : sp.top;
       ss.type = sc.btype[side];
       ss.value = sc.side[side];
       if (bottom) {
@@ -199,7 +234,7 @@ void Simulation::setup_scalars() {
       }
       const bool wall_points = cfg_.btype[side] == BcType::Noslip && cfg_.wallmodeltype > 0;
       ss.wall_points = wall_points;
-      if (!wall_points) continue;
+      if (!wall_points || kind >= 2) continue;  // ScalarExtra adds no surface flux to passive scalars
       real flux = 0;
       if (ss.type == int(BcType::ConstFlux)) flux = bottom ? ss.value : -ss.value;
       else if (moisture && !bottom) flux = stale_moisture_flux;
@@ -213,16 +248,19 @@ void Simulation::setup_scalars() {
 
 real* Simulation::scalar(int buffer, int kind) const {
   for (int c = 0; c < n_scalars_; ++c)
-    if (scalar_kind_[c] == kind) return sc_[buffer][c].get();
+    if (scalar_kind_[std::size_t(c)] == kind) return sc_[buffer][std::size_t(c)].get();
   return nullptr;
 }
 
 ScalarFields Simulation::scalars(int in_buffer) const {
   ScalarFields f = sf_;
-  for (int c = 0; c < n_scalars_; ++c) {
-    f.in[c] = sc_[in_buffer][c].get();
-    f.out[c] = sc_[1 - in_buffer][c].get();
-    f.tend[c] = sc_tend_[c].get();
+  f.in.clear();
+  f.out.clear();
+  f.tend.clear();
+  for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {
+    f.in.push_back(sc_[in_buffer][c].get());
+    f.out.push_back(sc_[1 - in_buffer][c].get());
+    f.tend.push_back(sc_tend_[c].get());
   }
   f.tdiff = tdiff_.get();
   return f;
@@ -252,13 +290,66 @@ void Simulation::allocate() {
   alloc(phi_);
   alloc(rhs_);
   alloc(nu_);
-  for (int c = 0; c < n_scalars_; ++c) {
+  const bool averaging = cfg_.averaging();
+  const std::size_t ns = std::size_t(n_scalars_);
+  for (auto& v : {&sc_[0], &sc_[1], &sc_tend_, &sc_avg_, &sc_var_, &area_src_}) v->resize(ns);
+  sc_fl_.resize(3 * ns);
+  for (std::size_t c = 0; c < ns; ++c) {
     alloc(sc_[0][c]);
     alloc(sc_[1][c]);
     alloc(sc_tend_[c]);
-    alloc(sc_avg_[c]);
+    const int kind = scalar_kind_[c];
+    const bool avg = kind == 0 ? cfg_.out.avg_temperature : kind == 1 ? cfg_.out.avg_moisture : cfg_.out.scalars_avg;
+    if (averaging && avg) alloc(sc_avg_[c]);
+    if (averaging && kind >= 2 && cfg_.out.scalars_variance) alloc(sc_var_[c]);
+    if (averaging && kind >= 2 && cfg_.out.avg_flux_scalar)
+      for (int a = 0; a < 3; ++a) alloc(sc_fl_[3 * c + std::size_t(a)]);
   }
   if (n_scalars_ > 0) alloc(tdiff_);
+  scalar_stats_ = averaging && cfg_.num_scalars > 0 &&
+                  (cfg_.out.scalars_avg || cfg_.out.scalars_variance || cfg_.out.avg_flux_scalar);
+
+  // ---- area sources (InitAreaSources): the first fluid cell above the floor in each
+  // column whose centre lies in the circle; the total release is spread over their volume ----
+  {
+    std::vector<std::vector<real>> maps(ns);
+    for (const AreaSourceConfig& a : cfg_.area_sources) {
+      const auto it = std::find(scalar_kind_.begin(), scalar_kind_.end(), 2 + a.scalar - 1);
+      const std::size_t c = std::size_t(it - scalar_kind_.begin());
+      std::vector<int> cells;
+      real total_volume = 0;
+      for (int j = 1; j <= gp_.ny; ++j)
+        for (int i = 1; i <= gp_.nx; ++i) {
+          const real x = grid_.xPr(i), y = grid_.yPr(j);
+          if ((a.xc - x) * (a.xc - x) + (a.yc - y) * (a.yc - y) <= a.r * a.r) {
+            total_volume = total_volume + gp_.dx * gp_.dy * gp_.dz;  // k = 1: no solid bodies
+            cells.push_back((i - 1) + (j - 1) * gp_.nx);
+          }
+        }
+      const real f = total_volume > 0 ? a.flux / total_volume : a.flux;
+      if (maps[c].empty()) maps[c].assign(std::size_t(gp_.nx) * gp_.ny, real(0));
+      for (int t : cells) maps[c][std::size_t(t)] += f;  // overlapping sources: summed before adding
+    }
+    for (std::size_t c = 0; c < ns; ++c) {
+      if (maps[c].empty()) continue;
+      area_src_[c].allocate(maps[c].size());
+      area_src_[c].upload(maps[c].data(), maps[c].size());
+      sf_.spec[c].area_source = area_src_[c].get();
+    }
+  }
+
+  // ---- avg_UU_prime: <uu>, <vv>, <ww>, <uv>, <uw>, <vw> and their subgrid parts, subgrid TKE ----
+  if (averaging && cfg_.out.avg_UU_prime > 0) {
+    stress_buf_.resize(13);
+    for (auto& b : stress_buf_) alloc(b);
+    real** dst[13] = {&stress_.uu,     &stress_.vv,     &stress_.ww,     &stress_.uv,     &stress_.uw,
+                      &stress_.vw,     &stress_.uu_sgs, &stress_.vv_sgs, &stress_.ww_sgs, &stress_.uv_sgs,
+                      &stress_.uw_sgs, &stress_.vw_sgs, &stress_.tke_sgs};
+    for (int q = 0; q < 13; ++q) *dst[q] = stress_buf_[std::size_t(q)].get();
+    const real filter_ratio = cfg_.filtertype == 1 ? real(2) : real(1);
+    // Ck = 0.1 is a single-precision literal in AddSubgridStresses
+    stress_.tke_width = real(0.1f) * (filter_ratio * std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3)));
+  }
 
   // ---- imposed pressure-gradient profiles (get_pressure_gradient, get_geostrophic_wind) ----
   {
@@ -310,6 +401,12 @@ void Simulation::allocate() {
   ts_cap_ = opt_.batch + 2;
   ts_.allocate(std::size_t(ts_cap_));
   ts_host_.allocate(std::size_t(ts_cap_));
+  if (cfg_.out.scalsum_time && cfg_.num_scalars > 0) {
+    const std::size_t n = std::size_t(cfg_.num_scalars);
+    scalsum_partial_.allocate(n * kScalarSumBlocks);
+    scalsum_ring_.allocate(n * std::size_t(ts_cap_));
+    scalsum_host_.allocate(n * std::size_t(ts_cap_));
+  }
 
   frames_.n = int(cfg_.frames.size());
   for (int f = 0; f < frames_.n; ++f) {
@@ -373,14 +470,17 @@ void Simulation::setup_profiles() {
   prof_cur_.allocate(n);
   prof_cur_.zero();
   pb.cur = prof_cur_.get();
-  if (n_scalars_) {
+  if (n_scalars_) {  // temperature (0) and moisture (1); passive scalars have no profiles here
     prof_flux_.allocate(2 * std::size_t(pb.nlev));
     prof_flux_.zero();
     pb.adv_flux = prof_flux_.get();
     sf_.flux_profile = pb.adv_flux;
+    for (int c = 0; c < n_scalars_; ++c)
+      if (!passive(c)) sf_.spec[std::size_t(c)].flux_profile = pb.adv_flux + scalar_kind_[std::size_t(c)] * pb.nlev;
   }
   const real filter_ratio = cfg_.filtertype == 1 ? real(2) : real(1);
-  pb.tke_width = real(0.1) * (filter_ratio * std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3)));
+  // Ck = 0.1 is a single-precision literal in StressProfiles
+  pb.tke_width = real(0.1f) * (filter_ratio * std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3)));
   pb.ground_tflux = gp_.wm_bottom ? pp_.wm_tflux_bottom : real(0);
   pb.ground_mflux = 0;
   if (gp_.wm_bottom && cfg_.enable_moisture && cfg_.moisture.btype[Bottom] == int(BcType::ConstFlux))
@@ -501,6 +601,7 @@ void Simulation::initialize() {
     launch_scalar_bounds(gp_, scalars(0), st_.get(), stream_);
   }
   launch_end_step(gp_, pr_.get(), wm_, st_.get(), ts_.get(), ts_cap_, frames_, false, stream_);
+  enqueue_scalar_sums(0, stream_);
   launch_frames(gp_, u, pr_.get(), scalar(0, 0), scalar(0, 1), frames_, st_.get(), stream_);
   end_of_step_outputs(u, 0, stream_);
   // TMarchRK3, first call: BoundUVW(U, V, W)
@@ -519,7 +620,8 @@ void Simulation::initial_conditions() {
   u_[0][0].upload(iv.U.data(), n);
   u_[0][1].upload(iv.V.data(), n);
   u_[0][2].upload(iv.W.data(), n);
-  for (int c = 0; c < n_scalars_; ++c) {
+  for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {  // passive scalars start at zero
+    if (scalar_kind_[c] >= 2) continue;
     const auto& f = scalar_kind_[c] == 0 ? iv.T : iv.Q;
     sc_[0][c].upload(f.data(), n);
   }
@@ -562,8 +664,8 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
   for (int stage = 1; stage <= 3; ++stage) {
     const ScalarFields sf = scalars(sc_in);
     // SubgridStresses + advection (+ TimeStepLength before the first stage)
-    launch_stage_prologue(gp_, pp_, in, adv, nu_.get(), n_scalars_ ? tdiff_.get() : nullptr, wm_, true, stage == 1,
-                          st, s);
+    launch_stage_prologue(gp_, pp_, in, adv, nu_.get(), tdiff_dynamic_ ? tdiff_.get() : nullptr, wm_, true,
+                          stage == 1, st, s);
     mark("prologue");
     if (n_scalars_) {
       launch_scalar_bounds(gp_, sf, st, s);  // BoundTemperature / BoundMoisture at the start of ScalarRK3
@@ -606,24 +708,47 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     sc_in = 1 - sc_in;
   }
   // time advance + OutTStep
-  if (profiles_) {
-    launch_scalar_wall_points(gp_, pp_, in, nu_.get(), wm_, false, st, s);
+  if (profiles_) launch_scalar_wall_points(gp_, pp_, in, nu_.get(), wm_, false, st, s);
+  if (n_scalars_ && (profiles_ || scalar_stats_)) {
     // the end of ScalarRK3 refreshes the ghosts with the diffusivity of the last stage
     ScalarFields fin = scalars(sc_in);
     launch_scalar_bounds(gp_, fin, st, s);
   }
   launch_end_step(gp_, pr_.get(), wm_, st, ts_.get(), ts_cap_, frames_, true, s);
+  enqueue_scalar_sums(sc_in, s);
   if (cfg_.averaging()) {
-    const real* sc[2] = {cfg_.out.avg_temperature ? scalar(sc_in, 0) : nullptr,
-                         cfg_.out.avg_moisture ? scalar(sc_in, 1) : nullptr};
+    const real* sc[2] = {nullptr, nullptr};
     real* sca[2] = {nullptr, nullptr};
-    for (int c = 0; c < n_scalars_; ++c)
-      if (sc[scalar_kind_[c]]) sca[scalar_kind_[c]] = sc_avg_[c].get();
+    for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {
+      const int kind = scalar_kind_[c];
+      if (kind < 2 && sc_avg_[c].get()) {
+        sc[kind] = sc_[sc_in][c].get();
+        sca[kind] = sc_avg_[c].get();
+      }
+    }
     launch_accumulate_averages(gp_, in, pr_.get(), sc, tmp3(avg_), pr_avg_.get(), sca, st, s);
+    if (stress_.uu) launch_accumulate_stresses(gp_, in, nu_.get(), pp_.nu_mol, stress_, st, s);
+    for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {
+      if (scalar_kind_[c] < 2) continue;
+      ScalarStats ss;
+      ss.s = sc_[sc_in][c].get();
+      ss.avg = sc_avg_[c].get();
+      ss.var = sc_var_[c].get();
+      for (int a = 0; a < 3; ++a) ss.fl[a] = sc_fl_[3 * c + std::size_t(a)].get();
+      if (ss.avg || ss.var || ss.fl[0]) launch_accumulate_scalar_stats(gp_, in, tdiff_.get(), ss, st, s);
+    }
   }
   launch_frames(gp_, in, pr_.get(), scalar(sc_in, 0), scalar(sc_in, 1), frames_, st, s);
   end_of_step_outputs(in, sc_in, s);
   mark("step_end");
+}
+
+void Simulation::enqueue_scalar_sums(int sc_buffer, cudaStream_t s) {
+  if (!scalsum_ring_.get()) return;
+  std::vector<const real*> f;
+  for (int c = 0; c < n_scalars_; ++c)
+    if (passive(c)) f.push_back(sc_[sc_buffer][std::size_t(c)].get());
+  launch_scalar_sums(gp_, f, scalsum_partial_.get(), scalsum_ring_.get(), ts_cap_, st_.get(), s);
 }
 
 void Simulation::build_graphs() {
@@ -661,6 +786,10 @@ void Simulation::drain(bool print) {
   CUDA_CHECK(cudaMemcpyAsync(st_host_.get(), st_.get(), sizeof(StepState), cudaMemcpyDeviceToHost, stream_));
   CUDA_CHECK(cudaMemcpyAsync(ts_host_.get(), ts_.get(), sizeof(TimeSeriesSample) * ts_cap_, cudaMemcpyDeviceToHost,
                              stream_));
+  const std::size_t nsum = std::size_t(cfg_.num_scalars);
+  if (scalsum_ring_.get())
+    CUDA_CHECK(cudaMemcpyAsync(scalsum_host_.get(), scalsum_ring_.get(), sizeof(real) * nsum * std::size_t(ts_cap_),
+                               cudaMemcpyDeviceToHost, stream_));
   stream_.sync();
   // 2) only the frame slots written since the last drain
   bool copied = false;
@@ -686,6 +815,10 @@ void Simulation::drain(bool print) {
       std::printf("  dt: %12.6f\n", double(smp.dt));
     }
     series_.push_back(smp);
+    if (scalsum_ring_.get()) {
+      const real* row = scalsum_host_.get() + std::size_t(i % ts_cap_) * nsum;
+      scalsum_series_.insert(scalsum_series_.end(), row, row + nsum);
+    }
   }
   ts_drained_ = s.ts_count;
 
@@ -703,6 +836,8 @@ void Simulation::drain(bool print) {
   if (opt_.write_outputs && series_.size() >= 10000) {  // like ELMM's time_series_max_length
     out_->append_time_series(series_);
     series_.clear();
+    out_->append_scalar_sums(scalsum_series_);
+    scalsum_series_.clear();
   }
 }
 
@@ -742,7 +877,7 @@ HostField Simulation::download_u(int comp) const { return download(u_[st_host_[0
 
 HostField Simulation::download_scalar(int kind) const {
   for (int c = 0; c < n_scalars_; ++c)
-    if (scalar_kind_[c] == kind) return download(sc_[st_host_[0].step % 2][c]);
+    if (scalar_kind_[std::size_t(c)] == kind) return download(sc_[st_host_[0].step % 2][std::size_t(c)]);
   throw std::runtime_error("download_scalar: scalar not enabled");
 }
 
@@ -764,33 +899,60 @@ void Simulation::finalize() {
     for (auto& x : P.v) x -= ref;
   }
   out_->write_final_fields(U, V, W, P, sc);
+  std::vector<HostField> passive_now;
+  for (int c = 0; c < n_scalars_; ++c)
+    if (passive(c)) passive_now.push_back(download(sc_[std::size_t(cur)][std::size_t(c)]));
+  if (cfg_.num_scalars > 0 && cfg_.out.scalars) out_->write_scalars(passive_now);
   out_->append_time_series(series_);
   series_.clear();
+  out_->append_scalar_sums(scalsum_series_);
+  scalsum_series_.clear();
   const double t = st_host_[0].time;
   if (cfg_.averaging() && t > cfg_.timeavg1) {
     HostField Ua = download(avg_[0]), Va = download(avg_[1]), Wa = download(avg_[2]), Pa = download(pr_avg_);
     OutputScalars sa;
     HostField Ta, Qa;
     std::vector<HostField*> fields{&Ua, &Va, &Wa, &Pa};
-    for (int c = 0; c < n_scalars_; ++c) {
+    std::vector<HostField> s_avg, s_var, s_fl;  // passive scalars
+    for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {
       const int kind = scalar_kind_[c];
-      if (kind == 0 && cfg_.out.avg_temperature) {
+      if (kind == 0 && sc_avg_[c].get()) {
         Ta = download(sc_avg_[c]);
         fields.push_back(&Ta);
         sa.T = &Ta;
       }
-      if (kind == 1 && cfg_.out.avg_moisture) {
+      if (kind == 1 && sc_avg_[c].get()) {
         Qa = download(sc_avg_[c]);
         fields.push_back(&Qa);
         sa.Q = &Qa;
       }
+      if (kind >= 2 && sc_avg_[c].get()) s_avg.push_back(download(sc_avg_[c]));
+      if (kind >= 2 && sc_var_[c].get()) s_var.push_back(download(sc_var_[c]));
+      if (kind >= 2 && sc_fl_[3 * c].get())
+        for (std::size_t a = 0; a < 3; ++a) s_fl.push_back(download(sc_fl_[3 * c + a]));
     }
-    if (t < cfg_.timeavg2) {  // OutputAvg: rescale an unfinished averaging window
+    std::unique_ptr<StressFields> stress;
+    if (stress_.uu) {
+      stress = std::make_unique<StressFields>();
+      HostField* dst[13] = {&stress->uu,     &stress->vv,     &stress->ww,     &stress->uv,     &stress->uw,
+                            &stress->vw,     &stress->uu_sgs, &stress->vv_sgs, &stress->ww_sgs, &stress->uv_sgs,
+                            &stress->uw_sgs, &stress->vw_sgs, &stress->tke_sgs};
+      for (std::size_t q = 0; q < 13; ++q) {
+        *dst[q] = download(stress_buf_[q]);
+        fields.push_back(dst[q]);
+      }
+    }
+    for (auto& f : s_avg) fields.push_back(&f);
+    for (auto& f : s_var) fields.push_back(&f);
+    for (auto& f : s_fl) fields.push_back(&f);
+    if (t < cfg_.timeavg2) {  // OutputAvg, OutputScalarStats, OutputAvgFluxes: rescale an unfinished window
       const real factor = real((cfg_.timeavg2 - cfg_.timeavg1) / (t - cfg_.timeavg1));
       for (auto* f : fields)
         for (auto& x : f->v) x *= factor;
     }
-    out_->write_averages(Ua, Va, Wa, Pa, sa);
+    out_->write_averages(Ua, Va, Wa, Pa, sa, stress.get());
+    if (!s_avg.empty()) out_->write_scalar_stats(s_avg, s_var.empty() ? nullptr : &s_var);
+    if (!s_fl.empty()) out_->write_scalar_fluxes(s_fl, s_avg, Ua, Va, Wa);
   }
   for (int f = 0; f < frames_.n; ++f) out_->write_frame_times(f, frame_time_log_[f]);
   drain_profiles(true);  // OutputProfiles: ForceSave of the averaging windows

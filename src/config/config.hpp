@@ -57,6 +57,14 @@ struct ScalarFieldConfig {
   ScalarProfileConfig profile;
 };
 
+// area_sources.conf (areasources.f90): a constant total release rate spread
+// uniformly over the first fluid cells above the floor inside a circle.
+struct AreaSourceConfig {
+  int scalar = 1;  // 1-based scalar_number
+  real flux = 0;   // total amount per unit time
+  real xc = 0, yc = 0, r = 0;
+};
+
 // profiles.conf (vertical_profiles.f90)
 struct ProfilesConfig {  // ProfileSwitches defaults (in working precision)
   bool enabled = false;
@@ -111,6 +119,8 @@ struct OutputConfig {  // outputs.f90 `store` defaults
   int avg_U = 1, avg_Pr = 1, avg_Prtype = 1, avg_UU_prime = 0;
   int avg_temperature = 1, avg_moisture = 1;
   int ustar = 1, tstar = 1, mstar = 1;
+  // passive scalars (reset to 0 by ReadConfiguration without scalars.conf)
+  int scalars = 1, scalars_avg = 1, scalars_variance = 0, avg_flux_scalar = 0, scalsum_time = 1;
 };
 
 struct Config {
@@ -138,7 +148,7 @@ struct Config {
 
   // les.conf
   SgsModel sgs = SgsModel::None;
-  real C_sigma = real(1.04), C_smagorinsky = real(0.122), C_vreman = real(0.041);
+  real C_sigma = real(1.04), C_smagorinsky = real(0.122), C_vreman = real(0.041), C_mts = real(0.05);
   int filtertype = 0;
   int wallmodeltype = 0;
 
@@ -156,6 +166,11 @@ struct Config {
   ScalarFieldConfig temperature, moisture;
   real molecular_diffusivity = 0;
 
+  // scalars.conf: passive scalars sharing one set of boundary conditions
+  int num_scalars = 0;
+  ScalarFieldConfig passive;
+  std::vector<AreaSourceConfig> area_sources;
+
   // geostrophic_wind_profile.conf / pressure_gradient_profile.conf: rows of (z, a, b)
   std::vector<std::array<real, 3>> geostrophic_profile, pr_gradient_profile;
 
@@ -169,7 +184,7 @@ struct Config {
   OutputConfig out;
 
   bool averaging() const { return timeavg2 >= timeavg1 && timeavg2 > 0; }
-  bool has_scalars() const { return enable_buoyancy || enable_moisture; }
+  bool has_scalars() const { return enable_buoyancy || enable_moisture || num_scalars > 0; }
 
   // Reads the case directory. Throws on parse errors or unsupported features.
   static Config load(const std::string& dir);

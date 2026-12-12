@@ -6,10 +6,15 @@ ELMM case directories and writes ELMM-compatible output files. It uses
 [poisson-solver](https://github.com/jiriklepl/poisson-solver), the GPU port of
 PoisFFT, for the pressure equation.
 
-It covers the code paths of ELMM's `channel` and `cbl` examples exactly, plus the
-variants listed in [Supported configuration subset](#supported-configuration-subset),
-and rejects anything else with an explicit error. Obstacles, inlets and passive
-scalars (the `horseshoe` and `DIPLOS` examples) are not ported yet.
+It covers the code paths of ELMM's `channel`, `cbl` and `DIPLOS` examples exactly,
+plus the variants listed in [Supported configuration subset](#supported-configuration-subset),
+and rejects anything else with an explicit error. Obstacles and walls in x or y (the
+`horseshoe` example) are not ported yet.
+
+The `DIPLOS` example ships with `les.conf` and `boundconds.conf` in an old positional
+format that the current ELMM revision cannot parse. `cases/diplos` contains the same
+case in the current format: `inlet.conf`, which ELMM no longer reads, is folded into
+`ic(stg=(...))`.
 
 | case `channel` (128×64×64, 2.5k steps to t=50) | time loop | per step |
 |---|---|---|
@@ -69,8 +74,14 @@ Output files have the same names and byte layout as ELMM's: `out.vtk`, `U/V/W.vt
 `times.unf`, `Retau.unf`, `tflux.unf`, `mflux.unf`, and the profile directories
 `average_profiles*/` and `instant_profiles/` (text files in gfortran's list-directed
 and `g0` number formats). Temperature and moisture appear in `out.vtk`, `avg.vtk`
-and the frames when enabled. The console prints the same `tstep:`/`dt:` lines, in
-batches.
+and the frames when enabled.
+
+Passive scalars add `scalars.vtk`, `scalars_avg.vtk` (mean, variance), the mean
+scalar fluxes `scalflu/v/w.vtk` (total, advective and turbulent parts) and
+`scalsumtime.unf`. `avg_UU_prime` adds the resolved and subgrid stresses to `avg.vtk`
+and writes `U/V/Wrms.vtk` and `U/V/Wrms_sgs.vtk`.
+
+The console prints the same `tstep:`/`dt:` lines, in batches.
 
 ## Source layout
 
@@ -86,16 +97,18 @@ src/
                               fused momentum update (forcing, buoyancy, diffusion, RK3)
     sgs.cuh, advection.cuh,   subgrid models, momentum advection schemes,
     wall_functions.cuh        smooth / rough / Monin-Obukhov wall functions
-    scalar_kernels.cu         temperature and moisture: ghost cells, kappa-scheme advection, diffusion, RK3
+    scalar_kernels.cu         temperature, moisture and passive scalars: ghost cells, kappa-scheme
+                              advection, diffusion, area sources, RK3 (kappa.hpp: the limited flux)
     pressure_kernels.cu       divergence, projection, ghost filling
     step_kernels.cu           step begin/end bookkeeping, time averages, frames
+    stats_kernels.cu          Reynolds and subgrid stresses, scalar statistics, scalar sums
     profile_kernels.cu        vertical profiles and the end-of-step wall model of the scalar points
     poisson.{hpp,cpp}         wrapper over poisson-solver (FFT/DCT, FD2 eigenvalues)
     state.hpp                 device-resident step state (dt, time, output triggers, ...)
   io/                         byte-compatible legacy-VTK writer, ELMM output files, profile files
   solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching, outputs
 tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regressions)
-cases/channel/, cases/cbl/    the ELMM `channel` and `cbl` examples
+cases/                        the ELMM `channel`, `cbl` and `DIPLOS` (diplos/) examples
 tools/                        Fortran reference build/run, case overrides, comparison tools
 cluster/                      Slurm/Apptainer scripts comparing both codes on a GPU node
 docs/ANALYSIS.md              analysis of the ELMM code path and the mapping to the GPU kernels
@@ -200,20 +213,30 @@ All comparisons are against the Fortran ELMM built from the same sources; see
    - time averages (complete and unfinished windows) and frames.
 6. **`cbl` (convective boundary layer)**, 64×64×32, 20 steps, `OMP_NUM_THREADS=1`:
    - double precision: the randomised initial temperature and moisture are
-     bit-identical; after 20 steps all fields agree to rel. L2 ≤ 5e-9, the `dt`
-     sequence and `times/Retau/tflux/mflux.unf` to ≤ 1e-13, and the profiles to
+     bit-identical; after 20 steps all fields agree to rel. L2 ≤ 3e-10 (temperature
+     and moisture float32-identical), the `dt` sequence and
+     `times/Retau/tflux/mflux.unf` to ≤ 1e-13, and the profiles to
      ~1e-6 except where they subtract nearly equal numbers (variances above the
      randomised layer, derived `profother` columns); 72 of the 105 profile files are
      byte-identical;
    - single precision: fields agree to rel. L2 ≤ 1.2e-3 after 20 steps, the time
      series to 1e-4.
-7. `ctest` covers:
+7. **`DIPLOS` (passive scalars from area sources, MTS model)**, 96×48×48,
+   `OMP_NUM_THREADS=1`, with the averaging window moved to start at t = 0 so that
+   the statistics are exercised:
+   - double precision, 20 steps: all 68 output fields (velocity, pressure, scalars,
+     their averages and variances, resolved and subgrid stresses, mean scalar
+     fluxes) agree to rel. L2 ≤ 4e-8, most to ~1e-10; the largest errors are in the
+     turbulent scalar fluxes, which are differences of nearly equal terms.
+     `scalsumtime.unf` agrees to 1e-14;
+   - single precision: all fields agree to rel. L2 ≤ 2e-5, the time series to 5e-5.
+8. `ctest` covers:
    - the parsers and the channel configuration;
    - RNG bit-exactness;
    - ghost scatter vs gather;
    - the Poisson residual against the discrete Laplacian;
    - divergence after projection;
-   - a 10-step end-to-end regression of `channel` and a 20-step one of `cbl`
+   - end-to-end regressions of `channel` (10 steps), `cbl` and `DIPLOS` (20 steps)
      against ELMM values;
    - graph vs eager execution being bit-identical.
 
@@ -255,7 +278,14 @@ Expected behaviour on the RTX PRO 6000:
 - The fixed ~46 graph nodes per step and the small single-block kernels will
   matter more there.
 
+With scalars the scalar transport dominates: `DIPLOS` at 384×192×192 (single
+precision, three scalars) runs at 88 ms/step on the 3060 Ti, 42 % of it in the scalar
+update. That kernel is ~4× above its memory-traffic minimum because each cell
+evaluates all six face fluxes and reads a 5-point stencil in each direction.
+
 Ideas not yet implemented:
+- A scalar kernel that marches in z and evaluates each face flux once (shared-memory
+  tiles in x and y), with all scalars of a stage in one launch.
 - Programmatic dependent launch (sm_90+) to overlap kernel tails.
 - Writing the divergence directly into poisson-solver's workspace, which removes
   its pack/unpack kernels. This needs a small API addition to the library.
@@ -265,14 +295,14 @@ Ideas not yet implemented:
 
 Anything outside this list is rejected at start-up with a message naming the feature.
 
-- **Grid:** uniform (no grid files), at least 8 cells per direction. Boundary
-  conditions are periodic in x and y; in z periodic, or no-slip / free-slip walls
-  (any combination of the two, e.g. a no-slip bottom and a free-slip top).
+- **Grid:** uniform (no grid files), at least 8 cells per direction. Velocity
+  boundary conditions are periodic in x and y; in z periodic, or no-slip / free-slip
+  walls (any combination of the two, e.g. a no-slip bottom and a free-slip top).
 - **Numerics:**
   - advection `advection_method` 0 (none), 2 (CD2, skew-symmetric), 4 (`CD4div`),
     5 (CD2 divergence form), 6 (CD2 advective form);
   - `discretization_order` 2, explicit diffusion;
-  - subgrid model `none`, `Smagorinsky`, `sigma` or `Vreman`;
+  - subgrid model `none`, `Smagorinsky`, `sigma`, `Vreman` or `MTS`;
   - wall model on the z walls: smooth, rough, and with a surface heat flux the
     Monin-Obukhov law;
   - explicit filter on or off;
@@ -286,26 +316,39 @@ Anything outside this list is rejected at start-up with a message naming the fea
     flux or zero gradient; surface fluxes through the wall-model points;
   - piecewise-linear initial profiles with random perturbations, hydrostatic
     initial pressure.
-- **Initial conditions:** `ic(stg=(...))` with the constant profile, or
-  `ic(inlet_type=zero|constant|shear|parabolic|geostrophic)`.
+- **Passive scalars** (`scalars.conf`, `area_sources.conf`):
+  - any number of scalars sharing one set of boundary conditions, transported like
+    temperature;
+  - area sources of `Circle` shape;
+  - scalar boundary conditions on all six sides: periodic, Dirichlet, Neumann,
+    constant flux (except on the northern side) or zero gradient, also where the
+    velocity is periodic.
+- **Initial conditions:** `ic(stg=(...))` with the constant, logarithmic or power-law
+  profile, or `ic(inlet_type=zero|constant|shear|parabolic|geostrophic)`.
 - **Time stepping:** variable time steps (CFL).
 - **Other files:** `pressure_solution.conf` (`bottom_pressure`, `check_divergence`),
   `cmd.conf` (`enable_top_sponge`, which has no effect in ELMM because the sponge
   height cannot be configured, `windangle`, `tilesize`, `debugparam`, `debuglevel`).
 - **Outputs:**
   - `out.vtk` (p, temperature, moisture, ptype, div, visc, u), `U/V/W.vtk`, time
-    averages, 2D `vtk_frame_domain` slices (p, temperature, moisture, u);
+    averages including `avg_UU_prime`, 2D `vtk_frame_domain` slices (p,
+    temperature, moisture, u);
+  - passive scalars: `scalars`, `scalars_avg`, `scalars_variance`,
+    `avg_flux_scalar`, `scalsum_time`;
   - `times.unf`, `Retau.unf`, `tflux.unf`, `mflux.unf`;
   - vertical profiles (`profiles.conf`: average, instantaneous and running-average
     profiles).
 - **Not supported yet:**
   - obstacles / immersed boundaries (`obstacles.conf`);
-  - inlets and outlets (turbulent inlet, `inlet.conf`), walls in x or y;
-  - passive scalars and their sources (`scalars.conf`, `area_sources.conf`, ...);
-  - subgrid models `sigma_stability`, `MTS`, `WALE`;
+  - inlets and outlets (turbulent inlet), velocity walls in x or y;
+  - line, point and volume scalar sources, puffs, deposition, gravitational
+    settling, buoyant scalars, scalar removal zones; vertical profiles with passive
+    scalars;
+  - subgrid models `sigma_stability`, `WALE`;
   - 4th-order projection and diffusion, implicit diffusion;
   - liquid water, sponges that act, fixed flow rate, probes, staggered frames,
-    3D frames, vorticity / lambda2 frames, `avg_UU_prime`;
+    3D frames, vorticity / lambda2 frames, `scalars_max`, `scalars_intermitency`,
+    `avg_flux_scalar_sgs`, `scaltotsum_time`;
   - grids from files, steady runs, constant time steps, restarts;
   - MPI / multiple domains.
 
@@ -340,6 +383,24 @@ reference, and are worth reporting upstream.
 9. **`profiles.conf` `end=end`** is resolved before `time_stepping.conf` is read, so
    it takes the unset (zero) end time and disables that profile window.
 10. **`mflux.unf`** is created when `store%tstar` is set (not `store%mstar`).
+11. **Frozen scalar diffusivity:** `ComputeTDiff` runs only with buoyancy. Without
+    `thermal.conf`, passive scalars diffuse for the whole run with the subgrid
+    diffusivity computed from the initial velocity field.
+12. **MTS model:** the subgrid energy compares U, V and W at their own staggered
+    points with their filtered values (no interpolation to the cell centre), and the
+    trace/3 is subtracted from every element of the strain tensor, not only from the
+    diagonal.
+13. **Scalar ghost cells (`CommonBase`):** on the eastern side a constant flux sets
+    the second ghost layer twice (with twice the gradient) and never the third one; on
+    the northern side it starts from the ghost cell's own old value. The latter is
+    rejected, the former reproduced.
+14. **`uu_prime_sgs` and friends:** `AddSubgridStresses` never writes the ghost layer
+    0, so the cell-centred values of the first cell average with zero.
+15. **Single-precision literals:** several `real(knd)` constants are initialised from
+    default-real literals, so double-precision ELMM uses their float values:
+    `eps = 1e-8` of the scalar flux limiter, `constPr_sgs = 0.6`, `Ck = 0.1`, the
+    `1.22` of the logarithmic inlet profile, and `eps = 1e-3`, `1E-4`, `1E-5` of the
+    Monin-Obukhov iteration.
 
 One quirk is *not* reproduced: without a `les.conf`, `get_les` returns before applying
 its defaults, so the model selectors stay at -1. ELMM then creates wall-model points
