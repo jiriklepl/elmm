@@ -1,0 +1,11 @@
+# The tests use the project's configuration, except for what Catch2's macros expand to:
+# every TEST_CASE is a static function registered through an object with static storage
+# duration whose constructor may throw, and the analyzer follows Catch2's flag casts.
+---
+InheritParentConfig: true
+Checks: >
+  -bugprone-throwing-static-initialization,
+  -cert-err58-cpp,
+  -misc-use-anonymous-namespace,
+  -clang-analyzer-optin.core.EnumCastOutOfRange
+...

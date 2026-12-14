@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Checks of the staged changes before a commit:
 #   - clang-format: changed lines of C++/CUDA files must follow .clang-format;
-#   - clang-tidy: changed lines of C++ files (.cpp, .hpp; not CUDA) must pass .clang-tidy;
+#   - clang-tidy: changed lines of C++ and CUDA files must pass .clang-tidy;
 #   - ShellCheck: staged shell scripts;
 #   - ruff: staged Python files, `ruff check` and `ruff format --check` (ruff.toml).
 #
 # Enable the hooks of this repository once:   git config core.hooksPath .githooks
 # Skip some checks:   ELMM_SKIP_HOOKS=clang-tidy,ruff git commit ...   (or all: git commit --no-verify)
 # Other settings:
-#   ELMM_BUILD_DIR      build directory with compile_commands.json for clang-tidy (default: build)
+#   ELMM_BUILD_DIR      configured build directory (default: build); clang-tidy reads the database
+#                       that tools/clang_tidy_db.py derives from its compile_commands.json
 #   ELMM_HOOKS_STRICT=1 fail when a tool is missing (default: skip that check with a note)
 #   CLANG_TIDY_DIFF     path of clang-tidy-diff(.py), if it has another name
 #
@@ -35,7 +36,6 @@ missing() {  # a tool that is not installed: skip the check, or fail with ELMM_H
 # staged files (added, copied, modified, renamed), NUL-separated, matching the given globs
 staged() { git diff --cached --name-only --diff-filter=ACMR -z -- "$@"; }
 mapfile -d '' cxx < <(staged '*.cpp' '*.hpp' '*.h' '*.cu' '*.cuh')
-mapfile -d '' host_cxx < <(staged '*.cpp' '*.hpp' '*.h')
 mapfile -d '' py < <(staged '*.py')
 shell=()
 while IFS= read -r -d '' f; do
@@ -59,8 +59,8 @@ if ((${#cxx[@]})) && ! skip clang-format; then
     fi
 fi
 
-# ---- clang-tidy: only the changed lines of the host sources ----------------------------
-if ((${#host_cxx[@]})) && ! skip clang-tidy; then
+# ---- clang-tidy: only the changed lines ----------------------------------------------------
+if ((${#cxx[@]})) && ! skip clang-tidy; then
     tidy_diff="${CLANG_TIDY_DIFF:-}"
     if [[ -z "$tidy_diff" ]]; then
         for t in clang-tidy-diff clang-tidy-diff.py $(compgen -c clang-tidy-diff- | sort -rV); do
@@ -73,8 +73,13 @@ if ((${#host_cxx[@]})) && ! skip clang-tidy; then
         echo "pre-commit: no $build/compile_commands.json (configure with CMake first); clang-tidy is skipped" >&2
         [[ "$strict" == 1 ]] && failed+=(clang-tidy)
     else
-        if ! git diff --cached -U0 --no-color -- "${host_cxx[@]}" |
-            "$tidy_diff" -p1 -path "$build" -quiet -j "$(nproc)" -iregex '.*\.(cpp|hpp|h)'; then
+        # clang's view of the CUDA files, rewritten whenever CMake's database changes
+        db="$build/clang-tidy/compile_commands.json"
+        if [[ ! -f "$db" || "$build/compile_commands.json" -nt "$db" ]]; then
+            python3 tools/clang_tidy_db.py "$build" > /dev/null
+        fi
+        if ! git diff --cached -U0 --no-color -- "${cxx[@]}" |
+            "$tidy_diff" -p1 -path "$build/clang-tidy" -quiet -j "$(nproc)" -iregex '.*\.(cpp|hpp|h|cu|cuh)'; then
             echo "pre-commit: clang-tidy reported problems in the changed lines" >&2
             failed+=(clang-tidy)
         fi
