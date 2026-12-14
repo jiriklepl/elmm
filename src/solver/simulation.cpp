@@ -319,18 +319,18 @@ void Simulation::allocate() {
   };
   for (auto& buf : u_)
     for (auto& c : buf) alloc(c);
+  const bool averaging = cfg_.averaging();
   for (int c = 0; c < 3; ++c) {
     alloc(tend_[c]);
     alloc(adv_[c]);
-    alloc(advf_[c]);
-    alloc(avg_[c]);
+    if (pp_.filter) alloc(advf_[c]);  // read by the momentum kernel only with the filter
+    if (averaging) alloc(avg_[c]);
   }
-  alloc(pr_avg_);
+  if (averaging) alloc(pr_avg_);
   alloc(pr_);
   alloc(phi_);
   alloc(rhs_);
   alloc(nu_);
-  const bool averaging = cfg_.averaging();
   const std::size_t ns = std::size_t(n_scalars_);
   for (auto& v : {&sc_[0], &sc_[1], &sc_tend_, &sc_avg_, &sc_var_, &area_src_}) v->resize(ns);
   sc_fl_.resize(3 * ns);
@@ -839,6 +839,15 @@ void Simulation::setup_profiles() {
   prof_cur_.allocate(n);
   prof_cur_.zero();
   pb.cur = prof_cur_.get();
+  {  // about 16 blocks of the column sums per multiprocessor, at least 256 columns each
+    int device = 0, sms = 1;
+    CUDA_CHECK(cudaGetDevice(&device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    const int ncol = gp_.nx * gp_.ny;
+    pb.chunks = std::clamp(div_up(16L * sms, pb.nlev), 1, std::max(1, ncol / 256));
+    prof_part_.allocate(n * std::size_t(pb.chunks));
+    pb.part = prof_part_.get();
+  }
   if (n_scalars_) {  // temperature (0) and moisture (1); passive scalars have no profiles here
     prof_flux_.allocate(2 * std::size_t(pb.nlev));
     prof_flux_.zero();

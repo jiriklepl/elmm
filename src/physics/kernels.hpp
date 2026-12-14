@@ -215,6 +215,10 @@ enum ProfileQuantity : int {
 struct ProfileBuffers {
   int nlev = 0;                 // nz + 2 (levels 0..nz+1)
   real* cur = nullptr;          // [quantity][level] sums of the current step
+  // The columns of a level are summed in `chunks` blocks (parallelism beyond nz + 2 blocks);
+  // their sums go to `part` ([quantity][level][chunk]) and are added in a fixed order.
+  int chunks = 1;
+  real* part = nullptr;
   real* adv_flux = nullptr;     // [2][level] advective scalar fluxes (temperature, moisture) of the last stage
   real tke_width = 0;           // Ck * filter width (subgrid TKE estimate)
   // sums of the temperature and moisture fluxes of the bottom wall points (added one by one,

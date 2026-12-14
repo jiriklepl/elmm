@@ -87,18 +87,24 @@ __device__ real tke_dissipation(const GridParams& gp, const ProfileArgs& a, int 
 }
 
 // One block per level k = blockIdx.x (0..nz+1).
-__global__ void profile_sums_kernel(GridParams gp, PhysicsParams pp, ProfileArgs a, ProfileBuffers pb,
-                                    const StepState* st) {
+// Sums of one chunk of the columns of level k = blockIdx.x (chunk blockIdx.y). The
+// quantities stay in registers (all indices are constants after unrolling).
+constexpr int kProfileThreads = 256;
+__global__ void __launch_bounds__(kProfileThreads)
+    profile_sums_kernel(GridParams gp, PhysicsParams pp, ProfileArgs a, ProfileBuffers pb, const StepState* st) {
   if (!st->active) return;
   const int k = blockIdx.x;
   const Layout& L = gp.L;
   const int nz = gp.nz;
   const real nu_mol = pp.nu_mol, dm = pp.diff_mol;
-  const real rdz = gp.dz;
+  const real dz = gp.dz;
   real acc[kNumProfileQuantities];
+#pragma unroll
   for (int q = 0; q < kNumProfileQuantities; ++q) acc[q] = 0;
   const bool in_pr = k >= 1 && k <= nz;
-  for (int t = threadIdx.x; t < gp.nx * gp.ny; t += blockDim.x) {
+  const int ncol = gp.nx * gp.ny, per = (ncol + pb.chunks - 1) / pb.chunks;
+  const int t0 = int(blockIdx.y) * per, t1 = min(t0 + per, ncol);
+  for (int t = t0 + int(threadIdx.x); t < t1; t += blockDim.x) {
     const int i = t % gp.nx + 1, j = t / gp.nx + 1;
     const bool u_pt = i <= gp.Un[0] && j <= gp.Un[1], v_pt = i <= gp.Vn[0] && j <= gp.Vn[1];
     const bool w_pt = i <= gp.Wn[0] && j <= gp.Wn[1];
@@ -133,8 +139,8 @@ __global__ void profile_sums_kernel(GridParams gp, PhysicsParams pp, ProfileArgs
         acc[kProfUWsgs] -= ((nu[L(i + 1, j, k + 1)] + nu[L(i + 1, j, k)] + nu[L(i, j, k + 1)] + nu[L(i, j, k)]) /
                                 real(4) -
                             nu_mol) *
-                           (U1 - Uk) / rdz;
-        acc[kProfUZvisc] -= nu_mol * (U1 - Uk) / rdz;
+                           (U1 - Uk) / dz;
+        acc[kProfUZvisc] -= nu_mol * (U1 - Uk) / dz;
       }
       if (v_pt) {
         const real V1 = a.V[L(i, j, k + 1)];
@@ -142,8 +148,8 @@ __global__ void profile_sums_kernel(GridParams gp, PhysicsParams pp, ProfileArgs
         acc[kProfVWsgs] -= ((nu[L(i, j + 1, k + 1)] + nu[L(i, j + 1, k)] + nu[L(i, j, k + 1)] + nu[L(i, j, k)]) /
                                 real(4) -
                             nu_mol) *
-                           (V1 - Vk) / rdz;
-        acc[kProfVZvisc] -= nu_mol * (V1 - Vk) / rdz;
+                           (V1 - Vk) / dz;
+        acc[kProfVZvisc] -= nu_mol * (V1 - Vk) / dz;
       }
       if (u_pt && k >= 1 && k <= gp.Un[2])
         acc[kProfUUsgs] -= ((nu[L(i, j, k + 1)] + nu[L(i, j, k)]) / real(2) - nu_mol) *
@@ -153,28 +159,54 @@ __global__ void profile_sums_kernel(GridParams gp, PhysicsParams pp, ProfileArgs
                            (a.V[L(i, j + 1, k)] - a.V[L(i, j - 1, k)]) / gp.dy / real(2);
       if (w_pt && k <= gp.Wn[2])
         acc[kProfWWsgs] -= ((nu[L(i, j, k + 1)] + nu[L(i, j, k)]) / real(2) - nu_mol) *
-                           (a.W[L(i, j, k + 1)] - a.W[L(i, j, k - 1)]) / rdz / real(2);
+                           (a.W[L(i, j, k + 1)] - a.W[L(i, j, k - 1)]) / dz / real(2);
       // FluxSGSProfiles (subgrid part of the temperature flux starts at level 1)
       if (a.T) {
         const real dT = a.T[L(i, j, k + 1)] - a.T[L(i, j, k)];
         if (k >= 1)
           acc[kProfTempFlSgs] -=
-              (((a.tdiff[L(i, j, k + 1)] + a.tdiff[L(i, j, k)]) / real(2) - dm) * dT) / rdz;
-        acc[kProfTempFlVisc] -= (dm * dT) / rdz;
+              (((a.tdiff[L(i, j, k + 1)] + a.tdiff[L(i, j, k)]) / real(2) - dm) * dT) / dz;
+        acc[kProfTempFlVisc] -= (dm * dT) / dz;
       }
       if (a.Q) {
         const real dQ = a.Q[L(i, j, k + 1)] - a.Q[L(i, j, k)];
-        acc[kProfMoistFlSgs] -= (((a.tdiff[L(i, j, k + 1)] + a.tdiff[L(i, j, k)]) / real(2) - dm) * dQ) / rdz;
-        acc[kProfMoistFlVisc] -= (dm * dQ) / rdz;
+        acc[kProfMoistFlSgs] -= (((a.tdiff[L(i, j, k + 1)] + a.tdiff[L(i, j, k)]) / real(2) - dm) * dQ) / dz;
+        acc[kProfMoistFlVisc] -= (dm * dQ) / dz;
       }
     }
   }
-  real* cur = pb.cur;
-  const int nl = pb.nlev;
+  // all quantities in one block reduction: warps by shuffles, then across the warps
+  __shared__ real red[kNumProfileQuantities][kProfileThreads / 32];
+  const int lane = int(threadIdx.x) & 31, warp = int(threadIdx.x) >> 5;
+#pragma unroll
   for (int q = 0; q < kNumProfileQuantities; ++q) {
-    const real v = block_reduce_sum(acc[q]);
-    if (threadIdx.x == 0) cur[q * nl + k] = v;
+    const real v = warp_reduce(acc[q], [](real x, real y) { return x + y; });
+    if (lane == 0) red[q][warp] = v;
   }
+  __syncthreads();
+  const int nl = pb.nlev;
+  if (threadIdx.x < kNumProfileQuantities) {
+    const int q = int(threadIdx.x);
+    real v = 0;
+    for (int w = 0; w < int(blockDim.x) / 32; ++w) v = v + red[q][w];
+    pb.part[(long(q) * nl + k) * pb.chunks + blockIdx.y] = v;
+  }
+}
+
+// The sums of the chunks, in their order, and the quantities that do not come from the columns.
+static_assert(kNumProfileQuantities <= 32, "profile_finish_kernel: one thread per quantity in one warp");
+__global__ void profile_finish_kernel(GridParams gp, ProfileArgs a, ProfileBuffers pb, const StepState* st) {
+  if (!st->active) return;
+  const int k = blockIdx.x, nz = gp.nz, nl = pb.nlev;
+  real* cur = pb.cur;
+  if (threadIdx.x < kNumProfileQuantities) {
+    const int q = int(threadIdx.x);
+    const real* part = pb.part + (long(q) * nl + k) * pb.chunks;
+    real v = 0;
+    for (int c = 0; c < pb.chunks; ++c) v = v + part[c];
+    cur[q * nl + k] = v;
+  }
+  __syncthreads();
   if (threadIdx.x == 0) {
     if (k <= nz) {
       cur[kProfTempFl * nl + k] = a.T && pb.adv_flux ? pb.adv_flux[0 * nl + k] : real(0);
@@ -226,7 +258,9 @@ void launch_profile_sums(const GridParams& gp, const PhysicsParams& pp, CVel u, 
                          const real* temperature, const real* moisture, const ProfileBuffers& pb,
                          const StepState* st, cudaStream_t s) {
   const ProfileArgs a{u.u, u.v, u.w, nu, tdiff, temperature, moisture};
-  profile_sums_kernel<<<pb.nlev, 256, 0, s>>>(gp, pp, a, pb, st);
+  profile_sums_kernel<<<dim3(pb.nlev, pb.chunks), kProfileThreads, 0, s>>>(gp, pp, a, pb, st);
+  CUDA_CHECK_LAUNCH();
+  profile_finish_kernel<<<pb.nlev, 32, 0, s>>>(gp, a, pb, st);
   CUDA_CHECK_LAUNCH();
 }
 

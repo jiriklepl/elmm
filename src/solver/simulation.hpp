@@ -151,7 +151,7 @@ class Simulation {
   // ---- vertical profiles (profiles.conf) ----
   bool profiles_ = false;
   ProfileBuffers pb_{};
-  DeviceBuffer<real> prof_cur_, prof_flux_, prof_win_, prof_ring_;
+  DeviceBuffer<real> prof_cur_, prof_part_, prof_flux_, prof_win_, prof_ring_;
   DeviceBuffer<double> prof_win_start_, prof_win_end_;
   struct ProfileWindow {
     std::string dir;

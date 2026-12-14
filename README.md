@@ -386,7 +386,11 @@ version of that kernel took 9.2 ms per stage (67 ms/step):
 The first step gained less than halving the arithmetic suggests because the kernel is
 bound by memory traffic: with the limiter replaced by a trivial formula it still takes
 6.9 ms. Sharing the velocity and diffusivity reads between the scalars is what removes
-traffic. `cbl` at 256×256×128 (temperature and moisture, profiles) runs at 41 ms/step.
+traffic. `cbl` at 256×256×128 (temperature and moisture, profiles) runs at 40 ms/step.
+The vertical profiles take 1.8 ms of it; they took 2.7 ms while each level was summed by
+a single block (130 blocks on 38 multiprocessors). Now the columns of a level are split
+over about 16 blocks per multiprocessor, and their partial sums are added in a fixed
+order, so the result does not depend on scheduling.
 
 With obstacles, `horseshoe` at 200×150×30 runs at 3.3 ms/step on the 3060 Ti. The
 immersed-boundary kernels take ~16 % of it (`ib_wall` 9 %, `ib_apply` 7 %). The
