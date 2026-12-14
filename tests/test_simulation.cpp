@@ -71,8 +71,8 @@ TEST_CASE("graph and eager execution agree", "[simulation]") {
   b.initialize();
   a.run();
   b.run();
-  const HostField ua = a.download_u(0), ub = b.download_u(0);
-  CHECK(ua.v == ub.v);  // deterministic: identical kernels in identical order
+  // deterministic: identical kernels in identical order, so every field is bit-identical
+  for (int comp = 0; comp < 3; ++comp) CHECK(a.download_u(comp).v == b.download_u(comp).v);
 }
 
 TEST_CASE("cbl: buoyant convective boundary layer matches ELMM", "[simulation]") {
@@ -223,6 +223,82 @@ TEST_CASE("free-slip walls in y match ELMM", "[simulation]") {
   REQUIRE(c.btype[South] == BcType::Freeslip);
   Simulation sim(c, variant_options());
   run_variant(sim, {.time = 1.6634296, .ustar0 = 0.044869509, .ustar_end = 0.044930939, .ustar_eps = 2e-5});
+}
+
+TEST_CASE("Smagorinsky model with advective CD2 advection matches ELMM", "[simulation][sgs]") {
+  const Config c = Config::load(variant("channel_smagorinsky"));
+  REQUIRE(c.sgs == SgsModel::Smagorinsky);
+  REQUIRE(c.advection_method == 6);
+  Simulation sim(c, variant_options());
+  run_variant(sim, {.time = 0.049694262, .ustar0 = 0.069412492, .ustar_end = 0.068054348, .ustar_eps = 2e-5});
+}
+
+TEST_CASE("a run without advection matches ELMM", "[simulation]") {
+  const Config c = Config::load(variant("channel_no_advection"));
+  REQUIRE(c.advection_method == 0);
+  Simulation sim(c, variant_options());
+  run_variant(sim, {.time = 0.051084466, .ustar0 = 0.069412492, .ustar_end = 0.067898877, .ustar_eps = 2e-5});
+}
+
+// ---- the time loop's control ----
+
+TEST_CASE("a run stops at the end time with the last step shortened", "[simulation]") {
+  const Config c = Config::load(variant("channel_wale"));
+  RunOptions o = test_options();
+  o.end_time = 0.02;
+  Simulation sim(c, o);
+  sim.initialize();
+  sim.run();
+  const StepState s = sim.state();
+  CHECK(s.status == 1);  // end time reached
+  CHECK(s.time == Approx(0.02).epsilon(1e-12));
+  CHECK(s.step > 1);
+}
+
+TEST_CASE("zero steps leave the initial state", "[simulation]") {
+  const Config c = Config::load(variant("channel_wale"));
+  RunOptions o = test_options();
+  o.max_steps = 0;
+  Simulation sim(c, o);
+  sim.initialize();
+  const HostField u0 = sim.download_u(0);
+  sim.run();
+  CHECK(sim.state().step == 0);
+  CHECK(sim.series().size() == 1);
+  CHECK(sim.download_u(0).v == u0.v);
+}
+
+TEST_CASE("the batch length does not change the results", "[simulation]") {
+  const Config c = Config::load(variant("channel_wale"));
+  RunOptions o = test_options();
+  o.max_steps = 7;
+  o.batch = 1;
+  Simulation a(c, o);
+  o.batch = 4;  // two batches, the second one cut short by the step limit
+  Simulation b(c, o);
+  a.initialize();
+  b.initialize();
+  a.run();
+  b.run();
+  CHECK(a.state().step == 7);
+  CHECK(b.state().step == 7);
+  for (int comp = 0; comp < 3; ++comp) CHECK(a.download_u(comp).v == b.download_u(comp).v);
+  REQUIRE(a.series().size() == b.series().size());
+  CHECK(a.series().back().ustar == b.series().back().ustar);
+}
+
+TEST_CASE("the kernel profile runs with every kernel group of a step", "[simulation]") {
+  // obstacles, scalars and the inlet record the most marks per step
+  if (!elmm::test::kWithCgal) SKIP(elmm::test::kNoCgal);
+  const Config c = Config::load(variant("inlet_box_scalars"));
+  RunOptions o = test_options();
+  o.max_steps = 20;
+  o.profile = true;
+  Simulation sim(c, o);
+  sim.initialize();
+  CHECK_NOTHROW(sim.run());
+  CHECK(sim.state().step == 20);
+  CHECK_NOTHROW(sim.print_profile());
 }
 
 }  // namespace elmm

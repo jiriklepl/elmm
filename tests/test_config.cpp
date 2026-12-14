@@ -1,8 +1,16 @@
 #include <catch2/catch_approx.hpp>
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
+#include <functional>
+#include <ios>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
@@ -72,6 +80,98 @@ TEST_CASE("a missing les.conf is rejected", "[config]") {
     if (f.path().filename() != "les.conf") fs::copy(f.path(), dir / f.path().filename());
   CHECK_THROWS(Config::load(dir.string()));
   fs::remove_all(dir);
+}
+
+namespace {
+namespace fs = std::filesystem;
+
+std::vector<std::string> read_lines(const fs::path& file) {
+  std::ifstream in(file);
+  std::vector<std::string> lines;
+  for (std::string s; std::getline(in, s);) lines.push_back(s);
+  return lines;
+}
+
+void write_lines(const fs::path& file, const std::vector<std::string>& lines) {
+  std::ofstream out(file);
+  for (const auto& s : lines) out << s << '\n';
+}
+
+// Replaces the value number `index` (0-based) of an ELMM "get" file, found as ELMM reads it:
+// two records are skipped, then blank ones.
+void set_get_value(const fs::path& file, int index, const std::string& value) {
+  auto lines = read_lines(file);
+  std::size_t pos = 0;
+  for (int v = 0; v <= index; ++v) {
+    pos += (v == 0 ? 2 : 3);
+    while (pos < lines.size() && lines[pos].find_first_not_of(" \t") == std::string::npos) ++pos;
+  }
+  REQUIRE(pos < lines.size());
+  lines[pos] = value;
+  write_lines(file, lines);
+}
+
+void replace_text(const fs::path& file, const std::string& from, const std::string& to) {
+  const std::ifstream in(file);
+  std::stringstream ss;
+  ss << in.rdbuf();
+  std::string s = ss.str();
+  const std::size_t at = s.find(from);
+  REQUIRE(at != std::string::npos);
+  s.replace(at, from.size(), to);
+  std::ofstream(file) << s;
+}
+}  // namespace
+
+TEST_CASE("invalid configurations are rejected with a message", "[config]") {
+  struct Invalid {
+    const char* what;
+    std::function<void(const fs::path&)> edit;
+    const char* message;
+  };
+  const std::vector<Invalid> cases = {
+      {.what = "zero cells",
+       .edit = [](const fs::path& d) { set_get_value(d / "grid.conf", 9, "0"); },
+       .message = "cell count out of range"},
+      {.what = "characters after a number",
+       .edit = [](const fs::path& d) { set_get_value(d / "grid.conf", 6, "12abc"); },
+       .message = "invalid real number"},
+      {.what = "NaN",
+       .edit = [](const fs::path& d) { set_get_value(d / "grid.conf", 6, "nan"); },
+       .message = "non-finite"},
+      {.what = "unknown subgrid model",
+       .edit = [](const fs::path& d) { replace_text(d / "les.conf", "type=WALE", "type=foo"); },
+       .message = "unknown subgrid model"},
+      {.what = "frame direction",
+       .edit = [](const fs::path& d) { replace_text(d / "frames.conf", "direction = z", "direction = 4"); },
+       .message = "direction must be"},
+      {.what = "frame label with a slash",
+       .edit = [](const fs::path& d) { replace_text(d / "frames.conf", "label = \"z\"", "label = \"a/b\""); },
+       .message = "must not contain '/'"},
+      {.what = "empty averaging window",
+       .edit =
+           [](const fs::path& d) {
+             set_get_value(d / "main.conf", 7, "5");
+             set_get_value(d / "main.conf", 8, "5");
+           },
+       .message = "averaging window is empty"},
+      {.what = "walls in x and z with periodic y",
+       .edit =
+           [](const fs::path& d) {
+             replace_text(d / "boundconds.conf", "sides=[w,e,s,n]", "sides=[s,n]");
+             std::ofstream(d / "boundconds.conf", std::ios::app) << "\nbc(\n  sides=[w,e],\n  type=noslip,\n)\n";
+           },
+       .message = "no Poisson solver"},
+  };
+  for (const Invalid& c : cases) {
+    INFO(c.what);
+    const fs::path dir = elmm::test::unique_temp_path("invalid");
+    fs::remove_all(dir);
+    fs::copy(std::string(ELMM_CASES_DIR) + "/../tests/cases/channel_wale", dir, fs::copy_options::recursive);
+    c.edit(dir);
+    CHECK_THROWS_WITH(Config::load(dir.string()), Catch::Matchers::ContainsSubstring(c.message));
+    fs::remove_all(dir);
+  }
 }
 
 TEST_CASE("cbl: scalars, free-slip top and profiles are read", "[config]") {

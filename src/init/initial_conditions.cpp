@@ -19,13 +19,16 @@ namespace elmm {
 
 namespace {
 
-// linear_interpolation_eval (interpolation.f90): piecewise linear, constant outside.
+// linear_interpolation_eval (interpolation.f90): piecewise linear, constant outside. A table
+// with two rows at the same height (a jump) reaches the empty segment between them only at
+// that height, where ELMM's slope is infinite (NaN); the lower row's value is used there.
 real interpolate(const std::vector<std::array<real, 3>>& rows, int column, real x) {
   const std::size_t n = rows.size();
   if (x < rows[0][0]) return rows[0][column];
   if (x > rows[n - 1][0]) return rows[n - 1][column];
   std::size_t i = 0;
   while (i + 2 < n && x > rows[i + 1][0]) ++i;
+  if (rows[i + 1][0] == rows[i][0]) return rows[i][column];
   const real slope = (rows[i + 1][column] - rows[i][column]) / (rows[i + 1][0] - rows[i][0]);
   return rows[i][column] + (x - rows[i][0]) * slope;
 }

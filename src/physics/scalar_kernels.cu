@@ -473,6 +473,10 @@ std::size_t scalar_flux_partial_size(const GridParams& gp) {
 void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const StepState* st, cudaStream_t s) {
   const dim3 b(32, 8), g(div_up(gp.L.ext_x(), b.x), div_up(gp.L.ext_y(), b.y));
   for (int c = 0; c < sf.n; ++c) {
+    // the z pass has no periodic case: Config::load rejects scalars that are periodic in z
+    const ScalarSpec& sp = sf.spec[std::size_t(c)];
+    if (sp.bottom.type == 3 || sp.top.type == 3)
+      throw std::runtime_error("launch_scalar_bounds: scalars periodic in z are not supported");
     scalar_bounds_kernel<<<g, b, 0, s>>>(gp, select_scalar(sf, c), sf.tdiff, st);
     cuda_check_launch();
   }

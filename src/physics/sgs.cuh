@@ -4,6 +4,7 @@
 // Each returns the total viscosity (subgrid + molecular) at cell (i,j,k).
 
 #include <cfloat>
+#include <numbers>
 
 #include "core/grid.hpp"
 #include "physics/kernels.hpp"
@@ -38,7 +39,7 @@ __device__ inline real sigma_operator(const real g[3][3]) {
   c = fmax(real(-1), fmin(real(1), c));  // NaN -> 1 (fmin returns the non-NaN operand)
   const real a3 = acos(c) * (real(1) / real(3));
   c = real(2) * sqrt(a1);
-  const real pi = acos(real(-1));
+  const real pi = std::numbers::pi_v<real>;  // acos(-1) on the device is the same value
   const real i1_3 = i1 * (real(1) / real(3)), pi_3 = pi * (real(1) / real(3));
   const real s1 = sqrt(i1_3 + c * cos(a3));
   const real s2 = sqrt(fmax(i1_3 - c * cos(pi_3 + a3), real(0)));

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
 #include "core/cuda_utils.hpp"
@@ -170,6 +171,7 @@ void launch_accumulate_scalar_stats(const GridParams& gp, CVel u, const real* td
     cuda_check_launch();
   }
   if (sc.fl[0]) {
+    if (!tdiff) throw std::runtime_error("launch_accumulate_scalar_stats: the scalar fluxes need the diffusivity");
     const dim3 b(32, 8), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), gp.nz);
     scalar_fluxes_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, tdiff, sc.s, sc.fl[0], sc.fl[1], sc.fl[2], st);
     cuda_check_launch();

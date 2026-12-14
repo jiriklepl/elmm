@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
@@ -262,6 +263,8 @@ void launch_scalar_wall_points(const GridParams& gp, const PhysicsParams& pp, CV
 void launch_profile_sums(const GridParams& gp, const PhysicsParams& pp, CVel u, const real* nu, const real* tdiff,
                          const real* temperature, const real* moisture, const ProfileBuffers& pb, const StepState* st,
                          cudaStream_t s) {
+  if ((temperature || moisture) && !tdiff)
+    throw std::runtime_error("launch_profile_sums: the scalar flux profiles need the diffusivity");
   const ProfileArgs a{.U = u.u, .V = u.v, .W = u.w, .nu = nu, .tdiff = tdiff, .T = temperature, .Q = moisture};
   profile_sums_kernel<<<dim3(pb.nlev, pb.chunks), kProfileThreads, 0, s>>>(gp, pp, a, pb, st);
   cuda_check_launch();

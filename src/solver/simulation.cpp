@@ -116,7 +116,7 @@ class StepProfiler {
     double ms;
   };
   cudaEvent_t ev_[kMaxMarks + 1];
-  const char* label_[kMaxMarks];
+  const char* label_[kMaxMarks] = {};
   int n_ = 0;
   long steps_ = 0;
   std::vector<Row> rows_;
@@ -394,6 +394,9 @@ void Simulation::allocate() {
             cells.push_back((i - 1) + (j - 1) * gp_.nx);
           }
         }
+      if (cells.empty())
+        std::printf(" note: an area source of scalar %d contains no cell centre (radius %g); it releases nothing\n",
+                    a.scalar, double(a.r));
       const real f = total_volume > 0 ? a.flux / total_volume : a.flux;
       if (maps[c].empty()) maps[c].assign(std::size_t(gp_.nx) * gp_.ny, real(0));
       for (const int t : cells) maps[c][std::size_t(t)] += f;  // overlapping sources: summed before adding
@@ -447,7 +450,9 @@ void Simulation::allocate() {
             v = rows.back()[col];
           } else {
             while (i + 2 < rows.size() && z > rows[i + 1][0]) ++i;
-            v = rows[i][col] + (z - rows[i][0]) * ((rows[i + 1][col] - rows[i][col]) / (rows[i + 1][0] - rows[i][0]));
+            if (rows[i + 1][0] == rows[i][0]) v = rows[i][col];  // a jump in the table (NaN in ELMM)
+            else
+              v = rows[i][col] + (z - rows[i][0]) * ((rows[i + 1][col] - rows[i][col]) / (rows[i + 1][0] - rows[i][0]));
           }
           if (geo) v = a == 0 ? cfg_.coriolis * v : -cfg_.coriolis * v;
           prof[std::size_t(k - 1)] = v;
@@ -1361,11 +1366,19 @@ void Simulation::drain(bool print) {
     frames_written_[f] = s.frame_number[f];
   }
   drain_profiles(false);
-  if (opt_.write_outputs && series_.size() >= 10000) {  // like ELMM's time_series_max_length
+  constexpr std::size_t kSeriesChunk = 10000;  // like ELMM's time_series_max_length
+  if (opt_.write_outputs && series_.size() >= kSeriesChunk) {
     out_->append_time_series(series_);
     series_.clear();
     out_->append_scalar_sums(scalsum_series_);
     scalsum_series_.clear();
+  } else if (!opt_.write_outputs && series_.size() >= 2 * kSeriesChunk) {
+    // nothing is written: keep the initial sample and the latest ones, so that memory stays bounded
+    const auto drop = static_cast<std::ptrdiff_t>(series_.size() - kSeriesChunk - 1);
+    series_.erase(series_.begin() + 1, series_.begin() + 1 + drop);
+    const auto per = static_cast<std::ptrdiff_t>(cfg_.num_scalars);
+    if (per > 0 && std::ssize(scalsum_series_) >= per * (drop + 1))
+      scalsum_series_.erase(scalsum_series_.begin() + per, scalsum_series_.begin() + per * (1 + drop));
   }
 }
 

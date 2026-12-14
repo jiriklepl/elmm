@@ -68,6 +68,8 @@ Options:
   run-clang-tidy -p build/clang-tidy 'elmm/(src|tests)/'
   ```
 - `ruff.toml` for the Python tools; ShellCheck for the scripts.
+- `.git-blame-ignore-revs` lists the commit that reformatted everything; use it with
+  `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
 
 `.githooks/pre-commit` checks the staged changes with clang-format and clang-tidy (on the
 changed lines only), ShellCheck and ruff (`ruff check`, `ruff format --check`).
@@ -359,10 +361,14 @@ All comparisons are against the Fortran ELMM built from the same sources; see
    - the obstacle set-up of `horseshoe` against ELMM's counts;
    - end-to-end regressions of `channel` (10 steps), `cbl`, `DIPLOS` and `horseshoe`
      (20 steps) against ELMM values;
-   - the same for five variants in `tests/cases` (10 steps): turbulent inlet with the
+   - the same for seven variants in `tests/cases` (10 steps): turbulent inlet with the
      mass flux correction; inlet with a box, buoyancy, moisture and passive scalars;
-     `WALE`; `sigma_stability`; free-slip walls in y;
-   - graph vs eager execution being bit-identical;
+     `WALE`; `sigma_stability`; `Smagorinsky` with advective CD2 advection; no
+     advection; free-slip walls in y;
+   - bit-identical results with and without CUDA graphs and with different batch
+     lengths; the stop at the end time; a run of zero steps; the kernel profile of the
+     case with the most kernel groups;
+   - configurations that must be rejected, each with its message;
    - the output files of a short `cbl` run (final fields, averages, frames, time
      series, profiles), parsed for their layout, and that a write error on closing a
      file stops the run.
@@ -489,8 +495,8 @@ Anything outside this list is rejected at start-up with a message naming the fea
   - piecewise-linear initial profiles with random perturbations, hydrostatic
     initial pressure.
 - **Passive scalars** (`scalars.conf`, `area_sources.conf`):
-  - any number of scalars sharing one set of boundary conditions, transported like
-    temperature;
+  - up to 99 scalars (the outputs number them with two digits) sharing one set of
+    boundary conditions, transported like temperature;
   - area sources of `Circle` shape;
   - the same boundary conditions as temperature, also where the velocity is periodic.
 - **Initial conditions:** `ic(stg=(...))` with the constant, logarithmic or power-law
@@ -504,8 +510,9 @@ Anything outside this list is rejected at start-up with a message naming the fea
   height cannot be configured, `windangle`, `tilesize`, `debugparam`, `debuglevel`).
 - **Outputs:**
   - `out.vtk` (p, temperature, moisture, ptype, div, visc, u), `U/V/W.vtk`, time
-    averages including `avg_UU_prime`, 2D `vtk_frame_domain` slices (p, passive
-    scalars or their sum, temperature, moisture, u);
+    averages including `avg_UU_prime` (over a window of positive length: ELMM divides
+    by it), 2D `vtk_frame_domain` slices (p, passive scalars or their sum, temperature,
+    moisture, u; the label is part of the file names and must not contain `/`);
   - passive scalars: `scalars`, `scalars_avg`, `scalars_variance`,
     `avg_flux_scalar`, `scalsum_time`;
   - `times.unf`, `Retau.unf`, `tflux.unf`, `mflux.unf`;
@@ -629,7 +636,11 @@ Elsewhere elmm-gpu stops with a message where ELMM would go on with NaN: a turbu
 generator whose Reynolds stresses or mean profile are not finite (`u_star` missing with
 the constant profile, `z0` or `z_ref` not positive, a stress tensor that is not positive
 definite). With side walls or obstacles, scalar wall points whose area factor is
-infinite (quirk 23) are reported at start-up.
+infinite (quirk 23) are reported at start-up. A profile table (`temp_profile.conf`,
+`pressure_gradient_profile.conf`, ...) with two rows at the same height, a jump, gives the
+lower row's value exactly at that height, where ELMM's slope is infinite and its value
+NaN. An area source that contains no cell centre is reported (it releases nothing, as in
+ELMM).
 
 Known differences: `out.vtk` written after a run of zero steps contains the wall-cell
 viscosity of ELMM's initial `ComputeViscsWM` only when profiles are enabled (it matches

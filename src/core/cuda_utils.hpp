@@ -84,6 +84,14 @@ class PinnedBuffer {
   PinnedBuffer(const PinnedBuffer&) = delete;
   PinnedBuffer& operator=(const PinnedBuffer&) = delete;
   PinnedBuffer(PinnedBuffer&& o) noexcept : ptr_(std::exchange(o.ptr_, nullptr)), n_(std::exchange(o.n_, 0)) {}
+  PinnedBuffer& operator=(PinnedBuffer&& o) noexcept {
+    if (this != &o) {
+      release();
+      ptr_ = std::exchange(o.ptr_, nullptr);
+      n_ = std::exchange(o.n_, 0);
+    }
+    return *this;
+  }
 
   void allocate(std::size_t n) {
     release();
@@ -91,6 +99,7 @@ class PinnedBuffer {
     n_ = n;
   }
   [[nodiscard]] T* get() const { return ptr_; }
+  // pointer-like: a const buffer still gives access to its elements (as get() and unique_ptr<T[]>)
   T& operator[](std::size_t i) const { return ptr_[i]; }
   [[nodiscard]] std::size_t size() const { return n_; }
 

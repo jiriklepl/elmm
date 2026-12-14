@@ -333,6 +333,9 @@ void read_frames(Config& c, const std::string& file) {
     if (flags.vorticity || flags.lambda2) unsupported("vorticity/lambda2 frames");
     d.flags = flags;
     if (d.label.empty()) d.label = std::string(1, char('a' + ivtk - 1));
+    if (d.label.find('/') != std::string::npos)
+      throw std::runtime_error("vtk_frame_domain: the label '" + d.label +
+                               "' is part of file names and must not contain '/'");
     if (dimension == 0) dimension = 2;
     if (dimension != 2) unsupported("3D vtk_frame_domain");
     d.dimension = dimension;
@@ -492,6 +495,8 @@ void read_passive_scalars(Config& c, const std::string& file) {
   read_scalar_sides(g, c.passive);
   c.passive.enabled = c.num_scalars > 0;
   c.num_scalars = std::max(c.num_scalars, 0);
+  // the outputs name the scalars with two digits, scalar01..scalar99 (ELMM's I2.2)
+  if (c.num_scalars > 99) unsupported("more than 99 passive scalars");
 }
 
 // area_sources.conf (get_area_sources): read only when there are scalars.
@@ -681,6 +686,9 @@ Config Config::load(const std::string& dir) {
     c.initcondsfromfile = int(g.next_int());
     c.timeavg1 = g.next_real();
     c.timeavg2 = g.next_real();
+    // ELMM divides by timeavg2 - timeavg1 (NaN averages for an empty window)
+    if (c.timeavg2 > 0 && c.timeavg2 == c.timeavg1)
+      throw std::runtime_error("main.conf: the averaging window is empty (end time = start time)");
     c.Re = real(g.next_real());
   }
   c.molecular_viscosity = c.Re > 0 ? real(1) / c.Re : real(0);

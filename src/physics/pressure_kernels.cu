@@ -210,6 +210,7 @@ void launch_replicate_ghosts(const GridParams& gp, Vel u, const StepState* st, c
 }
 
 void launch_fill_scalar(real* f, long n, real value, cudaStream_t s) {
+  if (n <= 0) return;
   const int b = 256;
   fill_scalar_kernel<<<div_up(n, b), b, 0, s>>>(f, n, value);
   cuda_check_launch();
