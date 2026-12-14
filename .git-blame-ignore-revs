@@ -1,0 +1,3 @@
+# Commits that only reformat code (git config blame.ignoreRevsFile .git-blame-ignore-revs)
+# Format all C++ and CUDA sources with clang-format
+bbf1250a553ef87ca585b3471aa3825fd8219235
