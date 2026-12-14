@@ -11,6 +11,7 @@ NaN that only one of the runs has.
 Usage: compare_runs.py --ref DIR --gpu DIR --ref-logs LOG... --gpu-logs LOG...
                        --precision sp|dp [--tolerance 0.01] [--json report.json]
 """
+
 import argparse
 import json
 import math
@@ -119,16 +120,34 @@ def main():
     rep["timing"] = {"ref_loop_s": t_ref, "gpu_loop_s": t_gpu}
     if all(t is not None for t in t_ref + t_gpu):
         mr, mg = statistics.median(t_ref), statistics.median(t_gpu)
-        rep["timing"].update(ref_median_s=mr, gpu_median_s=mg, loop_speedup=mr / mg if mg > 0 else None,
-                             ref_ms_per_step=1e3 * mr / max(steps_ref, 1),
-                             gpu_ms_per_step=1e3 * mg / max(steps_gpu, 1))
+        rep["timing"].update(
+            ref_median_s=mr,
+            gpu_median_s=mg,
+            loop_speedup=mr / mg if mg > 0 else None,
+            ref_ms_per_step=1e3 * mr / max(steps_ref, 1),
+            gpu_ms_per_step=1e3 * mg / max(steps_gpu, 1),
+        )
     rep["steps"] = {"ref": steps_ref, "gpu": steps_gpu}
 
     fields = {}
-    optional = ("scalars.vtk", "avg.vtk", "Uavg.vtk", "Vavg.vtk", "Wavg.vtk", "Urms.vtk", "Vrms.vtk", "Wrms.vtk",
-                "Urms_sgs.vtk", "Vrms_sgs.vtk", "Wrms_sgs.vtk", "scalars_avg.vtk", "scalflu.vtk", "scalflv.vtk",
-                "scalflw.vtk")
-    for name in ("out.vtk", "U.vtk", "V.vtk", "W.vtk") + optional:
+    optional = (
+        "scalars.vtk",
+        "avg.vtk",
+        "Uavg.vtk",
+        "Vavg.vtk",
+        "Wavg.vtk",
+        "Urms.vtk",
+        "Vrms.vtk",
+        "Wrms.vtk",
+        "Urms_sgs.vtk",
+        "Vrms_sgs.vtk",
+        "Wrms_sgs.vtk",
+        "scalars_avg.vtk",
+        "scalflu.vtk",
+        "scalflv.vtk",
+        "scalflw.vtk",
+    )
+    for name in ("out.vtk", "U.vtk", "V.vtk", "W.vtk", *optional):
         r, g = os.path.join(a.ref, name), os.path.join(a.gpu, name)
         if os.path.exists(r) and os.path.exists(g):
             fields[name] = field_errors(r, g)
@@ -137,10 +156,18 @@ def main():
     rep["fields"] = fields
     dtype = "<f4" if a.precision == "sp" else "<f8"
     series = {}
-    n_times = os.path.getsize(os.path.join(a.ref, "times.unf")) // np.dtype(dtype).itemsize \
-        if os.path.exists(os.path.join(a.ref, "times.unf")) else 0
-    for name, width in (("times.unf", 1), ("Retau.unf", 2), ("tflux.unf", 2), ("mflux.unf", 2),
-                        ("scalsumtime.unf", None)):
+    n_times = (
+        os.path.getsize(os.path.join(a.ref, "times.unf")) // np.dtype(dtype).itemsize
+        if os.path.exists(os.path.join(a.ref, "times.unf"))
+        else 0
+    )
+    for name, width in (
+        ("times.unf", 1),
+        ("Retau.unf", 2),
+        ("tflux.unf", 2),
+        ("mflux.unf", 2),
+        ("scalsumtime.unf", None),
+    ):
         r, g = os.path.join(a.ref, name), os.path.join(a.gpu, name)
         if os.path.exists(r) and os.path.exists(g):
             if width is None:  # one column per passive scalar
@@ -153,22 +180,27 @@ def main():
     errs = [e.get("rel_l2", np.inf) if isinstance(e, dict) else np.inf for f in fields.values() for e in f.values()]
     worst = max((np.inf if math.isnan(e) else e for e in errs), default=np.inf)
     rep["worst_rel_l2"] = float(worst)
-    series_ok = all(s["samples_ref"] == s["samples_gpu"] and math.isfinite(s.get("max_rel", 0.0))
-                    for s in series.values())
+    series_ok = all(
+        s["samples_ref"] == s["samples_gpu"] and math.isfinite(s.get("max_rel", 0.0)) for s in series.values()
+    )
     rep["passed"] = bool(steps_ref == steps_gpu and worst <= a.tolerance and series_ok)
 
     # ---- summary ----
     print(f"steps: Fortran {steps_ref}, GPU {steps_gpu}")
     tm = rep["timing"]
     if "loop_speedup" in tm:
-        print(f"time loop: Fortran {tm['ref_median_s']:.3f} s ({tm['ref_ms_per_step']:.2f} ms/step), "
-              f"GPU {tm['gpu_median_s']:.3f} s ({tm['gpu_ms_per_step']:.3f} ms/step), "
-              f"speedup {tm['loop_speedup']:.1f}x")
+        print(
+            f"time loop: Fortran {tm['ref_median_s']:.3f} s ({tm['ref_ms_per_step']:.2f} ms/step), "
+            f"GPU {tm['gpu_median_s']:.3f} s ({tm['gpu_ms_per_step']:.3f} ms/step), "
+            f"speedup {tm['loop_speedup']:.1f}x"
+        )
     for fname, errs in fields.items():
         for comp, e in errs.items():
             if isinstance(e, dict) and "rel_l2" in e:
-                print(f"  {fname:8s} {comp:13s} rel.L2 {e['rel_l2']:9.2e}  max|diff| {e['max_abs']:9.2e}"
-                      f"  (max|ref| {e['max_ref']:.3e})")
+                print(
+                    f"  {fname:8s} {comp:13s} rel.L2 {e['rel_l2']:9.2e}  max|diff| {e['max_abs']:9.2e}"
+                    f"  (max|ref| {e['max_ref']:.3e})"
+                )
             else:
                 print(f"  {fname:8s} {comp}: {e}")
     for name, s in series.items():

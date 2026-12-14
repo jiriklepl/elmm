@@ -6,6 +6,7 @@ Usage: make_case.py SRC DST [--grid NXxNYxNZ] [--steps N] [--end-time T]
 --grid   replaces the cell counts in grid.conf (domain size is kept)
 --steps  sets time_stepping%max_number_of_time_steps
 """
+
 import argparse
 import re
 import shutil
@@ -31,7 +32,7 @@ def set_grid(path: Path, grid):
     # order: x/y/z grid from file, x0, y0, z0, lx, ly, lz, nx, ny, nz
     if len(values) < 12:
         raise SystemExit(f"unexpected layout of {path}")
-    for idx, n in zip(values[9:12], grid):
+    for idx, n in zip(values[9:12], grid, strict=True):
         lines[idx] = str(n)
     path.write_text("\n".join(lines))
 

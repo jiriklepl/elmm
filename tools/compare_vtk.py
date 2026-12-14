@@ -6,6 +6,7 @@ With directories, compares the common files (default: out.vtk U.vtk V.vtk W.vtk
 frame-*-0.vtk) and the time series (times.unf, Retau.unf), which are in the
 working precision of the run (--precision, default sp).
 """
+
 import argparse
 import os
 import re
@@ -60,7 +61,7 @@ def compare_file(a, b):
     if da != db:
         print(f"{name}: DIMENSIONS differ {da} vs {db}")
         return
-    cdiff = max(np.max(np.abs(x - y)) for x, y in zip(ca, cb))
+    cdiff = max(np.max(np.abs(x - y)) for x, y in zip(ca, cb, strict=True))
     print(f"{name}: dims {da}, max coordinate diff {cdiff:.2e}")
     for k in fa:
         if k not in fb:
@@ -70,7 +71,10 @@ def compare_file(a, b):
         d = np.abs(x - y)
         scale = np.max(np.abs(x)) or 1.0
         rel_l2 = np.linalg.norm(x - y) / (np.linalg.norm(x) or 1.0)
-        print(f"  {k:6s} max|A| {scale:10.4e}  max|A-B| {d.max():10.4e}  rel.max {d.max()/scale:9.2e}  rel.L2 {rel_l2:9.2e}")
+        print(
+            f"  {k:6s} max|A| {scale:10.4e}  max|A-B| {d.max():10.4e}  rel.max {d.max() / scale:9.2e}"
+            f"  rel.L2 {rel_l2:9.2e}"
+        )
 
 
 def compare_series(a, b, name, width, dtype="<f4"):
@@ -80,7 +84,7 @@ def compare_series(a, b, name, width, dtype="<f4"):
     print(f"{name}: {len(x)} vs {len(y)} samples")
     if n:
         d = np.abs(x[:n] - y[:n]) / np.maximum(np.abs(x[:n]), 1e-30)
-        print(f"  max rel diff over common samples: {d.max():.3e}; last A {x[n-1]} B {y[n-1]}")
+        print(f"  max rel diff over common samples: {d.max():.3e}; last A {x[n - 1]} B {y[n - 1]}")
 
 
 def main():
@@ -93,8 +97,8 @@ def main():
     a, b = args.a, args.b
     dtype = "<f4" if args.precision == "sp" else "<f8"
     if os.path.isdir(a):
-        names = args.files or ["out.vtk", "U.vtk", "V.vtk", "W.vtk"] + sorted(
-            f for f in os.listdir(a) if re.match(r"frame-.*-0\.vtk", f))
+        frames = sorted(f for f in os.listdir(a) if re.match(r"frame-.*-0\.vtk", f))
+        names = args.files or ["out.vtk", "U.vtk", "V.vtk", "W.vtk", *frames]
         for n in names:
             if os.path.exists(os.path.join(b, n)):
                 compare_file(os.path.join(a, n), os.path.join(b, n))
