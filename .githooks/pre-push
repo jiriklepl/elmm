@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Before a push: build and run the test suite (unit tests and the regressions against ELMM,
+# which need a CUDA GPU). The tests run on the working tree, which should match what is
+# pushed: the hook warns about uncommitted changes to tracked files.
+#
+# Enable the hooks of this repository once:   git config core.hooksPath .githooks
+# Skip:   ELMM_SKIP_HOOKS=ctest git push ...   (or git push --no-verify)
+#   ELMM_BUILD_DIR   configured build directory with ELMM_BUILD_TESTS=ON (default: build)
+#   ELMM_HOOKS_STRICT=1  fail instead of skipping where there is no GPU
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+cd "$repo"
+build="${ELMM_BUILD_DIR:-build}"
+
+[[ ",${ELMM_SKIP_HOOKS:-}," == *",ctest,"* ]] && exit 0
+if [[ ! -f "$build/CTestTestfile.cmake" ]]; then
+    echo "pre-push: $build is not a configured build with tests;" \
+        "run cmake -S . -B $build -DELMM_BUILD_TESTS=ON (or set ELMM_BUILD_DIR)" >&2
+    exit 1
+fi
+if ! nvidia-smi -L > /dev/null 2>&1; then
+    echo "pre-push: no CUDA GPU here; the tests are skipped" >&2
+    [[ "${ELMM_HOOKS_STRICT:-0}" == 1 ]] && exit 1
+    exit 0
+fi
+if ! git diff --quiet HEAD --; then
+    echo "pre-push: warning: tracked files have uncommitted changes, which the tests include" >&2
+fi
+cmake --build "$build" -j "$(nproc)"
+ctest --test-dir "$build" --output-on-failure

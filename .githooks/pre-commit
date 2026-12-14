@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Checks of the staged changes before a commit:
+#   - clang-format: changed lines of C++/CUDA files must follow .clang-format;
+#   - clang-tidy: changed lines of C++ files (.cpp, .hpp; not CUDA) must pass .clang-tidy;
+#   - ShellCheck: staged shell scripts;
+#   - ruff: staged Python files, `ruff check` and `ruff format --check` (ruff.toml).
+#
+# Enable the hooks of this repository once:   git config core.hooksPath .githooks
+# Skip some checks:   ELMM_SKIP_HOOKS=clang-tidy,ruff git commit ...   (or all: git commit --no-verify)
+# Other settings:
+#   ELMM_BUILD_DIR      build directory with compile_commands.json for clang-tidy (default: build)
+#   ELMM_HOOKS_STRICT=1 fail when a tool is missing (default: skip that check with a note)
+#   CLANG_TIDY_DIFF     path of clang-tidy-diff(.py), if it has another name
+#
+# clang-format, shellcheck and ruff see the staged contents; clang-tidy needs real files and
+# analyses the working tree, so stage whole files before relying on it.
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+cd "$repo"
+build="${ELMM_BUILD_DIR:-build}"
+strict="${ELMM_HOOKS_STRICT:-0}"
+failed=()
+
+skip() { [[ ",${ELMM_SKIP_HOOKS:-}," == *",$1,"* ]]; }
+missing() {  # a tool that is not installed: skip the check, or fail with ELMM_HOOKS_STRICT=1
+    if [[ "$strict" == 1 ]]; then
+        echo "pre-commit: $1 is not installed" >&2
+        failed+=("$1")
+    else
+        echo "pre-commit: $1 is not installed, its check is skipped" >&2
+    fi
+}
+
+# staged files (added, copied, modified, renamed), NUL-separated, matching the given globs
+staged() { git diff --cached --name-only --diff-filter=ACMR -z -- "$@"; }
+mapfile -d '' cxx < <(staged '*.cpp' '*.hpp' '*.h' '*.cu' '*.cuh')
+mapfile -d '' host_cxx < <(staged '*.cpp' '*.hpp' '*.h')
+mapfile -d '' py < <(staged '*.py')
+shell=()
+while IFS= read -r -d '' f; do
+    case "$f" in
+        *.sh) shell+=("$f") ;;
+        *) git show ":$f" 2> /dev/null | head -n 1 | grep -Eq '^#!.*\b(ba)?sh\b' && shell+=("$f") ;;
+    esac
+done < <(staged '*')
+
+# ---- clang-format: only the changed lines ---------------------------------------------
+if ((${#cxx[@]})) && ! skip clang-format; then
+    if command -v git-clang-format > /dev/null && command -v clang-format > /dev/null; then
+        out="$(git clang-format --staged --diff --quiet -- "${cxx[@]}" 2>&1 || true)"
+        if [[ -n "$out" && "$out" != *"no modified files to format"* && "$out" != *"did not modify any files"* ]]; then
+            echo "$out"
+            echo "pre-commit: clang-format: the changed lines above need formatting (git clang-format --staged)" >&2
+            failed+=(clang-format)
+        fi
+    else
+        missing clang-format
+    fi
+fi
+
+# ---- clang-tidy: only the changed lines of the host sources ----------------------------
+if ((${#host_cxx[@]})) && ! skip clang-tidy; then
+    tidy_diff="${CLANG_TIDY_DIFF:-}"
+    if [[ -z "$tidy_diff" ]]; then
+        for t in clang-tidy-diff clang-tidy-diff.py $(compgen -c clang-tidy-diff- | sort -rV); do
+            if command -v "$t" > /dev/null; then tidy_diff="$t"; break; fi
+        done
+    fi
+    if [[ -z "$tidy_diff" ]] || ! command -v clang-tidy > /dev/null; then
+        missing clang-tidy
+    elif [[ ! -f "$build/compile_commands.json" ]]; then
+        echo "pre-commit: no $build/compile_commands.json (configure with CMake first); clang-tidy is skipped" >&2
+        [[ "$strict" == 1 ]] && failed+=(clang-tidy)
+    else
+        if ! git diff --cached -U0 --no-color -- "${host_cxx[@]}" |
+            "$tidy_diff" -p1 -path "$build" -quiet -j "$(nproc)" -iregex '.*\.(cpp|hpp|h)'; then
+            echo "pre-commit: clang-tidy reported problems in the changed lines" >&2
+            failed+=(clang-tidy)
+        fi
+    fi
+fi
+
+# ---- shellcheck ----------------------------------------------------------------------------
+if ((${#shell[@]})) && ! skip shellcheck; then
+    if command -v shellcheck > /dev/null; then
+        for f in "${shell[@]}"; do
+            if ! git show ":$f" | shellcheck --external-sources - | sed "s|^In - |In $f |"; then
+                failed+=("shellcheck $f")
+            fi
+        done
+    else
+        missing shellcheck
+    fi
+fi
+
+# ---- ruff ------------------------------------------------------------------------------------
+if ((${#py[@]})) && ! skip ruff; then
+    if command -v ruff > /dev/null; then
+        for f in "${py[@]}"; do
+            git show ":$f" | ruff check --quiet --stdin-filename "$f" - || failed+=("ruff check $f")
+            git show ":$f" | ruff format --check --quiet --stdin-filename "$f" - > /dev/null ||
+                { echo "$f: not formatted (ruff format $f)"; failed+=("ruff format $f"); }
+        done
+    else
+        missing ruff
+    fi
+fi
+
+if ((${#failed[@]})); then
+    echo "pre-commit: failed: ${failed[*]} (skip a check with ELMM_SKIP_HOOKS=<name>, all with --no-verify)" >&2
+    exit 1
+fi

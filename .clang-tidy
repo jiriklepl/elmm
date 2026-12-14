@@ -1,0 +1,120 @@
+# Static analysis of the C++ sources (host code: .cpp, .hpp). The CUDA sources are
+# compiled by nvcc, whose command lines clang cannot parse, so they are not analysed.
+#
+#   clang-tidy -p build src/config/config.cpp          # one file, with build/compile_commands.json
+#   run-clang-tidy -p build 'src/.*\.cpp$'               # all of them
+#
+# The pre-commit hook (.githooks/pre-commit) checks the changed lines only.
+#
+# Aims: bugs (bugprone, clang-analyzer, concurrency, cert), performance, portability and
+# modern C++20. Left out are checks that only restate a style or flag what this numerical
+# code does on purpose: trailing return types, easily swappable parameters, magic numbers,
+# C arrays and pointer arithmetic (stencils, kernel parameters), narrowing conversions
+# between floating-point and integer types (explicit in the formulas), identifier length,
+# cognitive complexity, varargs (printf), reinterpret_cast (binary output, atomics),
+# functional casts such as real(0.5) (modernize-avoid-c-style-cast), and bitwise operations
+# on ELMM's integer flags (bugprone-signed-bitwise; well defined in C++20).
+---
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-signed-bitwise,
+  cert-dcl50-cpp,
+  cert-dcl58-cpp,
+  cert-err34-c,
+  cert-err52-cpp,
+  cert-err58-cpp,
+  cert-err60-cpp,
+  cert-flp30-c,
+  cert-mem57-cpp,
+  cert-msc50-cpp,
+  cert-msc51-cpp,
+  cert-oop57-cpp,
+  cert-oop58-cpp,
+  clang-analyzer-*,
+  -clang-analyzer-optin.performance.Padding,
+  concurrency-*,
+  -concurrency-mt-unsafe,
+  cppcoreguidelines-avoid-goto,
+  cppcoreguidelines-avoid-non-const-global-variables,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-interfaces-global-init,
+  cppcoreguidelines-misleading-capture-default-by-value,
+  cppcoreguidelines-missing-std-forward,
+  cppcoreguidelines-no-malloc,
+  cppcoreguidelines-prefer-member-initializer,
+  cppcoreguidelines-pro-type-const-cast,
+  cppcoreguidelines-pro-type-cstyle-cast,
+  cppcoreguidelines-pro-type-member-init,
+  cppcoreguidelines-pro-type-static-cast-downcast,
+  cppcoreguidelines-rvalue-reference-param-not-moved,
+  cppcoreguidelines-slicing,
+  cppcoreguidelines-special-member-functions,
+  cppcoreguidelines-virtual-class-destructor,
+  google-explicit-constructor,
+  misc-*,
+  -misc-const-correctness,
+  -misc-include-cleaner,
+  -misc-no-recursion,
+  -misc-non-private-member-variables-in-classes,
+  -misc-use-anonymous-namespace,
+  modernize-*,
+  -modernize-avoid-c-arrays,
+  -modernize-avoid-c-style-cast,
+  -modernize-use-trailing-return-type,
+  -modernize-use-nodiscard,
+  -modernize-use-designated-initializers,
+  -modernize-use-integer-sign-comparison,
+  -modernize-return-braced-init-list,
+  -modernize-use-ranges,
+  performance-*,
+  -performance-enum-size,
+  portability-*,
+  -portability-avoid-pragma-once,
+  -portability-restrict-system-includes,
+  readability-avoid-const-params-in-decls,
+  readability-container-contains,
+  readability-container-size-empty,
+  readability-delete-null-pointer,
+  readability-duplicate-include,
+  readability-inconsistent-declaration-parameter-name,
+  readability-make-member-function-const,
+  readability-misleading-indentation,
+  readability-misplaced-array-index,
+  readability-non-const-parameter,
+  readability-redundant-casting,
+  readability-redundant-control-flow,
+  readability-redundant-declaration,
+  readability-redundant-member-init,
+  readability-redundant-smartptr-get,
+  readability-redundant-string-cstr,
+  readability-redundant-string-init,
+  readability-simplify-boolean-expr,
+  readability-static-accessed-through-instance,
+  readability-static-definition-in-anonymous-namespace,
+  readability-string-compare,
+  readability-uniqueptr-delete-release,
+  readability-use-std-min-max
+WarningsAsErrors: '*'
+# project headers only (not CUDA, CGAL, Catch2, poisson-solver, VkFFT)
+HeaderFilterRegex: '.*/(src|tests)/.*'
+ExcludeHeaderFilterRegex: '.*/(ref|_deps|build[^/]*)/.*'
+SystemHeaders: false
+FormatStyle: file
+CheckOptions:
+  # classes that only delete copying (DeviceBuffer, Stream, OutFile) need no move members
+  cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted: true
+  cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: true
+  # parameter structs copied to the device are filled by their factories
+  cppcoreguidelines-pro-type-member-init.IgnoreArrays: true
+  # a cheap-to-copy type by value is fine (Layout, GridParams are passed to kernels by value)
+  performance-unnecessary-value-param.AllowedTypes: 'GridParams;PhysicsParams;Layout;GhostSpec;AxisMap'
+  misc-unused-parameters.StrictMode: false
+  readability-simplify-boolean-expr.SimplifyDeMorgan: false
+  bugprone-unhandled-self-assignment.WarnOnlyIfThisHasSuspiciousField: true
+  bugprone-suspicious-string-compare.WarnOnImplicitComparison: false
+  modernize-loop-convert.MinConfidence: reasonable
+  modernize-use-auto.MinTypeNameLength: 10
+...

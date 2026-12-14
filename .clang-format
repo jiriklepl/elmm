@@ -1,0 +1,69 @@
+# Formatting of the C++ and CUDA sources (.cpp, .hpp, .cu, .cuh): Google style with 120
+# columns, as the code is written. Check a change with `git clang-format --staged --diff`
+# (the pre-commit hook does), format it with `git clang-format --staged`.
+---
+Language: Cpp
+BasedOnStyle: Google
+Standard: c++20
+ColumnLimit: 120
+IndentWidth: 2
+ContinuationIndentWidth: 4
+AccessModifierOffset: -1
+PointerAlignment: Left
+DerivePointerAlignment: false
+ReferenceAlignment: Pointer
+# short bodies stay on one line, as in the stencil and accessor code
+AllowShortBlocksOnASingleLine: Empty
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortLambdasOnASingleLine: All
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortEnumsOnASingleLine: true
+# long argument lists: as many per line as fit (kernel launches, stencils)
+BinPackArguments: true
+BinPackParameters: BinPack
+AlignAfterOpenBracket: Align
+AlignOperands: Align
+AlignTrailingComments:
+  Kind: Leave
+BreakBeforeBinaryOperators: None
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: NextLine
+BreakTemplateDeclarations: Yes
+SpaceAfterTemplateKeyword: true
+SpacesBeforeTrailingComments: 2
+Cpp11BracedListStyle: true
+FixNamespaceComments: true
+NamespaceIndentation: None
+CompactNamespaces: false
+KeepEmptyLines:
+  AtStartOfBlock: false
+  AtStartOfFile: false
+MaxEmptyLinesToKeep: 1
+InsertNewlineAtEOF: true
+# The order of floating-point operations is deliberate (results match ELMM's rounding):
+# clang-format never reorders expressions, but keep it from re-wrapping them oddly.
+PenaltyBreakAssignment: 100
+PenaltyExcessCharacter: 1000000
+# includes: the file's own header, then <system>, then "project" headers
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^<cuda[_a-z]*\.h>$'
+    Priority: 1
+  - Regex: '^<.*>$'
+    Priority: 2
+  - Regex: '^".*"$'
+    Priority: 3
+IncludeIsMainRegex: '$'
+# CUDA launch syntax and attributes
+Macros:
+  - 'ELMM_HD=inline'
+AttributeMacros:
+  - __host__
+  - __device__
+  - __global__
+  - __forceinline__
+  - __launch_bounds__
+...

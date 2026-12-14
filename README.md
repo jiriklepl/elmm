@@ -53,6 +53,30 @@ Options:
   As in ELMM, CGAL is only used once at start-up, to classify the grid points against
   the polyhedra.
 
+### Formatting, static analysis and hooks
+
+- `.clang-format`: Google style at 120 columns, as the code is written. The existing
+  code is not reformatted; only changed lines are checked.
+- `.clang-tidy`: bug-finding (`bugprone`, the static analyzer, `concurrency`, selected
+  `cert` checks), `performance`, `portability`, modern C++20 (`modernize`), and a few
+  core-guideline and readability checks. The configuration lists what is left out and why.
+  It applies to the host code; nvcc's command lines cannot be parsed by clang, so the
+  CUDA files are not analysed.
+- `ruff.toml` for the Python tools; ShellCheck for the scripts.
+
+`.githooks/pre-commit` checks the staged changes with clang-format and clang-tidy (on the
+changed lines only), ShellCheck and ruff (`ruff check`, `ruff format --check`).
+`.githooks/pre-push` builds and runs `ctest` (where there is a GPU). Enable them once per
+clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+`ELMM_BUILD_DIR` selects the build directory (default `build`, whose
+`compile_commands.json` clang-tidy reads), `ELMM_SKIP_HOOKS=clang-tidy,ctest` skips
+checks, and `ELMM_HOOKS_STRICT=1` makes a missing tool an error instead of a skipped check.
+
 ## Run
 
 ```bash

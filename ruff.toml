@@ -1,0 +1,12 @@
+# Python tools (tools/*.py): lint and format with ruff, like the C++ sources at 120 columns.
+#   ruff check tools/ && ruff format --check tools/       (the pre-commit hook runs both)
+line-length = 120
+target-version = "py310"
+
+[lint]
+# pyflakes and pycodestyle errors, bugbear, import order, pyupgrade, simplifications,
+# NumPy deprecations and ruff's own checks
+select = ["E", "F", "W", "B", "I", "UP", "SIM", "NPY", "RUF"]
+
+[format]
+quote-style = "double"
