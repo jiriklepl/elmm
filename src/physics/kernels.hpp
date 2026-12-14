@@ -96,6 +96,7 @@ struct ScalarSpec {
   const int* area_k = nullptr;        // level of that cell per column (the first fluid cell above the floor)
   const real* wall_flux = nullptr;    // general mode: surface flux * area factor per scalar wall point, or nullptr
   real* flux_profile = nullptr;       // sums of the advective z fluxes per level (stage 3), or nullptr
+  real* flux_partial = nullptr;       // with flux_profile: scalar_flux_partial_size() values of scratch
   // Temperature and moisture behind a turbulent inlet with a Dirichlet western side: the
   // initial profile per level (TempIn, MoistIn) takes the place of the side value; or nullptr.
   const real* inlet_profile = nullptr;
@@ -108,7 +109,7 @@ struct ScalarFields {
   std::vector<real*> in;    // value at the stage start (ghosts filled by launch_scalar_bounds)
   std::vector<real*> out;   // value at the stage end (interior)
   std::vector<real*> tend;  // advection + diffusion tendency, kept between stages
-  real* flux_profile = nullptr;  // all flux profiles (cleared before the last stage), or nullptr
+  real* flux_profile = nullptr;  // all flux profiles (written in the last stage), or nullptr
   const real* tdiff = nullptr;   // turbulent diffusivity (1 ghost layer)
   // General mode (side walls or obstacles; nullptr otherwise): per cell, bits 0..5 = the
   // face towards -x, +x, -y, +y, -z, +z is open for diffusion, bit 6 = solid cell; and the
@@ -297,6 +298,8 @@ void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const Moment
 // Ghost cells of the stage-start scalars (BoundTemperature / BoundMoisture).
 void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const StepState* st, cudaStream_t s);
 // Advection (kappa scheme with flux limiter), diffusion, wall fluxes and the RK3 update.
+// Scratch of one scalar's flux profile (ScalarSpec::flux_partial): levels times update blocks.
+std::size_t scalar_flux_partial_size(const GridParams& gp);
 void launch_scalar_update(const GridParams& gp, CVel u, const ScalarFields& sf, int stage, const StepState* st,
                           cudaStream_t s);
 // Scalars inside solids after a stage (ScalarRK3): mode 0 sets the cells `ids` to the mean of

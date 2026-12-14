@@ -209,6 +209,11 @@ about 46 graph nodes per step.
   immediately once the run has stopped, so a batch never overshoots `end_time`.
 - Between batches the host drains a ring of time-series samples (for the console and
   `times.unf`/`Retau.unf`) and the frame slices written in that batch.
+
+**Reproducible results.** Every sum over the grid is formed in a fixed order: per block,
+then over the blocks in their index order (no atomic additions of floating-point
+values). Two runs of the same case give byte-identical outputs, and so do runs with a
+different batch length or without CUDA graphs.
 - On the development machine (WSL2) a stream launch costs ~13 µs, against ~0.6 µs
   per graph node.
 

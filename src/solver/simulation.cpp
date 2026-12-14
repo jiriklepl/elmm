@@ -881,9 +881,14 @@ void Simulation::setup_profiles() {
     prof_flux_.zero();
     pb.adv_flux = prof_flux_.get();
     sf_.flux_profile = pb.adv_flux;
+    const std::size_t np = scalar_flux_partial_size(gp_);
+    prof_flux_part_.allocate(2 * np);
     for (int c = 0; c < n_scalars_; ++c)
-      if (!passive(c))
-        sf_.spec[std::size_t(c)].flux_profile = pb.adv_flux + std::ptrdiff_t(scalar_kind_[std::size_t(c)]) * pb.nlev;
+      if (!passive(c)) {
+        const auto kind = static_cast<std::size_t>(scalar_kind_[std::size_t(c)]);
+        sf_.spec[std::size_t(c)].flux_profile = pb.adv_flux + std::ptrdiff_t(kind) * pb.nlev;
+        sf_.spec[std::size_t(c)].flux_partial = prof_flux_part_.get() + kind * np;
+      }
   }
   const real filter_ratio = cfg_.filtertype == 1 ? real(2) : real(1);
   // Ck = 0.1 is a single-precision literal in StressProfiles
@@ -1134,8 +1139,6 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     launch_momentum(gp_, pp_, m, stage, st, s);
     mark("momentum");
     if (n_scalars_) {
-      if (stage == 3 && sf.flux_profile)
-        cuda_check(cudaMemsetAsync(sf.flux_profile, 0, 2 * std::size_t(gp_.nz + 2) * sizeof(real), s));
       launch_scalar_update(gp_, in, sf, stage, st, s);  // ScalarRK3
       mark("scalars");
     }

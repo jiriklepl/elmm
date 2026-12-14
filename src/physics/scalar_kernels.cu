@@ -143,7 +143,7 @@ struct ScalarUpd {  // what the update needs of one scalar
   real* out;
   real* tend;
   const real* area_source;
-  real* flux_profile;
+  real* flux_partial;  // per level and block: the sums of the advective z fluxes, or nullptr
   real bottom_flux, top_flux;
   bool bottom_wall, top_wall;
 };
@@ -279,16 +279,19 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
     }
     // temperature_flux_profile of the last stage: face k from every cell, face 0 from the
     // first level. All threads of the block take part in the sums.
+    // The block sums are stored and added in a fixed order afterwards (scalar_flux_profile_kernel):
+    // atomic additions would make the profile differ from run to run in the last bits.
     if constexpr (Prof) {
+      const int nb = int(gridDim.x * gridDim.y), blk = int(blockIdx.x + gridDim.x * blockIdx.y);
 #pragma unroll
       for (int n = 0; n < N; ++n) {
-        real* prof = set.s[n].flux_profile;
-        if (!prof) continue;
+        real* part = set.s[n].flux_partial;
+        if (!part) continue;
         const real sp = block_reduce_sum(cell ? fzp[n] : real(0));
         const real sm = k == 1 ? block_reduce_sum(cell ? fzm[n] : real(0)) : real(0);
         if (tx == 0 && ty == 0) {
-          atomicAdd(&prof[k], sp);
-          if (k == 1) atomicAdd(&prof[0], sm);
+          part[std::ptrdiff_t(k) * nb + blk] = sp;
+          if (k == 1) part[blk] = sm;
         }
       }
     }
@@ -305,6 +308,23 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
   }
 }
 
+dim3 update_grid(const GridParams& gp) {
+  return {static_cast<unsigned>(div_up(gp.nx, kTileX - 1)), static_cast<unsigned>(div_up(gp.ny, kTileY)),
+          static_cast<unsigned>(div_up(gp.nz, kSlab))};
+}
+
+// temperature_flux_profile: the block sums of each level (face 0..nz), added in block order.
+__global__ void scalar_flux_profile_kernel(const real* __restrict__ part, int nb, int nz, real* __restrict__ prof,
+                                           const StepState* st) {
+  if (!st->active) return;
+  const int k = int(blockIdx.x * blockDim.x + threadIdx.x);
+  if (k > nz + 1) return;
+  real sum = 0;
+  if (k <= nz)
+    for (int b = 0; b < nb; ++b) sum = sum + part[std::ptrdiff_t(k) * nb + b];
+  prof[k] = sum;
+}
+
 template <int N>
 void launch_scalar_group(const GridParams& gp, CVel u, const ScalarFields& sf, int first, int stage,
                          const StepState* st, cudaStream_t s) {
@@ -318,20 +338,28 @@ void launch_scalar_group(const GridParams& gp, CVel u, const ScalarFields& sf, i
     d.out = sf.out[c];
     d.tend = sf.tend[c];
     d.area_source = sp.area_source;
-    d.flux_profile = stage == 3 ? sp.flux_profile : nullptr;
+    d.flux_partial = stage == 3 && sp.flux_profile ? sp.flux_partial : nullptr;
     d.bottom_flux = sp.bottom.wall_flux;
     d.top_flux = sp.top.wall_flux;
     d.bottom_wall = sp.bottom.wall_points;
     d.top_wall = sp.top.wall_points;
-    prof |= d.flux_profile != nullptr;
+    prof |= d.flux_partial != nullptr;
   }
-  const dim3 b(kTileX, kTileY), g(div_up(gp.nx, kTileX - 1), div_up(gp.ny, kTileY), div_up(gp.nz, kSlab));
+  const dim3 b(kTileX, kTileY), g = update_grid(gp);
   if (prof && sf.tdiff)
     scalar_update_kernel<N, true, true><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   else if (prof) scalar_update_kernel<N, true, false><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   else if (sf.tdiff) scalar_update_kernel<N, false, true><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   else scalar_update_kernel<N, false, false><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   cuda_check_launch();
+  for (int n = 0; n < N; ++n) {
+    if (!set.s[n].flux_partial) continue;
+    const ScalarSpec& sp = sf.spec[std::size_t(first) + std::size_t(n)];
+    const int levels = gp.nz + 2;
+    scalar_flux_profile_kernel<<<div_up(levels, 64), 64, 0, s>>>(sp.flux_partial, int(g.x * g.y), gp.nz,
+                                                                 sp.flux_profile, st);
+    cuda_check_launch();
+  }
 }
 
 // The same update in general mode (side walls or obstacles): KappaScalar passes
@@ -436,6 +464,11 @@ __global__ void scalar_solids_kernel(GridParams gp, real* __restrict__ f, const 
 }
 
 }  // namespace
+
+std::size_t scalar_flux_partial_size(const GridParams& gp) {
+  const dim3 g = update_grid(gp);
+  return std::size_t(gp.nz + 1) * g.x * g.y;
+}
 
 void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const StepState* st, cudaStream_t s) {
   const dim3 b(32, 8), g(div_up(gp.L.ext_x(), b.x), div_up(gp.L.ext_y(), b.y));
