@@ -6,11 +6,12 @@
 #include <limits>
 #include <numbers>
 #include <stdexcept>
+#include <vector>
+
 #include "config/config.hpp"
 #include "core/grid.hpp"
 #include "core/precision.hpp"
 #include "init/rng.hpp"
-#include <vector>
 
 namespace elmm {
 
@@ -20,7 +21,7 @@ constexpr real PI = std::numbers::pi_v<real>;
 
 real Array2::maxval() const {
   real m = -std::numeric_limits<real>::max();
-  for (real const x : v) m = std::max(m, x);
+  for (const real x : v) m = std::max(m, x);
   return m;
 }
 
@@ -70,7 +71,7 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
   Uavg_ = Array2(-2, n_comp_y_[0] + 3, -2, n_comp_z_[0] + 3, real(0));
   Vavg_ = Array2(-2, n_comp_y_[1] + 3, -2, n_comp_z_[1] + 3, real(0));
   Wavg_ = Array2(-2, n_comp_y_[2] + 3, -2, n_comp_z_[2] + 3, real(0));
-  auto const set_u_level = [&](int k, real u) {
+  const auto set_u_level = [&](int k, real u) {
     for (int j = Uavg_.lo1; j <= Uavg_.hi1(); ++j) Uavg_(j, k) = u;
   };
   bool fix_direction = false;
@@ -141,8 +142,9 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
   for (int k = 1; k <= nz_; ++k)
     for (const auto& t : tt_)
       if (!std::isfinite(t[std::size_t(k)]))
-        throw std::runtime_error("STG: the Reynolds stresses are not finite; check u_star (needed with the constant "
-                                 "profile), z0, z_ref and that the stress tensor is positive definite");
+        throw std::runtime_error(
+            "STG: the Reynolds stresses are not finite; check u_star (needed with the constant "
+            "profile), z0, z_ref and that the stress tensor is positive definite");
   for (const Array2* a : {&Uavg_, &Vavg_, &Wavg_})
     for (int k = 1; k <= nz_; ++k)
       for (int j = 1; j <= ny_; ++j)
@@ -150,7 +152,7 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
           throw std::runtime_error("STG: the mean inlet profile is not finite; check U_ref, z0 and z_ref");
 
   // ---- filter sizes ----
-  auto const nint = [](real x) { return static_cast<int>(std::lround(x)); };
+  const auto nint = [](real x) { return static_cast<int>(std::lround(x)); };
   const int filtny = std::min(std::max(nint(s.L_y / p.dy), 1), int(std::ceil(real(1) * real(p.ny) / real(3))));
   const int filtnz = std::min(std::max(nint(s.L_z / p.dz), 1), int(std::ceil(real(1) * real(p.nz) / real(3))));
   bigNy_ = 2 * filtny;
@@ -331,7 +333,7 @@ void SyntheticTurbulenceGenerator::step(real dt) {
   filter(1);
   const real decay = std::exp(-PI * dt / (real(2) * T_lag_));
   const real mix = std::sqrt(real(1) - std::exp(-PI * dt / T_lag_));
-  for (auto & c : Psi_) {
+  for (auto& c : Psi_) {
     auto& p1 = c[0];
     const auto& p2 = c[1];
     for (real& i : p1) i = i * decay;
@@ -375,7 +377,7 @@ SyntheticTurbulenceGenerator::State SyntheticTurbulenceGenerator::state() const 
   st.compat = compat_;
   st.t_lag = T_lag_;
   const std::size_t np = static_cast<std::size_t>(ny_) * nz_;
-  for (const auto & c : Psi_) st.psi.insert(st.psi.end(), c[0].begin(), c[0].end());
+  for (const auto& c : Psi_) st.psi.insert(st.psi.end(), c[0].begin(), c[0].end());
   st.avg.resize(3 * np);
   st.tt.resize(6 * static_cast<std::size_t>(nz_));
   for (int k = 1; k <= nz_; ++k) {
@@ -385,7 +387,8 @@ SyntheticTurbulenceGenerator::State SyntheticTurbulenceGenerator::state() const 
       st.avg[np + q] = Vavg_(j, k);
       st.avg[2 * np + q] = Wavg_(j, k);
     }
-    for (int t = 0; t < 6; ++t) st.tt[static_cast<std::size_t>(t) * nz_ + (k - 1)] = tt_[t][static_cast<std::size_t>(k)];
+    for (int t = 0; t < 6; ++t)
+      st.tt[static_cast<std::size_t>(t) * nz_ + (k - 1)] = tt_[t][static_cast<std::size_t>(k)];
   }
   st.filter = bfilt_;
   return st;

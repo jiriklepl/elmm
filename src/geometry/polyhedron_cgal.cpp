@@ -1,6 +1,13 @@
 // CGAL implementation of PolyhedronSurface: the same kernel, data structures and
 // queries as ELMM's src/cgal_polyhedra.cc, so that cells are classified identically.
 
+#include <CGAL/AABB_face_graph_triangle_primitive.h>
+#include <CGAL/AABB_traits_3.h>
+#include <CGAL/AABB_tree.h>
+#include <CGAL/Bbox_3.h>
+#include <CGAL/Polyhedron_3.h>
+#include <CGAL/Simple_cartesian.h>
+#include <CGAL/boost/graph/graph_traits_Polyhedron_3.h>
 #include <cstddef>
 #include <fstream>
 #include <iterator>
@@ -12,14 +19,6 @@
 #include <variant>
 #include <vector>
 
-#include <CGAL/AABB_face_graph_triangle_primitive.h>
-#include <CGAL/AABB_traits_3.h>
-#include <CGAL/AABB_tree.h>
-#include <CGAL/Polyhedron_3.h>
-#include <CGAL/Simple_cartesian.h>
-
-#include <CGAL/Bbox_3.h>
-#include <CGAL/boost/graph/graph_traits_Polyhedron_3.h>
 #include "geometry/polyhedron.hpp"
 
 namespace elmm {
@@ -50,7 +49,7 @@ PolyhedronSurface::PolyhedronSurface(const std::string& off_file) : impl_(std::m
     throw std::runtime_error("Error reading file " + off_file + ".");
   }
   if (in.fail()) throw std::runtime_error("Error reading file " + off_file + " (not a valid OFF polyhedron).");
-  Polyhedron const& p = impl_->poly;
+  const Polyhedron& p = impl_->poly;
   if (p.size_of_facets() == 0 || p.size_of_halfedges() == 0 || p.size_of_vertices() == 0)
     throw std::runtime_error("Error reading file " + off_file + ", it appears to be empty.");
   // The tree's primitives are the first three vertices of each face: ELMM silently uses

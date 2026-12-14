@@ -35,7 +35,15 @@ enum class BcType : int {
 enum class SgsModel : int { None = 0, Smagorinsky = 1, Sigma = 2, Vreman = 3, SigmaStability = 4, MTS = 5, WALE = 6 };
 
 // ELMM numbering (parameters.f90)
-enum class InletType : int { Zero = 0, Constant = 1, Shear = 2, Parabolic = 3, Turbulent = 4, FromFile = 5, Geostrophic = 6 };
+enum class InletType : int {
+  Zero = 0,
+  Constant = 1,
+  Shear = 2,
+  Parabolic = 3,
+  Turbulent = 4,
+  FromFile = 5,
+  Geostrophic = 6
+};
 
 // Piecewise-linear initial profile of a scalar (temp_profile.conf, moist_profile.conf).
 struct ScalarProfileSection {
@@ -165,8 +173,8 @@ struct Config {
   std::array<real, 6> z0_side{0, 0, 0, 0, 0, 0};
   StgConfig stg;
   InletType inlet_type = InletType::Zero;  // initial velocity profile (ic(...)); zero-initialised in ELMM without ic()
-  real Uinlet = -1;                            // |Uinlet| of ic(Uinlet=[...]); < 0 if not given
-  real windangle = 0;                          // cmd.conf, degrees
+  real Uinlet = -1;  // |Uinlet| of ic(Uinlet=[...]); < 0 if not given
+  real windangle = 0;  // cmd.conf, degrees
 
   // thermal.conf, moisture.conf
   bool enable_buoyancy = false, enable_moisture = false;

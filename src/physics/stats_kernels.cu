@@ -68,12 +68,15 @@ __global__ void stresses_kernel(GridParams gp, const real* __restrict__ U, const
   if (i <= gp.Wn[0] && j <= gp.Wn[1] && k <= gp.Wn[2])
     ss.ww_sgs[id] = ss.ww_sgs[id] + Az * ((n(i, j, k + 1) - nu_mol) * (wv(i, j, k + 1) - wv(i, j, k)) +
                                           n0 * (wv(i, j, k) - wv(i, j, k - 1)));
-  ss.uv_sgs[id] = ss.uv_sgs[id] + n0 * (Ay2 * (u(i, j + 1, k) + u(i - 1, j + 1, k) - u(i, j - 1, k) - u(i - 1, j - 1, k)) +
-                                        Ax2 * (v(i + 1, j, k) + v(i + 1, j - 1, k) - v(i - 1, j, k) - v(i - 1, j - 1, k)));
-  ss.uw_sgs[id] = ss.uw_sgs[id] + n0 * (Az2 * (u(i, j, k + 1) + u(i - 1, j, k + 1) - u(i, j, k - 1) - u(i - 1, j, k - 1)) +
-                                        Ax2 * (wv(i + 1, j, k) + wv(i + 1, j, k - 1) - wv(i - 1, j, k) - wv(i - 1, j, k - 1)));
-  ss.vw_sgs[id] = ss.vw_sgs[id] + n0 * (Az2 * (v(i, j, k + 1) + v(i, j - 1, k + 1) - v(i, j, k - 1) - v(i, j - 1, k - 1)) +
-                                        Ay2 * (wv(i, j + 1, k) + wv(i, j + 1, k - 1) - wv(i, j - 1, k) - wv(i, j - 1, k - 1)));
+  ss.uv_sgs[id] = ss.uv_sgs[id] +
+                  n0 * (Ay2 * (u(i, j + 1, k) + u(i - 1, j + 1, k) - u(i, j - 1, k) - u(i - 1, j - 1, k)) +
+                        Ax2 * (v(i + 1, j, k) + v(i + 1, j - 1, k) - v(i - 1, j, k) - v(i - 1, j - 1, k)));
+  ss.uw_sgs[id] = ss.uw_sgs[id] +
+                  n0 * (Az2 * (u(i, j, k + 1) + u(i - 1, j, k + 1) - u(i, j, k - 1) - u(i - 1, j, k - 1)) +
+                        Ax2 * (wv(i + 1, j, k) + wv(i + 1, j, k - 1) - wv(i - 1, j, k) - wv(i - 1, j, k - 1)));
+  ss.vw_sgs[id] = ss.vw_sgs[id] +
+                  n0 * (Az2 * (v(i, j, k + 1) + v(i, j - 1, k + 1) - v(i, j, k - 1) - v(i, j - 1, k - 1)) +
+                        Ay2 * (wv(i, j + 1, k) + wv(i, j + 1, k - 1) - wv(i, j - 1, k) - wv(i, j - 1, k - 1)));
   const real q = n0 / ss.tke_width;
   ss.tke_sgs[id] = ss.tke_sgs[id] + w * (q * q);
 }
@@ -107,15 +110,15 @@ __global__ void scalar_fluxes_kernel(GridParams gp, const real* __restrict__ U, 
   const Acc s(S, L, i, j, k), d(tdiff, L, i, j, k);
   const int id = L(i, j, k);
   if (i <= gp.Un[0] && j <= gp.Un[1] && k <= gp.Un[2]) {
-    real const x = fu[id] + kappa_flux(w * U[id], s(i - 1, j, k), s(i, j, k), s(i + 1, j, k), s(i + 2, j, k));
+    const real x = fu[id] + kappa_flux(w * U[id], s(i - 1, j, k), s(i, j, k), s(i + 1, j, k), s(i + 2, j, k));
     fu[id] = x + w * (d(i + 1, j, k) + d(i, j, k)) * (s(i + 1, j, k) - s(i, j, k)) * (real(1) / (real(2) * gp.dx));
   }
   if (i <= gp.Vn[0] && j <= gp.Vn[1] && k <= gp.Vn[2]) {
-    real const x = fv[id] + kappa_flux(w * V[id], s(i, j - 1, k), s(i, j, k), s(i, j + 1, k), s(i, j + 2, k));
+    const real x = fv[id] + kappa_flux(w * V[id], s(i, j - 1, k), s(i, j, k), s(i, j + 1, k), s(i, j + 2, k));
     fv[id] = x + w * (d(i, j + 1, k) + d(i, j, k)) * (s(i, j + 1, k) - s(i, j, k)) * (real(1) / (real(2) * gp.dy));
   }
   if (i <= gp.Wn[0] && j <= gp.Wn[1] && k <= gp.Wn[2]) {
-    real const x = fw[id] + kappa_flux(w * W[id], s(i, j, k - 1), s(i, j, k), s(i, j, k + 1), s(i, j, k + 2));
+    const real x = fw[id] + kappa_flux(w * W[id], s(i, j, k - 1), s(i, j, k), s(i, j, k + 1), s(i, j, k + 2));
     fw[id] = x + w * (d(i, j, k + 1) + d(i, j, k)) * (s(i, j, k + 1) - s(i, j, k)) * (real(1) / (real(2) * gp.dz));
   }
 }

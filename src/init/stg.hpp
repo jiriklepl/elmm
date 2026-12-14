@@ -22,7 +22,9 @@ struct Array2 {
   Array2() = default;
   Array2(int l1, int u1, int l2, int u2, real init = 0)
       : lo1(l1), lo2(l2), n1(u1 - l1 + 1), n2(u2 - l2 + 1), v(static_cast<std::size_t>(n1) * n2, init) {}
-  real& operator()(int i, int j) { return v[static_cast<std::size_t>(i - lo1) + static_cast<std::size_t>(j - lo2) * n1]; }
+  real& operator()(int i, int j) {
+    return v[static_cast<std::size_t>(i - lo1) + static_cast<std::size_t>(j - lo2) * n1];
+  }
   real operator()(int i, int j) const {
     return v[static_cast<std::size_t>(i - lo1) + static_cast<std::size_t>(j - lo2) * n1];
   }

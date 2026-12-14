@@ -57,15 +57,20 @@ class Simulation {
   // ---- access for tests / tools ----
   [[nodiscard]] const HostGrid& grid() const { return grid_; }
   [[nodiscard]] HostField download_u(int comp) const;  // current velocity component
-  [[nodiscard]] HostField download_scalar(int kind) const;  // current temperature (0), moisture (1), passive scalar l (2 + l)
+  [[nodiscard]] HostField download_scalar(
+      int kind) const;  // current temperature (0), moisture (1), passive scalar l (2 + l)
   [[nodiscard]] StepState state() const;
   [[nodiscard]] const std::vector<TimeSeriesSample>& series() const { return series_; }
   // scalsum_time samples not yet written: [sample][passive scalar]
   [[nodiscard]] const std::vector<real>& scalar_sums() const { return scalsum_series_; }
 
  private:
-  [[nodiscard]] Vel vel(int buffer) const { return {.u=u_[buffer][0].get(), .v=u_[buffer][1].get(), .w=u_[buffer][2].get()}; }
-  [[nodiscard]] static Vel tmp3(const DeviceBuffer<real> (&b)[3]) { return {.u=b[0].get(), .v=b[1].get(), .w=b[2].get()}; }
+  [[nodiscard]] Vel vel(int buffer) const {
+    return {.u = u_[buffer][0].get(), .v = u_[buffer][1].get(), .w = u_[buffer][2].get()};
+  }
+  [[nodiscard]] static Vel tmp3(const DeviceBuffer<real> (&b)[3]) {
+    return {.u = b[0].get(), .v = b[1].get(), .w = b[2].get()};
+  }
   // Scalar field of kind `kind` (see scalar_kind_) in ping-pong buffer `buffer`, or nullptr.
   [[nodiscard]] real* scalar(int buffer, int kind) const;
   [[nodiscard]] ScalarFields scalars(int in_buffer) const;

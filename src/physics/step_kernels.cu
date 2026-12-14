@@ -233,8 +233,8 @@ void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, co
                                 real* pr_avg, real* const scalar_avg[2], const StepState* st, cudaStream_t s) {
   const int b = 256;
   const int g = std::min(div_up(gp.L.size, b), 4096);
-  accumulate_averages_kernel<<<g, b, 0, s>>>(gp.L.size, u.u, u.v, u.w, pr, scalars[0], scalars[1], avg.u, avg.v,
-                                             avg.w, pr_avg, scalar_avg[0], scalar_avg[1], st);
+  accumulate_averages_kernel<<<g, b, 0, s>>>(gp.L.size, u.u, u.v, u.w, pr, scalars[0], scalars[1], avg.u, avg.v, avg.w,
+                                             pr_avg, scalar_avg[0], scalar_avg[1], st);
   cuda_check_launch();
 }
 

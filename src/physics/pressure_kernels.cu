@@ -26,8 +26,8 @@ __device__ __forceinline__ real stage_dt2(int stage, const StepState* st) {
 
 // RHS = div(U) / dt2 (2nd-order, uniform grid)
 __global__ void divergence_kernel(GridParams gp, const real* __restrict__ U, const real* __restrict__ V,
-                                  const real* __restrict__ W, real* __restrict__ rhs, int stage,
-                                  const StepState* st, const unsigned char* __restrict__ ib_faces) {
+                                  const real* __restrict__ W, real* __restrict__ rhs, int stage, const StepState* st,
+                                  const unsigned char* __restrict__ ib_faces) {
   if (!st->active) return;
   const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
   const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
@@ -64,8 +64,8 @@ __device__ __forceinline__ int next_index(int i, int n, bool periodic) {
 // differences, so the shift is applied lazily when Pr is output (see the
 // end-of-step kernel, which computes the reference once per step).
 __global__ void projection_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V, real* __restrict__ W,
-                                  real* __restrict__ pr, const real* __restrict__ phi, int stage,
-                                  bool velocity_ghosts, const StepState* st) {
+                                  real* __restrict__ pr, const real* __restrict__ phi, int stage, bool velocity_ghosts,
+                                  const StepState* st) {
   if (!st->active) return;
   const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
   const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
@@ -74,7 +74,7 @@ __global__ void projection_kernel(GridParams gp, real* __restrict__ U, real* __r
   const Layout& L = gp.L;
   const real dt2 = stage_dt2(stage, st);
   const real p0 = phi[L(i, j, k)];
-  auto const update = [&](real* f, int comp, const int* n, real A, real dphi) {
+  const auto update = [&](real* f, int comp, const int* n, real A, real dphi) {
     if (i > n[0] || j > n[1] || k > n[2]) return;
     const real v = f[L(i, j, k)] - A * dphi;
     if (velocity_ghosts) store_with_ghosts(f, L, gp.ghost_vel[comp], i, j, k, v);
@@ -135,9 +135,9 @@ __global__ void inlet_ghosts_kernel(GridParams gp, real* __restrict__ U, real* _
 // store_with_ghosts wrote), along `axis`, for all (padded) indices a, b of the
 // other two axes. BoundUVW does x, then y over all x, then z over all x and y,
 // so the axes are launched in that order.
-__global__ void replicate_ghosts_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V,
-                                        real* __restrict__ W, AxisMap m0, AxisMap m1, AxisMap m2, int axis,
-                                        int ext_a, int ext_b, const StepState* st) {
+__global__ void replicate_ghosts_kernel(GridParams gp, real* __restrict__ U, real* __restrict__ V, real* __restrict__ W,
+                                        AxisMap m0, AxisMap m1, AxisMap m2, int axis, int ext_a, int ext_b,
+                                        const StepState* st) {
   if (st && !st->active) return;
   const Layout& L = gp.L;
   const int aa = blockIdx.x * blockDim.x + threadIdx.x, bb = blockIdx.y * blockDim.y + threadIdx.y;
@@ -172,8 +172,8 @@ void launch_divergence(const GridParams& gp, CVel u, real* rhs, int stage, const
 
 void launch_projection(const GridParams& gp, Vel u, real* pr, const real* phi, int stage, bool velocity_ghosts,
                        const StepState* st, cudaStream_t s) {
-  projection_kernel<<<grid3(gp.nx, gp.ny, gp.nz), kBlock3, 0, s>>>(gp, u.u, u.v, u.w, pr, phi, stage,
-                                                                   velocity_ghosts, st);
+  projection_kernel<<<grid3(gp.nx, gp.ny, gp.nz), kBlock3, 0, s>>>(gp, u.u, u.v, u.w, pr, phi, stage, velocity_ghosts,
+                                                                   st);
   cuda_check_launch();
 }
 
@@ -196,7 +196,7 @@ void launch_replicate_ghosts(const GridParams& gp, Vel u, const StepState* st, c
   const int ext[3] = {gp.L.ext_x(), gp.L.ext_y(), gp.L.ext_z()};
   for (int axis = 0; axis < 3; ++axis) {
     bool any = false;
-    for (const auto & c : gp.ghost_vel) {
+    for (const auto& c : gp.ghost_vel) {
       const AxisMap& m = c.ax[axis];
       any |= m.ghost > 1 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge);
     }

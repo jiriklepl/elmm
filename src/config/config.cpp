@@ -28,8 +28,7 @@ using conf::TreeField;
 using conf::TreeObject;
 
 [[noreturn]] void unsupported(const std::string& what) {
-  throw std::runtime_error("Unsupported configuration: " + what +
-                           " (see README.md, 'Supported configuration subset')");
+  throw std::runtime_error("Unsupported configuration: " + what + " (see README.md, 'Supported configuration subset')");
 }
 
 std::string path_in(const std::string& dir, const std::string& f) { return dir + "/" + f; }
@@ -118,8 +117,9 @@ void read_stg(const TreeObject& o, StgConfig& g, int side) {
   if (un > 0) {
     g.Uinlet_vec = u_vec;
     g.Uinlet = un;
-    if (side <= 0) side = std::abs(u_vec[0]) >= std::abs(u_vec[1]) ? (u_vec[0] >= 0 ? West + 1 : East + 1)
-                                                                    : (u_vec[1] >= 0 ? South + 1 : North + 1);
+    if (side <= 0)
+      side = std::abs(u_vec[0]) >= std::abs(u_vec[1]) ? (u_vec[0] >= 0 ? West + 1 : East + 1)
+                                                      : (u_vec[1] >= 0 ? South + 1 : North + 1);
   }
   // side uses ELMM numbering 1..6 here (0 = unknown -> +x)
   g.direction = (side == 3 || side == 4) ? 2 : 1;
@@ -135,14 +135,14 @@ void read_boundconds(Config& c, const std::string& file) {
       std::vector<int> sides;
       with_field(o, "side", [&](auto& f) { sides.push_back(side_index(f.value)); });
       with_field(o, "sides", [&](auto& f) {
-        for (auto const& s : split_list(f.value)) sides.push_back(side_index(s));
+        for (const auto& s : split_list(f.value)) sides.push_back(side_index(s));
       });
       if (sides.empty()) throw std::runtime_error("bc() without side(s) in " + file);
       BcType t = BcType::None;
       with_field(o, "type", [&](auto& f) { t = bc_type_from(f.value); });
       real z0 = 0;
       with_field(o, "z0", [&](auto& f) { z0 = real(parse_real(f.value)); });
-      for (int const s : sides) {
+      for (const int s : sides) {
         c.btype[s] = t;
         if (z0 > 0) c.z0_side[s] = z0;
       }
@@ -195,8 +195,9 @@ void read_les(Config& c, const std::string& file) {
   // leaving all three selectors at -1: wall-model points are then created but
   // their fluxes never computed (uninitialised). Require the file instead.
   if (!conf::file_exists(file))
-    unsupported("missing les.conf (ELMM's behaviour without it is undefined; "
-                "use subgrid_model(type=none) for a laminar run)");
+    unsupported(
+        "missing les.conf (ELMM's behaviour without it is undefined; "
+        "use subgrid_model(type=none) for a laminar run)");
   {
     for (const TreeObject& o : conf::parse_tree_file(file)) {
       const std::string name = downcase(o.name);
@@ -361,8 +362,8 @@ void read_frames(Config& c, const std::string& file) {
 void read_output(Config& c, const std::string& file) {
   if (!conf::file_exists(file)) return;
   auto kv = conf::parse_namelist_file(file, "output");
-  auto const get = [&](const char* key, int& dst) {
-    if (auto const it = kv.find(key); it != kv.end()) dst = int(parse_int(it->second));
+  const auto get = [&](const char* key, int& dst) {
+    if (const auto it = kv.find(key); it != kv.end()) dst = int(parse_int(it->second));
   };
   get("store%u", c.out.U);
   get("store%v", c.out.V);
@@ -399,15 +400,43 @@ void read_output(Config& c, const std::string& file) {
     if (v != 0) unsupported(std::string(key) + " = " + std::to_string(v));
   }
   for (const auto& [k, v] : kv) {
-    static const char* known[] = {
-        "store%u", "store%v", "store%w", "store%out", "store%avg", "store%out_u", "store%out_pr", "store%out_prtype",
-        "store%out_viscosity", "store%out_divergence", "store%avg_u", "store%avg_pr", "store%avg_prtype",
-        "store%avg_uu_prime", "store%ustar", "store%tstar", "store%mstar", "store%out_temperature",
-        "store%out_moisture", "store%avg_temperature", "store%avg_moisture", "store%scalars", "store%scalars_avg",
-        "store%scalars_variance", "store%avg_flux_scalar", "store%scalsum_time", "store%scalars_max",
-        "store%scalars_intermitency", "store%avg_flux_scalar_sgs", "store%scaltotsum_time", "store%avg_vorticity",
-        "store%out_vorticity", "store%out_lambda2", "store%deposition", "store%tke", "store%dissip",
-        "store%probes_fluxes"};
+    static const char* known[] = {"store%u",
+                                  "store%v",
+                                  "store%w",
+                                  "store%out",
+                                  "store%avg",
+                                  "store%out_u",
+                                  "store%out_pr",
+                                  "store%out_prtype",
+                                  "store%out_viscosity",
+                                  "store%out_divergence",
+                                  "store%avg_u",
+                                  "store%avg_pr",
+                                  "store%avg_prtype",
+                                  "store%avg_uu_prime",
+                                  "store%ustar",
+                                  "store%tstar",
+                                  "store%mstar",
+                                  "store%out_temperature",
+                                  "store%out_moisture",
+                                  "store%avg_temperature",
+                                  "store%avg_moisture",
+                                  "store%scalars",
+                                  "store%scalars_avg",
+                                  "store%scalars_variance",
+                                  "store%avg_flux_scalar",
+                                  "store%scalsum_time",
+                                  "store%scalars_max",
+                                  "store%scalars_intermitency",
+                                  "store%avg_flux_scalar_sgs",
+                                  "store%scaltotsum_time",
+                                  "store%avg_vorticity",
+                                  "store%out_vorticity",
+                                  "store%out_lambda2",
+                                  "store%deposition",
+                                  "store%tke",
+                                  "store%dissip",
+                                  "store%probes_fluxes"};
     bool ok = false;
     for (const auto* kn : known) ok |= (k == kn);
     // display%... only selects what ELMM prints to the terminal
@@ -438,8 +467,8 @@ void read_obstacles(Config& c, const std::string& dir, const std::string& file) 
       if (ob.file.empty()) throw std::runtime_error("Error interpretting obstacle_file fields in " + file);
       if (ob.file[0] != '/') ob.file = path_in(dir, ob.file);  // ELMM opens it from the case directory
       if (!conf::file_exists(ob.file))
-        throw std::runtime_error("Error, file " + ob.file + " does not exist when interpretting obstacle_file fields in " +
-                                 file);
+        throw std::runtime_error("Error, file " + ob.file +
+                                 " does not exist when interpretting obstacle_file fields in " + file);
       c.obstacles.push_back(ob);
     } else if (n == "plane") {
       unsupported("plane obstacles in obstacles.conf");
@@ -476,8 +505,10 @@ void read_area_sources(Config& c, const std::string& file) {
     bool shape = false;
     for (const TreeField& f : o.fields) {
       const std::string n = downcase(f.name);
-      if (n == "scalar_number") { a.scalar = int(parse_int(f.value));
-      } else if (n == "flux") { a.flux = real(parse_real(f.value));
+      if (n == "scalar_number") {
+        a.scalar = int(parse_int(f.value));
+      } else if (n == "flux") {
+        a.flux = real(parse_real(f.value));
       } else if (n == "geometric_shape") {
         if (!f.is_object()) throw std::runtime_error("Invalid geometric shape for area source in " + file);
         const TreeObject& s = f.nested[0];
@@ -564,9 +595,9 @@ void read_cmd(Config& c, const std::string& file) {
       c.discretization_order = int(parse_int(value));
     } else if (key == "explicit_diffusion" || key == "explicit_scalar_diffusion") {
       if (!parse_logical(value)) unsupported("implicit diffusion (" + key + "=F)");
-    } else if (key == "enable_liquid" || key == "enable_correct_divergence_scalar" ||
-               key == "enable_fixed_flow_rate" || key == "set_u_bulk" || key == "enable_in_sponge_x" ||
-               key == "enable_out_sponge_x" || key == "enable_out_sponge_y") {
+    } else if (key == "enable_liquid" || key == "enable_correct_divergence_scalar" || key == "enable_fixed_flow_rate" ||
+               key == "set_u_bulk" || key == "enable_in_sponge_x" || key == "enable_out_sponge_x" ||
+               key == "enable_out_sponge_y") {
       if (parse_logical(value)) unsupported("cmd.conf option " + key);
     } else {
       unsupported("cmd.conf option " + key);
@@ -590,8 +621,7 @@ void read_pressure_solution(Config& c, const std::string& file) {
     for (const auto& f : o.fields) {
       // the checks and reports only print
       if (f.name == "bottom_pressure" || f.name == "check_divergence" || f.name == "check_mass_flux" ||
-          f.name == "report_mass_flux" || f.name == "report_total_mass_flux" ||
-          f.name.starts_with("correct_mass_flux"))
+          f.name == "report_mass_flux" || f.name == "report_total_mass_flux" || f.name.starts_with("correct_mass_flux"))
         continue;
       unsupported("pressure_solution(" + f.name + "=...)");
     }
@@ -603,7 +633,7 @@ void read_profiles(Config& c, const std::string& file) {
   auto& p = c.profiles;
   // get_profiles: "end" is a number or the word "end". ELMM reads profiles.conf
   // before time_stepping.conf, so "end" takes the still unset (zero) end time.
-  auto const end_time = [&](const TreeObject& o, real& end) {
+  const auto end_time = [&](const TreeObject& o, real& end) {
     const auto* f = o.find("end");
     if (!f) throw std::runtime_error("profiles.conf: " + o.name + "() needs end=");
     end = downcase(f->value) == "end" ? real(0) : real(parse_real(f->value));
@@ -633,9 +663,9 @@ Config Config::load(const std::string& dir) {
   Config c;
   c.case_dir = dir;
 
-  for (const char* f : {"forcing.conf", "probes.conf", "stagframes.conf", "inlet.conf",
-                        "line_sources.conf", "point_sources.conf", "buoyant_scalars.conf",
-                        "scalar_removal_zones.conf", "xgrid.txt", "ygrid.txt", "zgrid.txt"})
+  for (const char* f :
+       {"forcing.conf", "probes.conf", "stagframes.conf", "inlet.conf", "line_sources.conf", "point_sources.conf",
+        "buoyant_scalars.conf", "scalar_removal_zones.conf", "xgrid.txt", "ygrid.txt", "zgrid.txt"})
     if (conf::file_exists(path_in(dir, f))) unsupported(std::string("presence of ") + f);
 
   read_cmd(c, path_in(dir, "cmd.conf"));
@@ -734,8 +764,9 @@ Config Config::load(const std::string& dir) {
   // SGS_Sigma_stability sets the scalar diffusivity with a subgrid Prandtl number that it only
   // initialises with buoyancy and profiles
   if (c.sgs == SgsModel::SigmaStability && c.has_scalars() && !(c.enable_buoyancy && c.profiles.enabled))
-    unsupported("subgrid_model(type=sigma_stability) with scalars but without buoyancy and profiles "
-                "(ELMM's scalar diffusivity is undefined there)");
+    unsupported(
+        "subgrid_model(type=sigma_stability) with scalars but without buoyancy and profiles "
+        "(ELMM's scalar diffusivity is undefined there)");
   if (c.subsidence_gradient != 0) unsupported("subsidence");
   for (std::size_t axis = 0; axis < 3; ++axis) {
     const BcType a = c.btype[2 * axis], b = c.btype[2 * axis + 1];
@@ -746,8 +777,9 @@ Config Config::load(const std::string& dir) {
     // the one open pair: a turbulent inlet in the west and a Neumann outflow in the east
     if (axis == 0 && a == BcType::TurbulentInlet && b == BcType::Neumann) continue;
     if (!wall(a) || !wall(b))
-      unsupported("boundary conditions other than periodic, noslip, freeslip, and turbulent_inlet (west) with "
-                  "neumann (east)");
+      unsupported(
+          "boundary conditions other than periodic, noslip, freeslip, and turbulent_inlet (west) with "
+          "neumann (east)");
   }
   if (c.btype[West] == BcType::TurbulentInlet) {
     c.inlet_type = InletType::Turbulent;  // initial.f90: Btype(We)==BC_TURBULENT_INLET sets the inlet type
@@ -780,10 +812,12 @@ Config Config::load(const std::string& dir) {
       if (c.btype[s] == BcType::Noslip && c.z0_side[s] <= 0)
         throw std::runtime_error("The wall model requires positive viscosity or roughness length.");
     if (!c.obstacles.empty())
-      throw std::runtime_error("The wall model requires positive viscosity or roughness length (obstacle surfaces "
-                               "are smooth).");
+      throw std::runtime_error(
+          "The wall model requires positive viscosity or roughness length (obstacle surfaces "
+          "are smooth).");
   }
-  if (c.has_scalars() && !(c.Prandtl > 0)) throw std::runtime_error("thermal.conf: the Prandtl number must be positive");
+  if (c.has_scalars() && !(c.Prandtl > 0))
+    throw std::runtime_error("thermal.conf: the Prandtl number must be positive");
   if (c.stg.enabled && c.stg.profile == 4) unsupported("STG profiles read from files");
   if (c.geostrophic_profile.size() > 1 && c.pr_gradient_profile.size() > 1)
     unsupported("both pressure_gradient_profile.conf and geostrophic_wind_profile.conf with profiles");
@@ -799,13 +833,15 @@ Config Config::load(const std::string& dir) {
         unsupported(std::string(what) + " boundary type " + std::to_string(sc->btype[s]) + " in x or y");
     // CommonBase updates the northern constant-flux ghost cell from its own old value
     if (sc->btype[North] == int(BcType::ConstFlux))
-      unsupported(std::string(what) + " constant-flux condition on the northern side (ELMM's ghost-cell update "
-                                      "there depends on the previous ghost value)");
+      unsupported(std::string(what) +
+                  " constant-flux condition on the northern side (ELMM's ghost-cell update "
+                  "there depends on the previous ghost value)");
     // ... and its zero-gradient mirror there loops over i = -1..ny+2 instead of nx+2
     if (const int t = sc->btype[North]; c.nx != c.ny && (t < int(BcType::Periodic) || t > int(BcType::ConstFlux)))
-      unsupported(std::string(what) + " zero-gradient (mirror) condition on the northern side with nx /= ny (ELMM's "
-                                      "ghost-cell loop there has the wrong index range; type 5 with a zero gradient "
-                                      "is equivalent)");
+      unsupported(std::string(what) +
+                  " zero-gradient (mirror) condition on the northern side with nx /= ny (ELMM's "
+                  "ghost-cell loop there has the wrong index range; type 5 with a zero gradient "
+                  "is equivalent)");
     if (c.btype[Bottom] == BcType::Periodic)
       unsupported(std::string(what) + " with periodic z boundaries (ELMM's ghost-cell copies are inconsistent there)");
     for (int s = Bottom; s <= Top; ++s) {
@@ -813,7 +849,8 @@ Config Config::load(const std::string& dir) {
       if (sc->btype[s] == 9) unsupported(std::string(what) + " automatic-flux boundary");
       // On no-slip sides the wall model takes over flux and Dirichlet conditions.
       if (c.btype[s] == BcType::Noslip && c.wallmodeltype > 0 && sc->btype[s] == int(BcType::Dirichlet))
-        unsupported(std::string(what) + " Dirichlet condition on a wall with the wall model (prescribed surface values)");
+        unsupported(std::string(what) +
+                    " Dirichlet condition on a wall with the wall model (prescribed surface values)");
     }
   }
   if (c.num_scalars > 0 && c.profiles.enabled) unsupported("vertical profiles (profiles.conf) with passive scalars");
@@ -832,8 +869,8 @@ Config Config::load(const std::string& dir) {
 }
 
 void Config::print_summary() const {
-  static const char* bcn[] = {"none", "noslip", "freeslip", "periodic", "dirichlet", "neumann",
-                              "?", "turbulent_inlet", "from_file", "?", "inlet_nb", "outlet_nb"};
+  static const char* bcn[] = {"none", "noslip",          "freeslip",  "periodic", "dirichlet", "neumann",
+                              "?",    "turbulent_inlet", "from_file", "?",        "inlet_nb",  "outlet_nb"};
   static const char* sides[] = {"W", "E", "S", "N", "B", "T"};
   std::printf(" Re= %g  nu= %g\n", double(Re), double(molecular_viscosity));
   std::printf(" grid %d x %d x %d, origin (%g, %g, %g), size (%g, %g, %g)\n", nx, ny, nz, double(x0), double(y0),
@@ -843,8 +880,8 @@ void Config::print_summary() const {
               double(pr_gradient_x), double(pr_gradient_y));
   std::printf(" Boundaries:");
   for (int s = 0; s < 6; ++s) std::printf(" %s %s", sides[s], bcn[int(btype[s])]);
-  std::printf("\n subgrid model %d, filter %d, wall model %d, advection %d, discretization order %d\n",
-              int(sgs), filtertype, wallmodeltype, advection_method, discretization_order);
+  std::printf("\n subgrid model %d, filter %d, wall model %d, advection %d, discretization order %d\n", int(sgs),
+              filtertype, wallmodeltype, advection_method, discretization_order);
   std::printf(" time: %g .. %g, CFL %g, dt_min %g, dt_max %g\n", ts.start_time, ts.end_time, double(ts.CFL),
               double(ts.dt_min), double(ts.dt_max));
 }

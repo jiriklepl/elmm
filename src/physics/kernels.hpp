@@ -57,7 +57,8 @@ struct PhysicsParams {
   int n_scalars = 0;   // temperature and/or moisture fields carried
   int scalar_wall = 0; // update u* of the scalar wall points (surface outputs, profiles)
   real diff_mol = 0;   // molecular diffusivity (nu / Prandtl)
-  real pr_sgs = real(0.6f);  // subgrid Prandtl number: constPr_sgs (a single-precision literal), 0.5 for sigma_stability
+  real pr_sgs = real(
+      0.6f);  // subgrid Prandtl number: constPr_sgs (a single-precision literal), 0.5 for sigma_stability
 };
 
 // Wall-model state on the z walls, planes of nx*ny values.
@@ -169,7 +170,8 @@ struct ObstacleDev {
   const IBPointDev* scalfl = nullptr;  // viscosity of solid cells next to the fluid, by dependency level
   int n_scalfl_levels = 0;
   int scalfl_off[9] = {};
-  const unsigned char* ib_faces = nullptr;  // per cell, mass sources: bits 0..5 = U(i-1), U(i), V(j-1), V(j), W(k-1), W(k)
+  const unsigned char* ib_faces =
+      nullptr;  // per cell, mass sources: bits 0..5 = U(i-1), U(i), V(j-1), V(j), W(k-1), W(k)
   const WallPointDev* wall = nullptr;       // all wall-model points (replace the plane-based ones)
   int n_wall = 0;
   real* wall_ustar = nullptr;
@@ -206,10 +208,32 @@ struct FrameSet {
 // ---- vertical profiles (vertical_profiles.f90, outputs.f90 BLProfiles,
 // StressProfiles, FluxSGSProfiles): horizontal sums per level k = 0..nz+1 ----
 enum ProfileQuantity : int {
-  kProfU, kProfV, kProfUU, kProfVV, kProfWW, kProfUUsgs, kProfVVsgs, kProfWWsgs, kProfTKEsgs, kProfDissip,
-  kProfTemp, kProfTT, kProfTempFl, kProfTempFlSgs, kProfTempFlVisc,
-  kProfMoist, kProfMM, kProfMoistFl, kProfMoistFlSgs, kProfMoistFlVisc,
-  kProfUW, kProfUWsgs, kProfVW, kProfVWsgs, kProfUZvisc, kProfVZvisc,
+  kProfU,
+  kProfV,
+  kProfUU,
+  kProfVV,
+  kProfWW,
+  kProfUUsgs,
+  kProfVVsgs,
+  kProfWWsgs,
+  kProfTKEsgs,
+  kProfDissip,
+  kProfTemp,
+  kProfTT,
+  kProfTempFl,
+  kProfTempFlSgs,
+  kProfTempFlVisc,
+  kProfMoist,
+  kProfMM,
+  kProfMoistFl,
+  kProfMoistFlSgs,
+  kProfMoistFlVisc,
+  kProfUW,
+  kProfUWsgs,
+  kProfVW,
+  kProfVWsgs,
+  kProfUZvisc,
+  kProfVZvisc,
   kNumProfileQuantities
 };
 
@@ -296,8 +320,8 @@ void launch_scalar_wall_points(const GridParams& gp, const PhysicsParams& pp, CV
                                bool ghosts, const StepState* st, cudaStream_t s);
 // Horizontal sums of the profile quantities of the current state.
 void launch_profile_sums(const GridParams& gp, const PhysicsParams& pp, CVel u, const real* nu, const real* tdiff,
-                         const real* temperature, const real* moisture, const ProfileBuffers& pb,
-                         const StepState* st, cudaStream_t s);
+                         const real* temperature, const real* moisture, const ProfileBuffers& pb, const StepState* st,
+                         cudaStream_t s);
 // Profile TimeStep: time-averaged windows and the instantaneous-profile ring.
 void launch_profile_accumulate(const ProfileBuffers& pb, const StepState* st, cudaStream_t s);
 

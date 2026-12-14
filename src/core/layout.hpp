@@ -90,28 +90,62 @@ ELMM_HD bool axis_image(const AxisMap& m, int i, int& img, real& sign) {
   const int n = m.n, g = m.ghost;
   if (i <= g) {
     switch (m.lo) {
-      case AxisRule::Periodic: img = i + n; sign = real(1); return true;
-      case AxisRule::MirrorCell: img = 1 - i; sign = real(-1); return true;
-      case AxisRule::CopyCell: img = 1 - i; sign = real(1); return true;
+      case AxisRule::Periodic:
+        img = i + n;
+        sign = real(1);
+        return true;
+      case AxisRule::MirrorCell:
+        img = 1 - i;
+        sign = real(-1);
+        return true;
+      case AxisRule::CopyCell:
+        img = 1 - i;
+        sign = real(1);
+        return true;
       case AxisRule::MirrorFace:
-        if (i <= g - 1) { img = -i; sign = real(-1); return true; }
+        if (i <= g - 1) {
+          img = -i;
+          sign = real(-1);
+          return true;
+        }
         break;
       case AxisRule::CopyEdge:
-        if (i == 1) { img = 0; sign = real(1); return true; }
+        if (i == 1) {
+          img = 0;
+          sign = real(1);
+          return true;
+        }
         break;
       case AxisRule::Open: break;
     }
   }
   if (i >= n + 1 - g) {
     switch (m.hi) {
-      case AxisRule::Periodic: img = i - n; sign = real(1); return true;
-      case AxisRule::MirrorCell: img = 2 * n + 1 - i; sign = real(-1); return true;
-      case AxisRule::CopyCell: img = 2 * n + 1 - i; sign = real(1); return true;
+      case AxisRule::Periodic:
+        img = i - n;
+        sign = real(1);
+        return true;
+      case AxisRule::MirrorCell:
+        img = 2 * n + 1 - i;
+        sign = real(-1);
+        return true;
+      case AxisRule::CopyCell:
+        img = 2 * n + 1 - i;
+        sign = real(1);
+        return true;
       case AxisRule::MirrorFace:
-        if (i >= n + 2 - g) { img = 2 * (n + 1) - i; sign = real(-1); return true; }
+        if (i >= n + 2 - g) {
+          img = 2 * (n + 1) - i;
+          sign = real(-1);
+          return true;
+        }
         break;
       case AxisRule::CopyEdge:
-        if (i == n) { img = n + 1; sign = real(1); return true; }
+        if (i == n) {
+          img = n + 1;
+          sign = real(1);
+          return true;
+        }
         break;
       case AxisRule::Open: break;
     }
@@ -127,8 +161,7 @@ struct GhostSpec {
 // Writes value v computed at interior point (i,j,k) to the point itself and all
 // of its ghost images (faces, edges and corners). Written without arrays so that
 // everything stays in registers (no local-memory stack frame).
-ELMM_HD void store_with_ghosts(real* __restrict__ f, const Layout& L, const GhostSpec& gs, int i, int j,
-                               int k, real v) {
+ELMM_HD void store_with_ghosts(real* __restrict__ f, const Layout& L, const GhostSpec& gs, int i, int j, int k, real v) {
   f[L(i, j, k)] = v;
   int ii = 0, jj = 0, kk = 0;
   real si = 1, sj = 1, sk = 1;
@@ -148,7 +181,7 @@ ELMM_HD void store_with_ghosts(real* __restrict__ f, const Layout& L, const Ghos
 // Writes v at (i,j,k), where i is a ghost index along x, and its images along y and z
 // (BoundUVW fills the x sides first; its y and z passes then cover the ghost columns too).
 ELMM_HD void store_with_yz_ghosts(real* __restrict__ f, const Layout& L, const GhostSpec& gs, int i, int j, int k,
-                                  real v) {
+                                 real v) {
   f[L(i, j, k)] = v;
   int jj = 0, kk = 0;
   real sj = 1, sk = 1;
@@ -161,8 +194,9 @@ ELMM_HD void store_with_yz_ghosts(real* __restrict__ f, const Layout& L, const G
 // True if some side of the field replicates its boundary value into all ghost
 // layers (free slip), which store_with_ghosts leaves to launch_replicate_ghosts.
 inline bool has_replicated_ghosts(const GhostSpec& gs) {
-  return std::ranges::any_of(
-      gs.ax, [](const AxisMap& m) { return m.ghost > 1 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge); });
+  return std::ranges::any_of(gs.ax, [](const AxisMap& m) {
+    return m.ghost > 1 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge);
+  });
 }
 
 // Gather form: interior source index of a (possibly ghost) index i along one
@@ -173,17 +207,11 @@ ELMM_HD int axis_source(const AxisMap& m, int i, real& sign) {
   if (i >= 1 && i <= n) return i;
   const bool low = i < 1;
   switch (low ? m.lo : m.hi) {
-    case AxisRule::Periodic:
-      return low ? i + n : i - n;
-    case AxisRule::MirrorCell:
-      sign = -sign;
-      return low ? 1 - i : 2 * n + 1 - i;
-    case AxisRule::CopyCell:
-      return low ? 1 - i : 2 * n + 1 - i;
-    case AxisRule::CopyEdge:
-      return low ? 1 : n;
-    case AxisRule::Open:
-      return -1;  // no interior source
+    case AxisRule::Periodic: return low ? i + n : i - n;
+    case AxisRule::MirrorCell: sign = -sign; return low ? 1 - i : 2 * n + 1 - i;
+    case AxisRule::CopyCell: return low ? 1 - i : 2 * n + 1 - i;
+    case AxisRule::CopyEdge: return low ? 1 : n;
+    case AxisRule::Open: return -1;  // no interior source
     case AxisRule::MirrorFace:
       if (i == 0 || i == n + 1) {
         sign = real(0);

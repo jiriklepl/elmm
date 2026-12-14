@@ -11,6 +11,8 @@ ContinuationIndentWidth: 4
 AccessModifierOffset: -1
 PointerAlignment: Left
 DerivePointerAlignment: false
+# west const: const int n, const real* p (also where clang-tidy's fixes write `int const`)
+QualifierAlignment: Left
 ReferenceAlignment: Pointer
 # short bodies stay on one line, as in the stencil and accessor code
 AllowShortBlocksOnASingleLine: Empty

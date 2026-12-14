@@ -135,11 +135,10 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
       real dummy = p.dx;
       const real umin = std::max({std::fabs(c.ts.U_min[0]), std::fabs(c.ts.U_min[1]), std::fabs(c.ts.U_min[2])});
       const real uin = c.stg.Uinlet;  // the module's Uinlet: -1 unless ic(Uinlet=...) is given
-      if (std::fabs(uin) > 0)
-        dummy = std::min({std::fabs(p.dx / uin), std::fabs(p.dy / uin), std::fabs(p.dz / uin)});
+      if (std::fabs(uin) > 0) dummy = std::min({std::fabs(p.dx / uin), std::fabs(p.dy / uin), std::fabs(p.dz / uin)});
       else if (umin > 0)
-        dummy = std::min({std::fabs(p.dx / c.ts.U_min[0]), std::fabs(p.dy / c.ts.U_min[1]),
-                          std::fabs(p.dz / c.ts.U_min[2])});
+        dummy = std::min(
+            {std::fabs(p.dx / c.ts.U_min[0]), std::fabs(p.dy / c.ts.U_min[1]), std::fabs(p.dz / c.ts.U_min[2])});
       ts_dt = c.ts.variable ? std::min(dt, dummy) : dt;
     }  // else ELMM's `dt = min(dt, time_stepping%dt)` changes only its local copy, which is not used
     iv.stg_dt = ts_dt;
@@ -162,7 +161,7 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
     // Inlet profiles (boundaries.f90 ConstantInlet, ShearInlet, ParabolicInlet;
     // GeostrophicWindInlet), uniform in x and y.
     const real pi = std::acos(real(-1));
-    auto const uin = [&](int k) -> real {
+    const auto uin = [&](int k) -> real {
       switch (c.inlet_type) {
         case InletType::Constant: return c.Uinlet * std::cos(c.windangle / real(180) * pi);
         case InletType::Parabolic: {
@@ -174,7 +173,7 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
         default: return real(0);  // zero; shear with the (unsettable) zero coefficient
       }
     };
-    auto const vin = [&](int k) -> real {
+    const auto vin = [&](int k) -> real {
       switch (c.inlet_type) {
         case InletType::Constant: return c.Uinlet * std::sin(c.windangle / real(180) * pi);
         case InletType::Geostrophic: return interpolate(c.geostrophic_profile, 2, g.zPr(k));
@@ -216,7 +215,7 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
     iv.top_pressure = pres;
 
     iv.Pr.assign(std::size_t(L.size), real(0));
-    auto const theta_v = [&](int i, int j, int k) {
+    const auto theta_v = [&](int i, int j, int k) {
       const auto id = std::size_t(L(i, j, k));
       return c.enable_moisture ? iv.T[id] * (real(1) + real(0.61) * iv.Q[id]) : iv.T[id];
     };
@@ -228,8 +227,8 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
         for (int k = nz - 1; k >= 1; --k) {
           const real tv = theta_v(i, j, k);
           const real dzW = g.zPr(k + 1) - g.zPr(k);
-          iv.Pr[std::size_t(L(i, j, k))] =
-              iv.Pr[std::size_t(L(i, j, k + 1))] - g_acc * dzW * ((tv + tv_prev) / real(2) - tref) / tref;
+          iv.Pr[std::size_t(L(i, j, k))] = iv.Pr[std::size_t(L(i, j, k + 1))] -
+                                           g_acc * dzW * ((tv + tv_prev) / real(2) - tref) / tref;
           tv_prev = tv;
         }
       }

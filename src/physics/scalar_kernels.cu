@@ -12,8 +12,8 @@
 #include "core/grid.hpp"
 #include "core/layout.hpp"
 #include "core/precision.hpp"
-#include "physics/kernels.hpp"
 #include "physics/kappa.hpp"
+#include "physics/kernels.hpp"
 #include "physics/reduce.cuh"
 #include "physics/state.hpp"
 #include "physics/stencil.cuh"
@@ -26,8 +26,7 @@ namespace {
 // `a1..a3` are the first three interior values counted from the side, `td`
 // the diffusivity at the boundary face (read only for a constant flux).
 template <class TD>
-__device__ __forceinline__ real scalar_ghost(const ScalarSide& s, bool low, int m, real a1, real a2, real a3,
-                                             TD td) {
+__device__ __forceinline__ real scalar_ghost(const ScalarSide& s, bool low, int m, real a1, real a2, real a3, TD td) {
   const real am = m == 1 ? a1 : (m == 2 ? a2 : a3);
   switch (s.type) {
     case 4:  // Dirichlet: reflection about the side value
@@ -55,7 +54,9 @@ struct ScalarOne {
   ScalarSpec spec;
 };
 
-ScalarOne select_scalar(const ScalarFields& sf, int c) { return {.in=sf.in[c], .out=sf.out[c], .tend=sf.tend[c], .spec=sf.spec[c]}; }
+ScalarOne select_scalar(const ScalarFields& sf, int c) {
+  return {.in = sf.in[c], .out = sf.out[c], .tend = sf.tend[c], .spec = sf.spec[c]};
+}
 
 // CommonBase fills the ghost cells in three passes: x (rows j = 1..ny,
 // k = 1..nz), then y (from the x-pass values), then z (from both). Every
@@ -63,8 +64,8 @@ ScalarOne select_scalar(const ScalarFields& sf, int c) { return {.in=sf.in[c], .
 // thread compute its cells without synchronisation.
 
 // value after the x pass at (i, j, k); j and k interior
-__device__ __forceinline__ real x_pass(const GridParams& gp, const ScalarOne& sc, const real* __restrict__ tdiff,
-                                       int i, int j, int k) {
+__device__ __forceinline__ real x_pass(const GridParams& gp, const ScalarOne& sc, const real* __restrict__ tdiff, int i,
+                                       int j, int k) {
   const Layout& L = gp.L;
   const real* f = sc.in;
   const int nx = gp.nx;
@@ -100,8 +101,7 @@ __device__ __forceinline__ real xy_pass(const GridParams& gp, const ScalarOne& s
 }
 
 // Fills all ghost cells of a scalar. One thread per padded (x, y) column.
-__global__ void scalar_bounds_kernel(GridParams gp, ScalarOne sc, const real* __restrict__ tdiff,
-                                     const StepState* st) {
+__global__ void scalar_bounds_kernel(GridParams gp, ScalarOne sc, const real* __restrict__ tdiff, const StepState* st) {
   if (!st->active) return;
   const Layout& L = gp.L;
   const int ii = blockIdx.x * blockDim.x + threadIdx.x, jj = blockIdx.y * blockDim.y + threadIdx.y;
@@ -326,7 +326,8 @@ void launch_scalar_group(const GridParams& gp, CVel u, const ScalarFields& sf, i
     prof |= d.flux_profile != nullptr;
   }
   const dim3 b(kTileX, kTileY), g(div_up(gp.nx, kTileX - 1), div_up(gp.ny, kTileY), div_up(gp.nz, kSlab));
-  if (prof && sf.tdiff) scalar_update_kernel<N, true, true><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
+  if (prof && sf.tdiff)
+    scalar_update_kernel<N, true, true><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   else if (prof) scalar_update_kernel<N, true, false><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   else if (sf.tdiff) scalar_update_kernel<N, false, true><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   else scalar_update_kernel<N, false, false><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
@@ -339,9 +340,9 @@ void launch_scalar_group(const GridParams& gp, CVel u, const ScalarFields& sf, i
 // cell (ScalarDiffusion_nobranch cancels them), and the surface flux and the
 // divergence correction come from the cell's wall point (WMPoints).
 __global__ void scalar_update_general_kernel(GridParams gp, const real* __restrict__ U, const real* __restrict__ V,
-                                             const real* __restrict__ W, ScalarOne sc,
-                                             const real* __restrict__ tdiff, const unsigned char* __restrict__ mask,
-                                             const int* __restrict__ wall, int stage, const StepState* st) {
+                                             const real* __restrict__ W, ScalarOne sc, const real* __restrict__ tdiff,
+                                             const unsigned char* __restrict__ mask, const int* __restrict__ wall,
+                                             int stage, const StepState* st) {
   if (!st->active) return;
   const int k = blockIdx.z + 1;
   const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
@@ -360,10 +361,10 @@ __global__ void scalar_update_general_kernel(GridParams gp, const real* __restri
     if (m & 2u) a = a - Ax * kappa_flux(u(i, j, k), S(i - 1, j, k), S(i, j, k), S(i + 1, j, k), S(i + 2, j, k));
     if (m & 4u) a = a + Ay * kappa_flux(v(i, j - 1, k), S(i, j - 2, k), S(i, j - 1, k), S(i, j, k), S(i, j + 1, k));
     if (m & 8u) a = a - Ay * kappa_flux(v(i, j, k), S(i, j - 1, k), S(i, j, k), S(i, j + 1, k), S(i, j + 2, k));
-    const real fzm =
-        (m & 16u) ? kappa_flux(w(i, j, k - 1), S(i, j, k - 2), S(i, j, k - 1), S(i, j, k), S(i, j, k + 1)) : real(0);
-    const real fzp =
-        (m & 32u) ? kappa_flux(w(i, j, k), S(i, j, k - 1), S(i, j, k), S(i, j, k + 1), S(i, j, k + 2)) : real(0);
+    const real fzm = (m & 16u) ? kappa_flux(w(i, j, k - 1), S(i, j, k - 2), S(i, j, k - 1), S(i, j, k), S(i, j, k + 1))
+                               : real(0);
+    const real fzp = (m & 32u) ? kappa_flux(w(i, j, k), S(i, j, k - 1), S(i, j, k), S(i, j, k + 1), S(i, j, k + 2))
+                               : real(0);
     if (k % 2 == 0) {  // face k is in the first (even) pass
       if (m & 32u) a = a - Az * fzp;
       if (m & 16u) a = a + Az * fzm;
@@ -412,8 +413,7 @@ __global__ void scalar_update_general_kernel(GridParams gp, const real* __restri
 // ScalarRK3 after a stage: solid cells with a fluid neighbour take the mean of their
 // fluid neighbours (temperature), or all solid cells a constant (moisture_ref).
 __global__ void scalar_solids_kernel(GridParams gp, real* __restrict__ f, const unsigned char* __restrict__ mask,
-                                     const int* __restrict__ ids, int n, int mode, real value,
-                                     const StepState* st) {
+                                     const int* __restrict__ ids, int n, int mode, real value, const StepState* st) {
   if (!st->active) return;
   const int t = blockIdx.x * blockDim.x + threadIdx.x;
   if (t >= n) return;
@@ -454,8 +454,8 @@ void launch_scalar_update(const GridParams& gp, CVel u, const ScalarFields& sf, 
         throw std::runtime_error("scalar flux profiles are not implemented with side walls or obstacles");
     const dim3 b(32, 8), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), gp.nz);
     for (int c = 0; c < sf.n; ++c) {
-      scalar_update_general_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, select_scalar(sf, c), sf.tdiff, sf.mask,
-                                                   sf.wall, stage, st);
+      scalar_update_general_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, select_scalar(sf, c), sf.tdiff, sf.mask, sf.wall,
+                                                   stage, st);
       cuda_check_launch();
     }
     return;

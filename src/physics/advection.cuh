@@ -20,7 +20,8 @@ __device__ __forceinline__ real mask4(real a, real b, real c, real d) { return (
 //   UV1(q) = T(q) * (sum of the 2 nearest values),  UV3(q) = T(q) * (sum of the 2 values 3 apart)
 //   d/dx ~ (9 * (UV1 right - UV1 left) - (UV3 right - UV3 left) / 3) / dx   (scaled by -1/256 at the end)
 // Each cd4_* returns the full (negated) advection tendency of one component.
-__device__ inline real cd4_u(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real rdx, real rdy, real rdz) {
+__device__ inline real cd4_u(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real rdx, real rdy,
+                             real rdz) {
   real acc = 0;
   {  // x: faces p = i-1..i+2 (cell centres), transport U interpolated in x
     real uv1[4], uv3[4];
@@ -64,7 +65,8 @@ __device__ inline real cd4_u(const Acc& U, const Acc& V, const Acc& W, int i, in
   return acc * (real(-1) / real(256));
 }
 
-__device__ inline real cd4_v(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real rdx, real rdy, real rdz) {
+__device__ inline real cd4_v(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real rdx, real rdy,
+                             real rdz) {
   real acc = 0;
   {  // x: faces p = i-2..i+1
     real uv1[4], uv3[4];
@@ -108,7 +110,8 @@ __device__ inline real cd4_v(const Acc& U, const Acc& V, const Acc& W, int i, in
   return acc * (real(-1) / real(256));
 }
 
-__device__ inline real cd4_w(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real rdx, real rdy, real rdz) {
+__device__ inline real cd4_w(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real rdx, real rdy,
+                             real rdz) {
   real acc = 0;
   {  // x: faces p = i-2..i+1
     real uv1[4], uv3[4];
@@ -222,22 +225,34 @@ __device__ inline real cd4_near(const Acc& U, const Acc& V, const Acc& W, int i,
   if constexpr (C == 0) {
     const real up = U(i + 1, j, k) + U(i, j, k), um = U(i, j, k) + U(i - 1, j, k);
     a = a + c * (up * up - um * um) * rdx;
-    a = a + c * ((U(i, j + 1, k) + U(i, j, k)) * (V(i + 1, j, k) + V(i, j, k)) -
-                 (U(i, j, k) + U(i, j - 1, k)) * (V(i + 1, j - 1, k) + V(i, j - 1, k))) * rdy;
-    a = a + c * ((U(i, j, k + 1) + U(i, j, k)) * (W(i + 1, j, k) + W(i, j, k)) -
-                 (U(i, j, k) + U(i, j, k - 1)) * (W(i + 1, j, k - 1) + W(i, j, k - 1))) * rdz;
+    a = a + c *
+                ((U(i, j + 1, k) + U(i, j, k)) * (V(i + 1, j, k) + V(i, j, k)) -
+                 (U(i, j, k) + U(i, j - 1, k)) * (V(i + 1, j - 1, k) + V(i, j - 1, k))) *
+                rdy;
+    a = a + c *
+                ((U(i, j, k + 1) + U(i, j, k)) * (W(i + 1, j, k) + W(i, j, k)) -
+                 (U(i, j, k) + U(i, j, k - 1)) * (W(i + 1, j, k - 1) + W(i, j, k - 1))) *
+                rdz;
   } else if constexpr (C == 1) {
-    a = a + c * ((V(i + 1, j, k) + V(i, j, k)) * (U(i, j + 1, k) + U(i, j, k)) -
-                 (V(i, j, k) + V(i - 1, j, k)) * (U(i - 1, j + 1, k) + U(i - 1, j, k))) * rdx;
+    a = a + c *
+                ((V(i + 1, j, k) + V(i, j, k)) * (U(i, j + 1, k) + U(i, j, k)) -
+                 (V(i, j, k) + V(i - 1, j, k)) * (U(i - 1, j + 1, k) + U(i - 1, j, k))) *
+                rdx;
     const real vp = V(i, j + 1, k) + V(i, j, k), vm = V(i, j, k) + V(i, j - 1, k);
     a = a + c * (vp * vp - vm * vm) * rdy;
-    a = a + c * ((V(i, j, k + 1) + V(i, j, k)) * (W(i, j + 1, k) + W(i, j, k)) -
-                 (V(i, j, k) + V(i, j, k - 1)) * (W(i, j + 1, k - 1) + W(i, j, k - 1))) * rdz;
+    a = a + c *
+                ((V(i, j, k + 1) + V(i, j, k)) * (W(i, j + 1, k) + W(i, j, k)) -
+                 (V(i, j, k) + V(i, j, k - 1)) * (W(i, j + 1, k - 1) + W(i, j, k - 1))) *
+                rdz;
   } else {
-    a = a + c * ((W(i + 1, j, k) + W(i, j, k)) * (U(i, j, k + 1) + U(i, j, k)) -
-                 (W(i, j, k) + W(i - 1, j, k)) * (U(i - 1, j, k + 1) + U(i - 1, j, k))) * rdx;
-    a = a + c * ((W(i, j + 1, k) + W(i, j, k)) * (V(i, j, k + 1) + V(i, j, k)) -
-                 (W(i, j, k) + W(i, j - 1, k)) * (V(i, j - 1, k) + V(i, j - 1, k + 1))) * rdy;
+    a = a + c *
+                ((W(i + 1, j, k) + W(i, j, k)) * (U(i, j, k + 1) + U(i, j, k)) -
+                 (W(i, j, k) + W(i - 1, j, k)) * (U(i - 1, j, k + 1) + U(i - 1, j, k))) *
+                rdx;
+    a = a + c *
+                ((W(i, j + 1, k) + W(i, j, k)) * (V(i, j, k + 1) + V(i, j, k)) -
+                 (W(i, j, k) + W(i, j - 1, k)) * (V(i, j - 1, k) + V(i, j - 1, k + 1))) *
+                rdy;
     const real wp = W(i, j, k + 1) + W(i, j, k), wm = W(i, j, k) + W(i, j, k - 1);
     a = a + c * (wp * wp - wm * wm) * rdz;
   }

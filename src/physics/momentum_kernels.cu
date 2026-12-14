@@ -359,39 +359,39 @@ __device__ __forceinline__ void momentum_point(const GridParams& gp, const Physi
     if (!sxm) T = T - NU(i, j, k) * (f0 - FF(i - 1, j, k)) * rdx2;
   } else if (C == 1) {
     if (!sxp)
-      T = T + q * (NU(i + 1, j + 1, k) + NU(i + 1, j, k) + NU(i, j + 1, k) + NU(i, j, k)) *
-                  (FF(i + 1, j, k) - f0) * rdx2;
+      T = T +
+          q * (NU(i + 1, j + 1, k) + NU(i + 1, j, k) + NU(i, j + 1, k) + NU(i, j, k)) * (FF(i + 1, j, k) - f0) * rdx2;
     if (!sxm)
-      T = T - q * (NU(i, j + 1, k) + NU(i, j, k) + NU(i - 1, j + 1, k) + NU(i - 1, j, k)) *
-                  (f0 - FF(i - 1, j, k)) * rdx2;
+      T = T -
+          q * (NU(i, j + 1, k) + NU(i, j, k) + NU(i - 1, j + 1, k) + NU(i - 1, j, k)) * (f0 - FF(i - 1, j, k)) * rdx2;
   } else {
     if (!sxp)
-      T = T + q * (NU(i + 1, j, k + 1) + NU(i + 1, j, k) + NU(i, j, k + 1) + NU(i, j, k)) *
-                  (FF(i + 1, j, k) - f0) * rdx2;
+      T = T +
+          q * (NU(i + 1, j, k + 1) + NU(i + 1, j, k) + NU(i, j, k + 1) + NU(i, j, k)) * (FF(i + 1, j, k) - f0) * rdx2;
     if (!sxm)
-      T = T - q * (NU(i, j, k + 1) + NU(i, j, k) + NU(i - 1, j, k + 1) + NU(i - 1, j, k)) *
-                  (f0 - FF(i - 1, j, k)) * rdx2;
+      T = T -
+          q * (NU(i, j, k + 1) + NU(i, j, k) + NU(i - 1, j, k + 1) + NU(i - 1, j, k)) * (f0 - FF(i - 1, j, k)) * rdx2;
   }
   // y faces; with walls in y the wall-model faces are skipped like the z ones below
   const bool wm_n = (YW && gp.wm_north && j == n[1]) || (wmask & 8) != 0;
   const bool wm_s = (YW && gp.wm_south && j == 1) || (wmask & 4) != 0;
   if (C == 0) {
     if (!wm_n)
-      T = T + q * (NU(i + 1, j + 1, k) + NU(i + 1, j, k) + NU(i, j + 1, k) + NU(i, j, k)) *
-                  (FF(i, j + 1, k) - f0) * rdy2;
+      T = T +
+          q * (NU(i + 1, j + 1, k) + NU(i + 1, j, k) + NU(i, j + 1, k) + NU(i, j, k)) * (FF(i, j + 1, k) - f0) * rdy2;
     if (!wm_s)
-      T = T - q * (NU(i + 1, j, k) + NU(i + 1, j - 1, k) + NU(i, j, k) + NU(i, j - 1, k)) *
-                  (f0 - FF(i, j - 1, k)) * rdy2;
+      T = T -
+          q * (NU(i + 1, j, k) + NU(i + 1, j - 1, k) + NU(i, j, k) + NU(i, j - 1, k)) * (f0 - FF(i, j - 1, k)) * rdy2;
   } else if (C == 1) {
     if (!wm_n) T = T + NU(i, j + 1, k) * (FF(i, j + 1, k) - f0) * rdy2;
     if (!wm_s) T = T - NU(i, j, k) * (f0 - FF(i, j - 1, k)) * rdy2;
   } else {
     if (!wm_n)
-      T = T + q * (NU(i, j + 1, k + 1) + NU(i, j, k + 1) + NU(i, j + 1, k) + NU(i, j, k)) *
-                  (FF(i, j + 1, k) - f0) * rdy2;
+      T = T +
+          q * (NU(i, j + 1, k + 1) + NU(i, j, k + 1) + NU(i, j + 1, k) + NU(i, j, k)) * (FF(i, j + 1, k) - f0) * rdy2;
     if (!wm_s)
-      T = T - q * (NU(i, j, k + 1) + NU(i, j - 1, k + 1) + NU(i, j, k) + NU(i, j - 1, k)) *
-                  (f0 - FF(i, j - 1, k)) * rdy2;
+      T = T -
+          q * (NU(i, j, k + 1) + NU(i, j - 1, k + 1) + NU(i, j, k) + NU(i, j - 1, k)) * (f0 - FF(i, j - 1, k)) * rdy2;
   }
   // z faces; on wall-model faces the viscous flux is replaced by the wall stress
   // (wmfluxes-nobranch-*-inc.f90). For W the wall-model flux is zero.
@@ -399,23 +399,21 @@ __device__ __forceinline__ void momentum_point(const GridParams& gp, const Physi
   const bool wm_bot = (gp.wm_bottom && k == 1) || (wmask & 16) != 0;
   if (!wm_top) {
     if (C == 0)
-      T = T + q * (NU(i + 1, j, k + 1) + NU(i + 1, j, k) + NU(i, j, k + 1) + NU(i, j, k)) *
-                  (FF(i, j, k + 1) - f0) * rdz2;
+      T = T +
+          q * (NU(i + 1, j, k + 1) + NU(i + 1, j, k) + NU(i, j, k + 1) + NU(i, j, k)) * (FF(i, j, k + 1) - f0) * rdz2;
     else if (C == 1)
-      T = T + q * (NU(i, j + 1, k + 1) + NU(i, j + 1, k) + NU(i, j, k + 1) + NU(i, j, k)) *
-                  (FF(i, j, k + 1) - f0) * rdz2;
-    else
-      T = T + NU(i, j, k + 1) * (FF(i, j, k + 1) - f0) * rdz2;
+      T = T +
+          q * (NU(i, j + 1, k + 1) + NU(i, j + 1, k) + NU(i, j, k + 1) + NU(i, j, k)) * (FF(i, j, k + 1) - f0) * rdz2;
+    else T = T + NU(i, j, k + 1) * (FF(i, j, k + 1) - f0) * rdz2;
   }
   if (!wm_bot) {
     if (C == 0)
-      T = T - q * (NU(i + 1, j, k) + NU(i + 1, j, k - 1) + NU(i, j, k) + NU(i, j, k - 1)) *
-                  (f0 - FF(i, j, k - 1)) * rdz2;
+      T = T -
+          q * (NU(i + 1, j, k) + NU(i + 1, j, k - 1) + NU(i, j, k) + NU(i, j, k - 1)) * (f0 - FF(i, j, k - 1)) * rdz2;
     else if (C == 1)
-      T = T - q * (NU(i, j + 1, k) + NU(i, j + 1, k - 1) + NU(i, j, k) + NU(i, j, k - 1)) *
-                  (f0 - FF(i, j, k - 1)) * rdz2;
-    else
-      T = T - NU(i, j, k) * (f0 - FF(i, j, k - 1)) * rdz2;
+      T = T -
+          q * (NU(i, j + 1, k) + NU(i, j + 1, k - 1) + NU(i, j, k) + NU(i, j, k - 1)) * (f0 - FF(i, j, k - 1)) * rdz2;
+    else T = T - NU(i, j, k) * (f0 - FF(i, j, k - 1)) * rdz2;
   }
   // wall stresses in ELMM's order (-x, +x, -y, +y, -z, +z)
   if constexpr (OB) {
@@ -480,10 +478,10 @@ __global__ void momentum_kernel(GridParams gp, PhysicsParams pp, MomentumPtrs p,
 // ============================================================================
 namespace {
 template <int Sgs, int Adv, bool OB = false>
-void prologue(dim3 g, dim3 b, cudaStream_t s, const GridParams& gp, const PhysicsParams& pp, CVel u, Vel adv,
-              real* nu, real* tdiff, const WallModel& wm, int roles, StepState* st) {
-  stage_prologue_kernel<Sgs, Adv, OB><<<g, b, 0, s>>>(gp, pp, u.u, u.v, u.w, adv.u, adv.v, adv.w, nu, tdiff, wm, roles,
-                                                  st);
+void prologue(dim3 g, dim3 b, cudaStream_t s, const GridParams& gp, const PhysicsParams& pp, CVel u, Vel adv, real* nu,
+              real* tdiff, const WallModel& wm, int roles, StepState* st) {
+  stage_prologue_kernel<Sgs, Adv, OB>
+      <<<g, b, 0, s>>>(gp, pp, u.u, u.v, u.w, adv.u, adv.v, adv.w, nu, tdiff, wm, roles, st);
 }
 template <int Sgs>
 void prologue_adv(dim3 g, dim3 b, cudaStream_t s, const GridParams& gp, const PhysicsParams& pp, CVel u, Vel adv,
@@ -531,10 +529,21 @@ void launch_filter_xy(const GridParams& gp, CVel adv, Vel filtered, const StepSt
 
 void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const MomentumArgs& a, int stage,
                      const StepState* st, cudaStream_t s) {
-  MomentumPtrs p{.u={a.u.u, a.u.v, a.u.w},          .temperature=a.temperature, .moisture=a.moisture, .adv={a.adv.u, a.adv.v, a.adv.w},
-                 .advf={a.adv_xy.u, a.adv_xy.v, a.adv_xy.w}, .nu=a.nu, .pr=a.pr, .wm_flux=a.wm.flux, .wm_flux_y=a.wm.flux_y, .nxz=a.wm.nxz,
-                 .wall_map={nullptr, nullptr, nullptr}, .wall_rec=nullptr, .wall_flux=nullptr,
-                 .tend={a.tend.u, a.tend.v, a.tend.w},   .out={a.u_new.u, a.u_new.v, a.u_new.w}};
+  MomentumPtrs p{.u = {a.u.u, a.u.v, a.u.w},
+                 .temperature = a.temperature,
+                 .moisture = a.moisture,
+                 .adv = {a.adv.u, a.adv.v, a.adv.w},
+                 .advf = {a.adv_xy.u, a.adv_xy.v, a.adv_xy.w},
+                 .nu = a.nu,
+                 .pr = a.pr,
+                 .wm_flux = a.wm.flux,
+                 .wm_flux_y = a.wm.flux_y,
+                 .nxz = a.wm.nxz,
+                 .wall_map = {nullptr, nullptr, nullptr},
+                 .wall_rec = nullptr,
+                 .wall_flux = nullptr,
+                 .tend = {a.tend.u, a.tend.v, a.tend.w},
+                 .out = {a.u_new.u, a.u_new.v, a.u_new.w}};
   const bool ob = a.ob && a.ob->enabled;
   if (ob) {
     for (int c = 0; c < 3; ++c) p.wall_map[c] = a.ob->wall_map[c];
@@ -543,7 +552,7 @@ void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const Moment
   }
   const dim3 b(32, 8, 1), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), 3 * gp.nz);
   const bool prof = pp.pr_grad_profile_x || pp.pr_grad_profile_y;
-  auto const launch = [&](auto kernel) { kernel<<<g, b, 0, s>>>(gp, pp, p, stage, st, a.wm.nxy); };
+  const auto launch = [&](auto kernel) { kernel<<<g, b, 0, s>>>(gp, pp, p, stage, st, a.wm.nxy); };
   if (ob) {  // obstacles or general walls: all wall-model points are general ones
     switch (pp.buoyancy * 2 + int(prof)) {
       case 0: launch(momentum_kernel<0, false, false, true>); break;

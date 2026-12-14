@@ -1,9 +1,9 @@
 // End-to-end regression against the Fortran ELMM reference (single precision,
 // OMP_NUM_THREADS=1 so that its random initial conditions are reproducible).
 
-#include <cstddef>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <filesystem>
 
 #include "config/config.hpp"
@@ -185,7 +185,7 @@ TEST_CASE("turbulent inlet with an outflow and the mass flux correction match EL
   REQUIRE(c.btype[East] == BcType::Neumann);
   REQUIRE(c.correct_mass_flux[East]);
   Simulation sim(c, variant_options());
-  run_variant(sim, {.time=1.6300659, .ustar0=0.044878382, .ustar_end=0.049044006, .ustar_eps=2e-5});
+  run_variant(sim, {.time = 1.6300659, .ustar0 = 0.044878382, .ustar_end = 0.049044006, .ustar_eps = 2e-5});
 }
 
 TEST_CASE("inlet, obstacle on the floor, buoyancy, moisture and passive scalars match ELMM", "[simulation][inlet]") {
@@ -196,7 +196,7 @@ TEST_CASE("inlet, obstacle on the floor, buoyancy, moisture and passive scalars 
   REQUIRE(c.obstacles.size() == 1);
   REQUIRE(c.num_scalars == 3);
   Simulation sim(c, variant_options());
-  run_variant(sim, {.time=1.5708808, .ustar0=0.09358146, .ustar_end=0.10376406, .ustar_eps=2e-5});
+  run_variant(sim, {.time = 1.5708808, .ustar0 = 0.09358146, .ustar_end = 0.10376406, .ustar_eps = 2e-5});
   REQUIRE(sim.scalar_sums().size() == std::size_t{11} * 3);
   const double ref[3] = {0.0015711898, 0.0015711985, 0.0015712186};
   for (int l = 0; l < 3; ++l) CHECK(double(sim.scalar_sums()[10 * 3 + l]) == Approx(ref[l]).epsilon(1e-5));
@@ -206,7 +206,7 @@ TEST_CASE("WALE model matches ELMM", "[simulation][sgs]") {
   const Config c = Config::load(variant("channel_wale"));
   REQUIRE(c.sgs == SgsModel::WALE);
   Simulation sim(c, variant_options());
-  run_variant(sim, {.time=0.05112692, .ustar0=0.0694125, .ustar_end=0.068267442, .ustar_eps=2e-5});
+  run_variant(sim, {.time = 0.05112692, .ustar0 = 0.0694125, .ustar_end = 0.068267442, .ustar_eps = 2e-5});
 }
 
 TEST_CASE("sigma_stability model matches ELMM", "[simulation][sgs]") {
@@ -214,14 +214,15 @@ TEST_CASE("sigma_stability model matches ELMM", "[simulation][sgs]") {
   const Config c = Config::load(variant("cbl_sigma_stability"));
   REQUIRE(c.sgs == SgsModel::SigmaStability);
   Simulation sim(c, variant_options());
-  run_variant(sim, {.time=57.557259, .ustar0=0.1935937, .ustar_end=0.19221772, .ustar_eps=1e-3, .time_eps=5e-5});
+  run_variant(sim,
+              {.time = 57.557259, .ustar0 = 0.1935937, .ustar_end = 0.19221772, .ustar_eps = 1e-3, .time_eps = 5e-5});
 }
 
 TEST_CASE("free-slip walls in y match ELMM", "[simulation]") {
   const Config c = Config::load(variant("freeslip_y"));
   REQUIRE(c.btype[South] == BcType::Freeslip);
   Simulation sim(c, variant_options());
-  run_variant(sim, {.time=1.6634296, .ustar0=0.044869509, .ustar_end=0.044930939, .ustar_eps=2e-5});
+  run_variant(sim, {.time = 1.6634296, .ustar0 = 0.044869509, .ustar_end = 0.044930939, .ustar_eps = 2e-5});
 }
 
 }  // namespace elmm

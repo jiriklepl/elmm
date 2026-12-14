@@ -93,8 +93,7 @@ struct WallSide {
 
 // u* of a momentum point (WMFlatStress / WMRoughStress / WM_MO_FluxStress) for
 // the wall-tangential speed `vel`.
-__device__ __forceinline__ real wm_ustar_uvw(real ustar, real vel, const WallSide& w, real nu, real tref,
-                                             real grav) {
+__device__ __forceinline__ real wm_ustar_uvw(real ustar, real vel, const WallSide& w, real nu, real tref, real grav) {
   if (w.z0 > 0 && w.mo) {
     ustar = vel != 0 ? wm_mo_flux_ustar(ustar, vel, w.dist, w.z0, w.tflux, tref, grav, nu) : real(0);
   } else if (vel != 0) {

@@ -77,7 +77,7 @@ inline HostGrid HostGrid::make(const Config& c, int ghosts) {
   // BoundUVW_do_BC: no-slip mirrors all components (the normal one about the
   // face); free-slip mirrors the normal component and replicates the others.
   const int* comp_n[3] = {p.Un, p.Vn, p.Wn};
-  auto const vel_rule = [&](int side, int comp) {
+  const auto vel_rule = [&](int side, int comp) {
     const int a = side / 2;
     switch (c.btype[side]) {
       case BcType::Periodic: return AxisRule::Periodic;
@@ -90,25 +90,26 @@ inline HostGrid HostGrid::make(const Config& c, int ghosts) {
   };
   for (int c3 = 0; c3 < 3; ++c3)
     for (int a = 0; a < 3; ++a)
-      p.ghost_vel[c3].ax[a] = {.n=comp_n[c3][a], .lo=vel_rule(2 * a, c3), .hi=vel_rule(2 * a + 1, c3), .ghost=ghosts};
+      p.ghost_vel[c3].ax[a] = {
+          .n = comp_n[c3][a], .lo = vel_rule(2 * a, c3), .hi = vel_rule(2 * a + 1, c3), .ghost = ghosts};
   for (int a = 0; a < 3; ++a) {
     const AxisRule nu_rule = p.periodic[a] ? AxisRule::Periodic : AxisRule::CopyCell;
-    p.ghost_nu.ax[a] = {.n=n[a], .lo=nu_rule, .hi=nu_rule, .ghost=1};
+    p.ghost_nu.ax[a] = {.n = n[a], .lo = nu_rule, .hi = nu_rule, .ghost = 1};
     // Pressure: Bound_Pr periodic copies (2 layers); non-periodic sides use an
     // extrapolation that the 2nd-order scheme never reads, so no images there.
-    p.ghost_p.ax[a] = {.n=n[a], .lo=AxisRule::Periodic, .hi=AxisRule::Periodic, .ghost=p.periodic[a] ? 2 : 0};
+    p.ghost_p.ax[a] = {.n = n[a], .lo = AxisRule::Periodic, .hi = AxisRule::Periodic, .ghost = p.periodic[a] ? 2 : 0};
   }
 
   g.x0 = c.x0;
   g.y0 = c.y0;
   g.z0 = c.z0;
-  auto const faces = [](real origin, real d, int nn) {
+  const auto faces = [](real origin, real d, int nn) {
     Coord1D f;
     f.lo = -3;
     for (int i = -3; i <= nn + 3; ++i) f.v.push_back(real(i) * d + origin);
     return f;
   };
-  auto const centres = [](const Coord1D& f, int nn) {
+  const auto centres = [](const Coord1D& f, int nn) {
     Coord1D cc;
     cc.lo = -2;
     for (int i = -2; i <= nn + 3; ++i) cc.v.push_back((f(i - 1) + f(i)) / real(2));

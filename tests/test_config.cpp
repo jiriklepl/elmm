@@ -114,7 +114,6 @@ TEST_CASE("diplos: passive scalars, area sources and MTS are read", "[config]") 
   CHECK(c.out.scalars_variance == 1);
 }
 
-
 TEST_CASE("horseshoe: obstacle cells, IB points and wall points match ELMM", "[obstacles]") {
   // Counts from ELMM (CGAL build) for examples/horseshoe; the stencils, coefficients and
   // wall distances themselves were compared bit for bit with a debug build of ELMM.

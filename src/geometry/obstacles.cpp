@@ -134,10 +134,10 @@ struct CompGrid {
 CompGrid comp_grid(const HostGrid& g, int comp) {
   const GridParams& p = g.p;
   switch (comp) {
-    case 0: return {.x=&g.xU, .y=&g.yPr, .z=&g.zPr, .n={p.Un[0], p.Un[1], p.Un[2]}};
-    case 1: return {.x=&g.xPr, .y=&g.yV, .z=&g.zPr, .n={p.Vn[0], p.Vn[1], p.Vn[2]}};
-    case 2: return {.x=&g.xPr, .y=&g.yPr, .z=&g.zW, .n={p.Wn[0], p.Wn[1], p.Wn[2]}};
-    default: return {.x=&g.xPr, .y=&g.yPr, .z=&g.zPr, .n={p.nx, p.ny, p.nz}};
+    case 0: return {.x = &g.xU, .y = &g.yPr, .z = &g.zPr, .n = {p.Un[0], p.Un[1], p.Un[2]}};
+    case 1: return {.x = &g.xPr, .y = &g.yV, .z = &g.zPr, .n = {p.Vn[0], p.Vn[1], p.Vn[2]}};
+    case 2: return {.x = &g.xPr, .y = &g.yPr, .z = &g.zW, .n = {p.Wn[0], p.Wn[1], p.Wn[2]}};
+    default: return {.x = &g.xPr, .y = &g.yPr, .z = &g.zPr, .n = {p.nx, p.ny, p.nz}};
   }
 }
 
@@ -181,7 +181,7 @@ class Builder {
     const real delta = std::pow(p.dx * p.dy * p.dz, real(1) / real(3)) / real(20);
     const auto& bb = c_.obstacles_bbox;  // W, E, S, N, B, T
     const int nthreads = int(std::max(1u, std::min(std::thread::hardware_concurrency(), 32u)));
-    for (int nb = 1; std::cmp_less_equal(nb ,bodies_.size()); ++nb)
+    for (int nb = 1; std::cmp_less_equal(nb, bodies_.size()); ++nb)
       for (int t : {3, 0, 1, 2}) {  // SetPrtype, SetUtype, SetVtype, SetWtype
         const CompGrid cg = comp_grid(g_, t == 3 ? -1 : t);
         std::atomic<int> next{-2};
@@ -202,7 +202,7 @@ class Builder {
             }
           }
         };
-        auto const work = [&] {
+        const auto work = [&] {
           try {
             planes();
           } catch (...) {
@@ -267,10 +267,11 @@ class Builder {
           };
           const bool fxm = free_all(-1, 0, 0), fym = free_all(0, -1, 0), fzm = free_all(0, 0, -1);
           const bool fxp = free_all(1, 0, 0), fyp = free_all(0, 1, 0), fzp = free_all(0, 0, 1);
-          const bool f1xm = T(comp, i - 1, j, k) <= 0, f1ym = T(comp, i, j - 1, k) <= 0, f1zm = T(comp, i, j, k - 1) <= 0;
-          const bool f1xp = T(comp, i + 1, j, k) <= 0, f1yp = T(comp, i, j + 1, k) <= 0, f1zp = T(comp, i, j, k + 1) <= 0;
-          if ((f1xm && !fxm) || (f1ym && !fym) || (f1zm && !fzm) || (f1xp && !fxp) || (f1yp && !fyp) ||
-              (f1zp && !fzp))
+          const bool f1xm = T(comp, i - 1, j, k) <= 0, f1ym = T(comp, i, j - 1, k) <= 0,
+                     f1zm = T(comp, i, j, k - 1) <= 0;
+          const bool f1xp = T(comp, i + 1, j, k) <= 0, f1yp = T(comp, i, j + 1, k) <= 0,
+                     f1zp = T(comp, i, j, k + 1) <= 0;
+          if ((f1xm && !fxm) || (f1ym && !fym) || (f1zm && !fzm) || (f1xp && !fxp) || (f1yp && !fyp) || (f1zp && !fzp))
             continue;
           int solid = 0;
           for (int c = -1; c <= 1; ++c)
@@ -490,7 +491,8 @@ class Builder {
               dv[2] = zn - Z(k);
               const real dl = norm3(dv[0], dv[1], dv[2]);
               if (dl < dist && dl < min_wall_distance) {
-                std::fprintf(stderr, " Warning, inconsistent processing of geometry detected in GetSolidBodiesWM_UVW\n");
+                std::fprintf(stderr,
+                             " Warning, inconsistent processing of geometry detected in GetSolidBodiesWM_UVW\n");
                 SB.closest(xn, yn, zn, X(i), Y(j), Z(k));
                 dv[0] = xn - X(i);
                 dv[1] = yn - Y(j);
@@ -521,7 +523,7 @@ class Builder {
     const Coord1D &X = *cg.x, &Y = *cg.y, &Z = *cg.z;
     const GridParams& p = g_.p;
     const int nx = cg.n[0], ny = cg.n[1], nz = cg.n[2];
-    auto const add = [&](int dir, int i, int j, int k, real dx, real dy, real dz, real z0, real tflux = 0) {
+    const auto add = [&](int dir, int i, int j, int k, real dx, real dy, real dz, real z0, real tflux = 0) {
       WallPoint w;
       w.comp = comp;
       w.dir = dir;
@@ -543,7 +545,8 @@ class Builder {
     if (noslip(West))
       for (int k = 1; k <= nz; ++k)
         for (int j = 1; j <= ny; ++j)
-          if (T(comp, 1, j, k) == 0 && T(comp, 0, j, k) <= 0) add(kMinusX, 1, j, k, g_.xU(0) - X(1), 0, 0, c_.z0_side[West]);
+          if (T(comp, 1, j, k) == 0 && T(comp, 0, j, k) <= 0)
+            add(kMinusX, 1, j, k, g_.xU(0) - X(1), 0, 0, c_.z0_side[West]);
     if (noslip(East))
       for (int k = 1; k <= nz; ++k)
         for (int j = 1; j <= ny; ++j)
@@ -552,7 +555,8 @@ class Builder {
     if (noslip(South))
       for (int k = 1; k <= nz; ++k)
         for (int i = 1; i <= nx; ++i)
-          if (T(comp, i, 1, k) == 0 && T(comp, i, 0, k) <= 0) add(kMinusY, i, 1, k, 0, g_.yV(0) - Y(1), 0, c_.z0_side[South]);
+          if (T(comp, i, 1, k) == 0 && T(comp, i, 0, k) <= 0)
+            add(kMinusY, i, 1, k, 0, g_.yV(0) - Y(1), 0, c_.z0_side[South]);
     if (noslip(North))
       for (int k = 1; k <= nz; ++k)
         for (int i = 1; i <= nx; ++i)
@@ -613,7 +617,7 @@ class Builder {
     // domain walls, where the cell is plain fluid (type 0). ELMM fills one template
     // point side after side, so a flux that a side does not set keeps its last value.
     ScalarWallPoint tpl;
-    auto const add = [&](int i, int j, int k, real dx, real dy, real dz, real z0) {
+    const auto add = [&](int i, int j, int k, real dx, real dy, real dz, real z0) {
       tpl.i = i;
       tpl.j = j;
       tpl.k = k;
@@ -709,8 +713,9 @@ class Builder {
     for (int k = 1; k <= cg.n[2]; ++k)
       for (int j = 1; j <= cg.n[1]; ++j)
         for (int i = 1; i <= cg.n[0]; ++i)
-          if (T(comp, i, j, k) > 0 && T(comp, i, j, k + 1) > 0 && T(comp, i, j, k - 1) > 0 && T(comp, i, j - 1, k) > 0 &&
-              T(comp, i, j + 1, k) > 0 && T(comp, i - 1, j, k) > 0 && T(comp, i + 1, j, k) > 0) {
+          if (T(comp, i, j, k) > 0 && T(comp, i, j, k + 1) > 0 && T(comp, i, j, k - 1) > 0 &&
+              T(comp, i, j - 1, k) > 0 && T(comp, i, j + 1, k) > 0 && T(comp, i - 1, j, k) > 0 &&
+              T(comp, i + 1, j, k) > 0) {
             InterpStencil s;
             s.i = i;
             s.j = j;
@@ -741,15 +746,15 @@ void dump_obstacles(const ObstacleSetup& s, const std::string& file) {
       f.print("\n");
     }
   for (const ScalarWallPoint& w : s.scalar_wall)
-    f.print("P{:6}{:6}{:6}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}\n", w.i, w.j, w.k, double(w.dist[0]),
-                 double(w.dist[1]), double(w.dist[2]), double(w.z0), double(w.tflux), double(w.mflux),
-                 double(w.area_factor));
+    f.print("P{:6}{:6}{:6}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}\n", w.i, w.j, w.k,
+            double(w.dist[0]), double(w.dist[1]), double(w.dist[2]), double(w.z0), double(w.tflux), double(w.mflux),
+            double(w.area_factor));
   for (int c = 0; c < 3; ++c)
     for (int d = 0; d < 6; ++d)
       for (const WallPoint& w : s.wall)
         if (w.comp == c && w.dir == d)
           f.print("M{:6}{:6}{:6}{:6}{:6}{:25.16E}{:25.16E}{:25.16E}{:25.16E}\n", c + 1, d + 1, w.i, w.j, w.k,
-                       double(w.dist[0]), double(w.dist[1]), double(w.dist[2]), double(w.z0));
+                  double(w.dist[0]), double(w.dist[1]), double(w.dist[2]), double(w.z0));
 }
 
 }  // namespace elmm

@@ -139,7 +139,7 @@ __global__ void wall_points_kernel(GridParams gp, PhysicsParams pp, const real* 
     ob.wall_ustar[t] = wm_ustar_scalar(ob.wall_ustar[t], mag, side, pp.nu_mol, pp.temperature_ref, fabs(d2) / dist);
     return;
   }
-  real const us = wm_ustar_uvw(ob.wall_ustar[t], mag, side, pp.nu_mol, pp.temperature_ref, pp.grav_acc);
+  const real us = wm_ustar_uvw(ob.wall_ustar[t], mag, side, pp.nu_mol, pp.temperature_ref, pp.grav_acc);
   ob.wall_ustar[t] = us;
   const real eps = sqrt(sizeof(real) == 4 ? real(FLT_EPSILON) : real(DBL_EPSILON));
   real f = 0;

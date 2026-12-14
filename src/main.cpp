@@ -42,7 +42,7 @@ int main(int argc, char** argv) {
       ("h,help", "print help");
     // clang-format on
 
-    auto const args = options.parse(argc, argv);
+    const auto args = options.parse(argc, argv);
     if (args.contains("help")) {
       std::puts(options.help().c_str());
       return 0;
@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
     const std::string case_dir = args["case"].as<std::string>();
     elmm::RunOptions opt;
     opt.output_dir = args.contains("output") ? args["output"].as<std::string>()
-                                          : (std::filesystem::path(case_dir) / "output").string() + "/";
+                                             : (std::filesystem::path(case_dir) / "output").string() + "/";
     opt.batch = args["batch"].as<int>();
     if (opt.batch < 1) throw std::runtime_error("--batch must be at least 1");
     if (args.contains("max-steps")) {

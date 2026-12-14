@@ -139,8 +139,8 @@ template <int C>
 __device__ __forceinline__ real mts_filtered(const GridParams& gp, const PhysicsParams& pp, const real* __restrict__ F,
                                              int i, int j, int k) {
   const Acc A(F, gp.L, i, j, k);
-  if (i < pp.mts_lo[C][0] || i > pp.mts_hi[C][0] || j < pp.mts_lo[C][1] || j > pp.mts_hi[C][1] ||
-      k < pp.mts_lo[C][2] || k > pp.mts_hi[C][2])
+  if (i < pp.mts_lo[C][0] || i > pp.mts_hi[C][0] || j < pp.mts_lo[C][1] || j > pp.mts_hi[C][1] || k < pp.mts_lo[C][2] ||
+      k > pp.mts_hi[C][2])
     return A(i, j, k);
   real fy[3];
 #pragma unroll
@@ -148,16 +148,16 @@ __device__ __forceinline__ real mts_filtered(const GridParams& gp, const Physics
     real fx[3];
 #pragma unroll
     for (int dj = -1; dj <= 1; ++dj)
-      fx[dj + 1] =
-          real(0.25) * ((A(i + 1, j + dj, k + dk) + real(2) * A(i, j + dj, k + dk)) + A(i - 1, j + dj, k + dk));
+      fx[dj + 1] = real(0.25) *
+                   ((A(i + 1, j + dj, k + dk) + real(2) * A(i, j + dj, k + dk)) + A(i - 1, j + dj, k + dk));
     fy[dk + 1] = real(0.25) * ((fx[2] + real(2) * fx[1]) + fx[0]);
   }
   return real(0.25) * ((fy[2] + real(2) * fy[1]) + fy[0]);
 }
 
-__device__ __forceinline__ real mts_viscosity(const GridParams& gp, const PhysicsParams& pp,
-                                              const real* __restrict__ U, const real* __restrict__ V,
-                                              const real* __restrict__ W, int i, int j, int k) {
+__device__ __forceinline__ real mts_viscosity(const GridParams& gp, const PhysicsParams& pp, const real* __restrict__ U,
+                                              const real* __restrict__ V, const real* __restrict__ W, int i, int j,
+                                              int k) {
   const Layout& L = gp.L;
   const Acc Ua(U, L, i, j, k), Va(V, L, i, j, k), Wa(W, L, i, j, k);
   // subgrid kinetic energy estimate (the components are not interpolated to the cell centre)

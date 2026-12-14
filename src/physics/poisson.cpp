@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <memory>
 #include <poisson-solver/solver.hpp>
-
 #include <span>
 #include <stdexcept>
 
@@ -30,7 +29,7 @@ PoissonSolver::PoissonSolver(const Config& c, const GridParams& gp) : impl_(std:
     // pressure BCs (initial.f90): periodic sides -> periodic, walls -> Neumann at
     // the cell face (staggered Neumann for cell-centred pressure)
     const auto bc = gp.periodic[a] ? ps::BC::Periodic : ps::BC::NeumannStag;
-    bcs[a] = {.first=bc, .second=bc};
+    bcs[a] = {.first = bc, .second = bc};
   }
   const ps::GridSizes<3> n{std::size_t(gp.nx), std::size_t(gp.ny), std::size_t(gp.nz)};
   const std::array<real, 3> len{c.lx, c.ly, c.lz};
@@ -43,8 +42,8 @@ PoissonSolver::PoissonSolver(const Config& c, const GridParams& gp) : impl_(std:
 PoissonSolver::~PoissonSolver() = default;
 
 void PoissonSolver::solve(real* phi, const real* rhs, cudaStream_t stream) {
-  impl_->solver->ExecuteGPU(std::span<real>(phi, impl_->size), std::span<const real>(rhs, impl_->size),
-                            impl_->ghosts, impl_->ghosts, stream);
+  impl_->solver->ExecuteGPU(std::span<real>(phi, impl_->size), std::span<const real>(rhs, impl_->size), impl_->ghosts,
+                            impl_->ghosts, stream);
   cuda_check_launch();
 }
 

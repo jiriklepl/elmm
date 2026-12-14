@@ -1,8 +1,8 @@
 #include "init/rng.hpp"
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
-#include <bit>
 #include <limits>
 #include <vector>
 
@@ -43,9 +43,7 @@ const ZigguratTables& tables() {
 }
 
 // Fortran ABS on int32 wraps for -2^31 (gfortran), keep that behaviour.
-std::int32_t fabs32(std::int32_t x) {
-  return x == std::numeric_limits<std::int32_t>::min() ? x : (x < 0 ? -x : x);
-}
+std::int32_t fabs32(std::int32_t x) { return x == std::numeric_limits<std::int32_t>::min() ? x : (x < 0 ? -x : x); }
 
 }  // namespace
 

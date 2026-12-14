@@ -55,13 +55,18 @@ Options:
 
 ### Formatting, static analysis and hooks
 
-- `.clang-format`: Google style at 120 columns, as the code is written. The existing
-  code is not reformatted; only changed lines are checked.
-- `.clang-tidy`: bug-finding (`bugprone`, the static analyzer, `concurrency`, selected
-  `cert` checks), `performance`, `portability`, modern C++20 (`modernize`), and a few
-  core-guideline and readability checks. The configuration lists what is left out and why.
-  It applies to the host code; nvcc's command lines cannot be parsed by clang, so the
-  CUDA files are not analysed.
+- `.clang-format`: Google style at 120 columns, west const; all sources follow it.
+- `.clang-tidy`: every check family (`bugprone`, the static analyzer, `cert`,
+  `concurrency`, `cppcoreguidelines`, `google`, `misc`, `modernize`, `performance`,
+  `portability`, `readability`) minus a list of checks that do not fit numerical GPU code,
+  each with its reason in the file; all sources pass it. clang reads the CUDA files through
+  a database that `tools/clang_tidy_db.py` derives from CMake's (nvcc's options are not
+  clang's):
+
+  ```bash
+  python3 tools/clang_tidy_db.py build
+  run-clang-tidy -p build/clang-tidy 'elmm/(src|tests)/'
+  ```
 - `ruff.toml` for the Python tools; ShellCheck for the scripts.
 
 `.githooks/pre-commit` checks the staged changes with clang-format and clang-tidy (on the

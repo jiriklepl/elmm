@@ -13,8 +13,8 @@ namespace elmm {
 // Throws on a CUDA error, naming the place of the call.
 inline void cuda_check(cudaError_t err, const std::source_location& where = std::source_location::current()) {
   if (err != cudaSuccess)
-    throw std::runtime_error(std::string("CUDA error '") + cudaGetErrorString(err) + "' at " + where.file_name() +
-                             ":" + std::to_string(where.line()));
+    throw std::runtime_error(std::string("CUDA error '") + cudaGetErrorString(err) + "' at " + where.file_name() + ":" +
+                             std::to_string(where.line()));
 }
 
 // Kernel launch errors (asynchronous errors surface at the next synchronisation).

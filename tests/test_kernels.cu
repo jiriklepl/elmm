@@ -2,6 +2,7 @@
 // solver against the discrete Laplacian, and the projection step.
 
 #include <algorithm>
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
@@ -9,7 +10,6 @@
 #include <string>
 #include <vector>
 
-#include <catch2/catch_message.hpp>
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
@@ -52,7 +52,7 @@ __global__ void scatter_kernel(GridParams gp, const real* src, real* u, real* v,
 }
 
 StepState* active_state() {
-  static DeviceBuffer<StepState> const st(1);
+  static const DeviceBuffer<StepState> st(1);
   StepState s{};
   s.active = 1;
   cuda_check(cudaMemcpy(st.get(), &s, sizeof s, cudaMemcpyHostToDevice));
@@ -79,7 +79,7 @@ TEST_CASE("ghost scatter reproduces BoundUVW (gather)", "[kernels]") {
     s[comp].allocate(n);
     s[comp].zero();
   }
-  launch_fill_velocity_ghosts(gp, Vel{.u=g[0].get(), .v=g[1].get(), .w=g[2].get()}, nullptr);
+  launch_fill_velocity_ghosts(gp, Vel{.u = g[0].get(), .v = g[1].get(), .w = g[2].get()}, nullptr);
   scatter_kernel<<<dim3(1, gp.ny, gp.nz), 32>>>(gp, d_src.get(), s[0].get(), s[1].get(), s[2].get());
   cuda_check(cudaDeviceSynchronize());
   for (int comp = 0; comp < 3; ++comp) {
@@ -121,7 +121,7 @@ TEST_CASE("Poisson solver inverts the 2nd-order Laplacian (periodic x,y; Neumann
   std::vector<real> phi(std::size_t(L.size));
   d_phi.download(phi.data(), phi.size());
 
-  auto const P = [&](int i, int j, int k) {
+  const auto P = [&](int i, int j, int k) {
     i = (i - 1 + gp.nx) % gp.nx + 1;
     j = (j - 1 + gp.ny) % gp.ny + 1;
     k = std::clamp(k, 1, gp.nz);  // staggered Neumann: phi(0) = phi(1)
@@ -155,10 +155,10 @@ TEST_CASE("projection makes the velocity discretely divergence free", "[kernels]
   }
   pr.zero();
   phi.zero();
-  const Vel v{.u=u[0].get(), .v=u[1].get(), .w=u[2].get()};
+  const Vel v{.u = u[0].get(), .v = u[1].get(), .w = u[2].get()};
   StepState* st = active_state();
   PoissonSolver solver(c, gp);
-  auto const max_div = [&] {
+  const auto max_div = [&] {
     launch_fill_velocity_ghosts(gp, v, nullptr);
     launch_divergence(gp, v, rhs.get(), 0, st, nullptr);
     cuda_check(cudaDeviceSynchronize());

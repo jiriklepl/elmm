@@ -62,8 +62,10 @@ std::string g_fixed(double x) {
 std::string fortran_list_real(real xr) {
   const double x = double(xr);
   std::string field;
-  if (std::isnan(x)) { field = "NaN";
-  } else if (std::isinf(x)) { field = x > 0 ? "Infinity" : "-Infinity";
+  if (std::isnan(x)) {
+    field = "NaN";
+  } else if (std::isinf(x)) {
+    field = x > 0 ? "Infinity" : "-Infinity";
   } else {
     const std::string f = g_fixed(x);
     if (!f.empty()) {
@@ -97,13 +99,13 @@ class TextFile {
   // list-directed record of reals
   void list(std::initializer_list<real> v) {
     std::string line;
-    for (real const x : v) line += fortran_list_real(x);
+    for (const real x : v) line += fortran_list_real(x);
     f_.write(line + "\n");
   }
   // '(*(g0,2x))' record
   void g0(std::initializer_list<real> v) {
     std::string line;
-    for (real const x : v) line += fortran_g0(x) + "  ";
+    for (const real x : v) line += fortran_g0(x) + "  ";
     if (!line.empty()) line.resize(line.size() - 2);  // the 2x after the last item moves past the record's end
     f_.write(line + "\n");
   }
@@ -122,13 +124,13 @@ void save_profiles(const Config& c, const HostGrid& g, std::vector<real> sums, c
   const int nz = p.nz, nl = nz + 2;
   auto P = [&](int q) { return sums.data() + std::size_t(q) * std::size_t(nl); };  // P(q)[k], k = 0..nz+1
   const std::string suffix = nth > 0 ? "-" + std::to_string(nth) : "";
-  auto const path = [&](const char* name) { return dir + name + suffix + ".txt"; };
+  const auto path = [&](const char* name) { return dir + name + suffix + ".txt"; };
 
   // ReduceProfile: means over the free points (all points: no solid bodies)
   const real nU = real(p.Un[0] * p.Un[1]), nV = real(p.Vn[0] * p.Vn[1]), nW = real(p.Wn[0] * p.Wn[1]);
   const real nPr = real(p.nx * p.ny);
   const real nSurf = p.wm_bottom ? nPr : real(0);  // n_free_PrW_surf: bottom wall-model points
-  auto const reduce = [&](int q, int k0, int k1, real n) {
+  const auto reduce = [&](int q, int k0, int k1, real n) {
     for (int k = k0; k <= k1; ++k) P(q)[k] = P(q)[k] / n;
   };
   const int Unz = p.Un[2], Vnz = p.Vn[2], Wnz = p.Wn[2];
@@ -239,8 +241,7 @@ void save_profiles(const Config& c, const HostGrid& g, std::vector<real> sums, c
     TextFile f(path("profother"));
     if (c.enable_buoyancy)
       f.text("#  z  Ri  Rf  shear  N_BV  u_star  theta_star  L_MO  L_Oz  L_Ko  Prt  Km  Kh  l_mix");
-    else
-      f.text("#  z  shear  u_star  L_Ko  Km  l_mix");
+    else f.text("#  z  shear  u_star  L_Ko  Km  l_mix");
     for (int k = 1; k <= nz; ++k) {
       real du = 0, dv = 0, dth = 0;
       if (k == 1) {

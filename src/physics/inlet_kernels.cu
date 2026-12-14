@@ -7,6 +7,7 @@
 #include <cmath>
 #include <numbers>
 #include <stdexcept>
+
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
 #include "core/precision.hpp"
@@ -63,7 +64,8 @@ __global__ void stg_step_kernel(InletDev in, const StepState* st) {
     uin = in.avg[q] + tt[l] * psi[0];
     in.uin[q] = uin;
     in.uin[np + q] = in.avg[np + q] + tt[nz + l] * psi[0] + tt[2 * nz + l] * psi[1];
-    in.uin[2 * np + q] = in.avg[2 * np + q] + tt[3 * nz + l] * psi[0] + tt[4 * nz + l] * psi[1] + tt[5 * nz + l] * psi[2];
+    in.uin[2 * np + q] = in.avg[2 * np + q] + tt[3 * nz + l] * psi[0] + tt[4 * nz + l] * psi[1] +
+                         tt[5 * nz + l] * psi[2];
   }
   const real s = block_reduce_sum(inside && j <= in.nu_y && k <= in.nu_z ? uin : real(0));
   if (threadIdx.x == 0 && threadIdx.y == 0) in.partial[blockIdx.x + blockIdx.y * gridDim.x] = s;

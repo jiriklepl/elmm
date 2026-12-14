@@ -2,12 +2,11 @@
 
 // Helpers shared by the test files.
 
-#include <unistd.h>
-
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <random>
 #include <string>
+#include <unistd.h>
 
 namespace elmm::test {
 

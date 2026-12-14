@@ -2,6 +2,7 @@
 // ELMM's readers expect (legacy VTK, unformatted time series, text profiles).
 
 #include <algorithm>
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <filesystem>
@@ -13,7 +14,6 @@
 #include <string>
 #include <vector>
 
-#include <catch2/catch_message.hpp>
 #include "config/config.hpp"
 #include "core/grid.hpp"
 #include "core/precision.hpp"
@@ -39,7 +39,7 @@ VtkInfo read_vtk(const fs::path& path) {
   std::ifstream in(path, std::ios::binary);
   const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::size_t pos = 0;
-  auto const line = [&] {
+  const auto line = [&] {
     const std::size_t e = data.find('\n', pos);
     if (e == std::string::npos) throw std::runtime_error("truncated header in " + path.string());
     std::string s = data.substr(pos, e - pos);
@@ -101,9 +101,11 @@ TEST_CASE("a short cbl run writes complete output files", "[outputs]") {
     // time series: one sample per step and the initial one, in working precision
     const std::size_t samples = 11;
     CHECK(fs::file_size(dir / "times.unf") == samples * sizeof(real));
-    for (const char* f : {"Retau.unf", "tflux.unf", "mflux.unf"}) CHECK(fs::file_size(dir / f) == 2 * samples * sizeof(real));
+    for (const char* f : {"Retau.unf", "tflux.unf", "mflux.unf"})
+      CHECK(fs::file_size(dir / f) == 2 * samples * sizeof(real));
     std::vector<real> times(samples);
-    std::ifstream(dir / "times.unf", std::ios::binary).read(reinterpret_cast<char*>(times.data()), std::streamsize(samples * sizeof(real)));
+    std::ifstream(dir / "times.unf", std::ios::binary)
+        .read(reinterpret_cast<char*>(times.data()), std::streamsize(samples * sizeof(real)));
     CHECK(times.back() == real(sim.state().time));
   }
   const GridParams& p = HostGrid::make(c).p;
