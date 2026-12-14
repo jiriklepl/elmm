@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace elmm {
 
@@ -52,9 +54,7 @@ void VtkFile::floats_be(const float* p, std::size_t n) {
   for (std::size_t b = 0; b < n; b += kChunk) {
     const std::size_t m = std::min(kChunk, n - b);
     for (std::size_t i = 0; i < m; ++i) {
-      std::uint32_t u;
-      std::memcpy(&u, &p[b + i], 4);
-      u = __builtin_bswap32(u);
+      const std::uint32_t u = __builtin_bswap32(std::bit_cast<std::uint32_t>(p[b + i]));
       std::memcpy(&buf_[4 * i], &u, 4);
     }
     f_.write(buf_.data(), 4 * m);

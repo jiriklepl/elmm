@@ -3,24 +3,24 @@
 #include <cuda_runtime.h>
 
 #include <cstddef>
-#include <cstdio>
+#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
-#define CUDA_CHECK(call)                                                              \
-  do {                                                                                \
-    cudaError_t err_ = (call);                                                        \
-    if (err_ != cudaSuccess)                                                          \
-      throw std::runtime_error(std::string("CUDA error '") + cudaGetErrorString(err_) + \
-                               "' at " + __FILE__ + ":" + std::to_string(__LINE__) +  \
-                               ": " #call);                                           \
-  } while (0)
-
-// Checks for kernel launch errors (asynchronous errors surface at the next sync).
-#define CUDA_CHECK_LAUNCH() CUDA_CHECK(cudaGetLastError())
-
 namespace elmm {
+
+// Throws on a CUDA error, naming the place of the call.
+inline void cuda_check(cudaError_t err, const std::source_location& where = std::source_location::current()) {
+  if (err != cudaSuccess)
+    throw std::runtime_error(std::string("CUDA error '") + cudaGetErrorString(err) + "' at " + where.file_name() +
+                             ":" + std::to_string(where.line()));
+}
+
+// Kernel launch errors (asynchronous errors surface at the next synchronisation).
+inline void cuda_check_launch(const std::source_location& where = std::source_location::current()) {
+  cuda_check(cudaGetLastError(), where);
+}
 
 inline int div_up(long a, long b) { return static_cast<int>((a + b - 1) / b); }
 
@@ -45,24 +45,24 @@ class DeviceBuffer {
 
   void allocate(std::size_t n) {
     release();
-    if (n) CUDA_CHECK(cudaMalloc(&ptr_, n * sizeof(T)));
+    if (n) cuda_check(cudaMalloc(&ptr_, n * sizeof(T)));
     n_ = n;
   }
   void zero() {
-    if (n_) CUDA_CHECK(cudaMemset(ptr_, 0, n_ * sizeof(T)));
+    if (n_) cuda_check(cudaMemset(ptr_, 0, n_ * sizeof(T)));
   }
   void upload(const T* host, std::size_t n) {
     if (n > n_) throw std::runtime_error("DeviceBuffer::upload: more elements than allocated");
-    CUDA_CHECK(cudaMemcpy(ptr_, host, n * sizeof(T), cudaMemcpyHostToDevice));
+    cuda_check(cudaMemcpy(ptr_, host, n * sizeof(T), cudaMemcpyHostToDevice));
   }
   void download(T* host, std::size_t n) const {
     if (n > n_) throw std::runtime_error("DeviceBuffer::download: more elements than allocated");
-    CUDA_CHECK(cudaMemcpy(host, ptr_, n * sizeof(T), cudaMemcpyDeviceToHost));
+    cuda_check(cudaMemcpy(host, ptr_, n * sizeof(T), cudaMemcpyDeviceToHost));
   }
 
-  T* get() const { return ptr_; }
-  std::size_t size() const { return n_; }
-  std::size_t bytes() const { return n_ * sizeof(T); }
+  [[nodiscard]] T* get() const { return ptr_; }
+  [[nodiscard]] std::size_t size() const { return n_; }
+  [[nodiscard]] std::size_t bytes() const { return n_ * sizeof(T); }
 
  private:
   void release() {
@@ -87,12 +87,12 @@ class PinnedBuffer {
 
   void allocate(std::size_t n) {
     release();
-    if (n) CUDA_CHECK(cudaMallocHost(&ptr_, n * sizeof(T)));
+    if (n) cuda_check(cudaMallocHost(&ptr_, n * sizeof(T)));
     n_ = n;
   }
-  T* get() const { return ptr_; }
+  [[nodiscard]] T* get() const { return ptr_; }
   T& operator[](std::size_t i) const { return ptr_[i]; }
-  std::size_t size() const { return n_; }
+  [[nodiscard]] std::size_t size() const { return n_; }
 
  private:
   void release() {
@@ -106,12 +106,12 @@ class PinnedBuffer {
 
 class Stream {
  public:
-  Stream() { CUDA_CHECK(cudaStreamCreateWithFlags(&s_, cudaStreamNonBlocking)); }
+  Stream() { cuda_check(cudaStreamCreateWithFlags(&s_, cudaStreamNonBlocking)); }
   ~Stream() { cudaStreamDestroy(s_); }
   Stream(const Stream&) = delete;
   Stream& operator=(const Stream&) = delete;
-  operator cudaStream_t() const { return s_; }
-  void sync() const { CUDA_CHECK(cudaStreamSynchronize(s_)); }
+  [[nodiscard]] cudaStream_t get() const { return s_; }
+  void sync() const { cuda_check(cudaStreamSynchronize(s_)); }
 
  private:
   cudaStream_t s_{};

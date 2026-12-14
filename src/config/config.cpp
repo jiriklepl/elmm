@@ -1,14 +1,19 @@
 #include "config/config.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "config/conf_parser.hpp"
+#include "core/precision.hpp"
 
 namespace elmm {
 
@@ -30,7 +35,7 @@ using conf::TreeObject;
 std::string path_in(const std::string& dir, const std::string& f) { return dir + "/" + f; }
 
 template <class F>
-void with_field(const TreeObject& o, const char* name, F&& f) {
+void with_field(const TreeObject& o, const char* name, const F& f) {
   if (const auto* fld = o.find(name)) f(*fld);
 }
 
@@ -51,8 +56,8 @@ int side_index(const std::string& s0) {
     case 'n': return North;
     case 'b': return Bottom;
     case 't': return Top;
+    default: throw std::runtime_error("unknown side '" + s0 + "'");
   }
-  throw std::runtime_error("unknown side '" + s0 + "'");
 }
 
 BcType bc_type_from(const std::string& s0) {
@@ -130,14 +135,14 @@ void read_boundconds(Config& c, const std::string& file) {
       std::vector<int> sides;
       with_field(o, "side", [&](auto& f) { sides.push_back(side_index(f.value)); });
       with_field(o, "sides", [&](auto& f) {
-        for (auto& s : split_list(f.value)) sides.push_back(side_index(s));
+        for (auto const& s : split_list(f.value)) sides.push_back(side_index(s));
       });
       if (sides.empty()) throw std::runtime_error("bc() without side(s) in " + file);
       BcType t = BcType::None;
       with_field(o, "type", [&](auto& f) { t = bc_type_from(f.value); });
       real z0 = 0;
       with_field(o, "z0", [&](auto& f) { z0 = real(parse_real(f.value)); });
-      for (int s : sides) {
+      for (int const s : sides) {
         c.btype[s] = t;
         if (z0 > 0) c.z0_side[s] = z0;
       }
@@ -173,7 +178,7 @@ void read_boundconds(Config& c, const std::string& file) {
         else if (type == "geostrophic") c.inlet_type = InletType::Geostrophic;
         else if (type == "turbulent") unsupported("ic(inlet_type=turbulent) without stg=(...)");
         else if (type == "from_file") unsupported("ic(inlet_type=from_file)");
-        else throw std::runtime_error("unknown inlet_type '" + type + "' in " + file);
+        else throw std::runtime_error(std::string("unknown inlet_type '").append(type).append("' in ").append(file));
         if (c.Uinlet < 0) c.Uinlet = un;
       }
     } else {
@@ -266,16 +271,16 @@ void read_time_stepping(Config& c, const std::string& file) {
       t.U_max[i] = std::abs(t.U_max[i]);
       t.U_min[i] = std::abs(t.U_min[i]);
     }
-    if (std::max(std::max(t.U_max[0], t.U_max[1]), t.U_max[2]) <= 0 && t.dt_min <= 0)
+    if (std::max({t.U_max[0], t.U_max[1], t.U_max[2]}) <= 0 && t.dt_min <= 0)
       throw std::runtime_error("time_stepping: dt_min or U_max must be set");
-    if (t.dt_max <= 0 && std::max(std::max(t.U_min[0], t.U_min[1]), t.U_min[2]) <= 0)
+    if (t.dt_max <= 0 && std::max({t.U_min[0], t.U_min[1], t.U_min[2]}) <= 0)
       throw std::runtime_error("time_stepping: dt_max or U_min must be set");
     if (t.CFL <= 0) throw std::runtime_error("time_stepping: CFL must be positive");
     if (t.dt_min <= 0) t.dt_min = t.CFL / (t.U_max[0] / dx + t.U_max[1] / dy + t.U_max[2] / dz);
     if (t.dt_max <= 0) t.dt_max = t.CFL / (t.U_min[0] / dx + t.U_min[1] / dy + t.U_min[2] / dz);
   } else {
     for (auto& u : t.U_scaling) u = std::abs(u);
-    if (t.dt_constant <= 0 && std::max(std::max(t.U_scaling[0], t.U_scaling[1]), t.U_scaling[2]) > 0) {
+    if (t.dt_constant <= 0 && std::max({t.U_scaling[0], t.U_scaling[1], t.U_scaling[2]}) > 0) {
       if (t.CFL <= 0) throw std::runtime_error("time_stepping: CFL must be positive with U_scaling");
       t.dt_constant = t.CFL / (t.U_scaling[0] / dx + t.U_scaling[1] / dy + t.U_scaling[2] / dz);
     } else if (t.dt_constant <= 0) {
@@ -356,8 +361,8 @@ void read_frames(Config& c, const std::string& file) {
 void read_output(Config& c, const std::string& file) {
   if (!conf::file_exists(file)) return;
   auto kv = conf::parse_namelist_file(file, "output");
-  auto get = [&](const char* key, int& dst) {
-    if (auto it = kv.find(key); it != kv.end()) dst = int(parse_int(it->second));
+  auto const get = [&](const char* key, int& dst) {
+    if (auto const it = kv.find(key); it != kv.end()) dst = int(parse_int(it->second));
   };
   get("store%u", c.out.U);
   get("store%v", c.out.V);
@@ -404,9 +409,9 @@ void read_output(Config& c, const std::string& file) {
         "store%out_vorticity", "store%out_lambda2", "store%deposition", "store%tke", "store%dissip",
         "store%probes_fluxes"};
     bool ok = false;
-    for (auto* kn : known) ok |= (k == kn);
+    for (const auto* kn : known) ok |= (k == kn);
     // display%... only selects what ELMM prints to the terminal
-    if (!ok && k.rfind("display%", 0) != 0)
+    if (!ok && !k.starts_with("display%"))
       std::fprintf(stderr, "Warning: output.conf entry '%s' is not supported and ignored.\n", k.c_str());
   }
   // AllocateOutputs: the separate fluctuation files need the mean velocity
@@ -457,7 +462,7 @@ void read_passive_scalars(Config& c, const std::string& file) {
   if (c.num_scalars > 0 && settling != 0) unsupported("gravitational settling of scalars (scalars.conf)");
   read_scalar_sides(g, c.passive);
   c.passive.enabled = c.num_scalars > 0;
-  if (c.num_scalars < 0) c.num_scalars = 0;
+  c.num_scalars = std::max(c.num_scalars, 0);
 }
 
 // area_sources.conf (get_area_sources): read only when there are scalars.
@@ -471,9 +476,9 @@ void read_area_sources(Config& c, const std::string& file) {
     bool shape = false;
     for (const TreeField& f : o.fields) {
       const std::string n = downcase(f.name);
-      if (n == "scalar_number") a.scalar = int(parse_int(f.value));
-      else if (n == "flux") a.flux = real(parse_real(f.value));
-      else if (n == "geometric_shape") {
+      if (n == "scalar_number") { a.scalar = int(parse_int(f.value));
+      } else if (n == "flux") { a.flux = real(parse_real(f.value));
+      } else if (n == "geometric_shape") {
         if (!f.is_object()) throw std::runtime_error("Invalid geometric shape for area source in " + file);
         const TreeObject& s = f.nested[0];
         if (downcase(s.name) != "circle")
@@ -586,7 +591,7 @@ void read_pressure_solution(Config& c, const std::string& file) {
       // the checks and reports only print
       if (f.name == "bottom_pressure" || f.name == "check_divergence" || f.name == "check_mass_flux" ||
           f.name == "report_mass_flux" || f.name == "report_total_mass_flux" ||
-          f.name.rfind("correct_mass_flux", 0) == 0)
+          f.name.starts_with("correct_mass_flux"))
         continue;
       unsupported("pressure_solution(" + f.name + "=...)");
     }
@@ -598,7 +603,7 @@ void read_profiles(Config& c, const std::string& file) {
   auto& p = c.profiles;
   // get_profiles: "end" is a number or the word "end". ELMM reads profiles.conf
   // before time_stepping.conf, so "end" takes the still unset (zero) end time.
-  auto end_time = [&](const TreeObject& o, real& end) {
+  auto const end_time = [&](const TreeObject& o, real& end) {
     const auto* f = o.find("end");
     if (!f) throw std::runtime_error("profiles.conf: " + o.name + "() needs end=");
     end = downcase(f->value) == "end" ? real(0) : real(parse_real(f->value));
@@ -661,8 +666,8 @@ Config Config::load(const std::string& dir) {
     c.lz = real(g.next_real());
     long n[3];
     for (long& v : n) v = g.next_int();
-    for (int a = 0; a < 3; ++a)
-      if (n[a] < 1 || n[a] > (1L << 20)) throw std::runtime_error("grid.conf: cell count out of range");
+    for (const long a : n)
+      if (a < 1 || a > (1L << 20)) throw std::runtime_error("grid.conf: cell count out of range");
     c.nx = int(n[0]);
     c.ny = int(n[1]);
     c.nz = int(n[2]);
@@ -732,7 +737,7 @@ Config Config::load(const std::string& dir) {
     unsupported("subgrid_model(type=sigma_stability) with scalars but without buoyancy and profiles "
                 "(ELMM's scalar diffusivity is undefined there)");
   if (c.subsidence_gradient != 0) unsupported("subsidence");
-  for (int axis = 0; axis < 3; ++axis) {
+  for (std::size_t axis = 0; axis < 3; ++axis) {
     const BcType a = c.btype[2 * axis], b = c.btype[2 * axis + 1];
     const auto wall = [](BcType t) { return t == BcType::Noslip || t == BcType::Freeslip; };
     if (a == BcType::Periodic && b == BcType::Periodic) continue;

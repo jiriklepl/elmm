@@ -3,9 +3,16 @@
 // points (wallmodels.f90 ComputeViscsWM) that OutTStep runs before them.
 // No solid bodies are supported, so every horizontal point counts.
 
+#include <cstddef>
+#include <algorithm>
+#include <cmath>
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
 #include "physics/reduce.cuh"
+#include "physics/state.hpp"
 #include "physics/stencil.cuh"
 #include "physics/wall_functions.cuh"
 
@@ -82,7 +89,7 @@ __device__ real tke_dissipation(const GridParams& gp, const ProfileArgs& a, int 
   g[2][1] = (W(i, j + 1, k) + W(i, j + 1, k - 1) - W(i, j - 1, k) - W(i, j - 1, k - 1)) / (real(4) * dy);
   real r = 0;
   for (int jj = 0; jj < 3; ++jj)
-    for (int ii = 0; ii < 3; ++ii) r = r + g[ii][jj] * g[ii][jj];
+    for (const auto& row : g) r = r + row[jj] * row[jj];
   return a.nu[L(i, j, k)] * r;
 }
 
@@ -100,7 +107,7 @@ __global__ void __launch_bounds__(kProfileThreads)
   const real dz = gp.dz;
   real acc[kNumProfileQuantities];
 #pragma unroll
-  for (int q = 0; q < kNumProfileQuantities; ++q) acc[q] = 0;
+  for (real& q : acc) q = 0;
   const bool in_pr = k >= 1 && k <= nz;
   const int ncol = gp.nx * gp.ny, per = (ncol + pb.chunks - 1) / pb.chunks;
   const int t0 = int(blockIdx.y) * per, t1 = min(t0 + per, ncol);
@@ -217,9 +224,10 @@ __global__ void profile_finish_kernel(GridParams gp, ProfileArgs a, ProfileBuffe
         if (c == 0 ? !a.T : !a.Q) continue;
         const int qs = c == 0 ? kProfTempFlSgs : kProfMoistFlSgs, qv = c == 0 ? kProfTempFlVisc : kProfMoistFlVisc;
         real S = c == 0 ? pb.ground_tflux : pb.ground_mflux;
-        if (fabs(S) < fabs(cur[qv * nl])) cur[qv * nl] = 0;
-        else S = S - cur[qv * nl];
-        cur[qs * nl] = S;
+        real& visc = cur[std::ptrdiff_t(qv) * nl];  // level 0
+        if (fabs(S) < fabs(visc)) visc = 0;
+        else S = S - visc;
+        cur[std::ptrdiff_t(qs) * nl] = S;
       }
     }
   }
@@ -251,24 +259,24 @@ void launch_scalar_wall_points(const GridParams& gp, const PhysicsParams& pp, CV
   if (!(gp.wm_bottom || gp.wm_top)) return;
   const dim3 b(32, 8), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y));
   scalar_wall_points_kernel<<<g, b, 0, s>>>(gp, pp, u.u, u.v, nu, wm, ghosts, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_profile_sums(const GridParams& gp, const PhysicsParams& pp, CVel u, const real* nu, const real* tdiff,
                          const real* temperature, const real* moisture, const ProfileBuffers& pb,
                          const StepState* st, cudaStream_t s) {
-  const ProfileArgs a{u.u, u.v, u.w, nu, tdiff, temperature, moisture};
+  const ProfileArgs a{.U=u.u, .V=u.v, .W=u.w, .nu=nu, .tdiff=tdiff, .T=temperature, .Q=moisture};
   profile_sums_kernel<<<dim3(pb.nlev, pb.chunks), kProfileThreads, 0, s>>>(gp, pp, a, pb, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
   profile_finish_kernel<<<pb.nlev, 32, 0, s>>>(gp, a, pb, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_profile_accumulate(const ProfileBuffers& pb, const StepState* st, cudaStream_t s) {
   const int n = kNumProfileQuantities * pb.nlev;
   const dim3 g(div_up(n, 256), std::max(1, std::min(pb.n_windows, 64)));
   profile_accumulate_kernel<<<g, 256, 0, s>>>(pb, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 }  // namespace elmm

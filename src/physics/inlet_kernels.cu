@@ -4,9 +4,15 @@
 //   the correction of the net boundary flux before the Poisson solve (pressure.f90, PrePoisson).
 // The ghost cells of the inlet are filled by launch_replicate_ghosts.
 
+#include <cmath>
+#include <numbers>
+#include <stdexcept>
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
 #include "physics/reduce.cuh"
+#include "physics/state.hpp"
 
 namespace elmm {
 
@@ -39,7 +45,7 @@ __global__ void stg_step_kernel(InletDev in, const StepState* st) {
         sum[2] = sum[2] + w * row[2 * nr + jj];
       }
     }
-    const real pi = real(3.14159265358979323846);
+    const real pi = std::numbers::pi_v<real>;
     const real dt = st->dt;
     const real decay = exp(-pi * dt / (real(2) * in.t_lag));
     const real mix = sqrt(real(1) - exp(-pi * dt / in.t_lag));
@@ -123,9 +129,9 @@ void launch_inlet_step(const InletDev& in, const StepState* st, cudaStream_t s) 
   if (!in.enabled) return;
   const dim3 b(kInletBx, kInletBy), g(div_up(in.ny, b.x), div_up(in.nz, b.y));
   stg_step_kernel<<<g, b, 0, s>>>(in, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
   stg_flux_kernel<<<1, 1024, 0, s>>>(in, int(g.x * g.y), st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_boundary_flux_correction(const GridParams& gp, Vel u, real* partial, bool west, bool east,
@@ -136,9 +142,9 @@ void launch_boundary_flux_correction(const GridParams& gp, Vel u, real* partial,
   if (!partial) throw std::runtime_error("correct_mass_flux without the turbulent inlet's buffers");
   const dim3 b(kInletBx, kInletBy), g(div_up(gp.ny, b.x), div_up(gp.nz, b.y));
   boundary_flux_kernel<<<g, b, 0, s>>>(gp, u.u, partial, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
   boundary_flux_apply_kernel<<<1, 1024, 0, s>>>(gp, u.u, partial, int(g.x * g.y), west, east, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 }  // namespace elmm

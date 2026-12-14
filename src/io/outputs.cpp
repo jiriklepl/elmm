@@ -4,11 +4,17 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
+#include "config/config.hpp"
+#include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "io/out_file.hpp"
 #include "io/vtk.hpp"
 #include "physics/kappa.hpp"
+#include "physics/state.hpp"
 
 namespace elmm {
 
@@ -50,7 +56,7 @@ void OutputWriter::write_cell_vtk(const std::string& path, const std::vector<Cel
   VtkFile f(path, slice(g_.xPr, 1, p.nx), slice(g_.yPr, 1, p.ny), slice(g_.zPr, 1, p.nz));
   const std::size_t n = std::size_t(p.nx) * p.ny * p.nz;
   std::vector<float> buf(n);
-  auto block = [&](const CellBlock& b) {
+  auto const block = [&](const CellBlock& b) {
     std::size_t t = 0;
     const int di = b.axis == 0, dj = b.axis == 1, dk = b.axis == 2;
     for (int k = 1; k <= p.nz; ++k)
@@ -98,10 +104,10 @@ void OutputWriter::write_final_fields(const HostField& U, const HostField& V, co
   const auto& o = c_.out;
   if (o.out) {
     std::vector<CellBlock> blocks;
-    if (o.out_Pr) blocks.push_back({"p", &Pr});
-    if (c_.enable_buoyancy && o.out_temperature && sc.T) blocks.push_back({"temperature", sc.T});
-    if (c_.enable_moisture && o.out_moisture && sc.Q) blocks.push_back({"moisture", sc.Q});
-    if (o.out_Prtype) blocks.push_back({"ptype", ptype()});
+    if (o.out_Pr) blocks.push_back({.name="p", .f=&Pr});
+    if (c_.enable_buoyancy && o.out_temperature && sc.T) blocks.push_back({.name="temperature", .f=sc.T});
+    if (c_.enable_moisture && o.out_moisture && sc.Q) blocks.push_back({.name="moisture", .f=sc.Q});
+    if (o.out_Prtype) blocks.push_back({.name="ptype", .f=ptype()});
     HostField div;
     if (o.out_divergence) {  // 2nd-order divergence of the final velocity
       const GridParams& p = g_.p;
@@ -113,9 +119,9 @@ void OutputWriter::write_final_fields(const HostField& U, const HostField& V, co
             div.v[std::size_t((*U.L)(i, j, k))] = (U(i, j, k) - U(i - 1, j, k)) / p.dx +
                                                    (V(i, j, k) - V(i, j - 1, k)) / p.dy +
                                                    (W(i, j, k) - W(i, j, k - 1)) / p.dz;
-      blocks.push_back({"div", &div});
+      blocks.push_back({.name="div", .f=&div});
     }
-    if (o.out_viscosity && sc.visc) blocks.push_back({"visc", sc.visc});
+    if (o.out_viscosity && sc.visc) blocks.push_back({.name="visc", .f=sc.visc});
     write_cell_vtk(dir_ + "out.vtk", blocks, o.out_U ? &U : nullptr, &V, &W);
   }
   if (o.U) write_staggered(dir_ + "U.vtk", "U", 0, U);
@@ -136,7 +142,7 @@ void OutputWriter::write_averages(const HostField& U, const HostField& V, const 
     for (int k = 1; k <= p.nz; ++k)
       for (int j = 1; j <= p.ny; ++j)
         for (int i = 1; i <= p.nx; ++i) {
-          const std::size_t id = std::size_t(g_.p.L(i, j, k));
+          const auto id = std::size_t(g_.p.L(i, j, k));
           const real su = U(i - 1, j, k) + U(i, j, k), sv = V(i, j - 1, k) + V(i, j, k),
                      sw = W(i, j, k - 1) + W(i, j, k);
           st->uv.v[id] = st->uv.v[id] - su * sv / real(4);
@@ -146,16 +152,16 @@ void OutputWriter::write_averages(const HostField& U, const HostField& V, const 
   }
   if (o.avg) {
     std::vector<CellBlock> blocks, after;
-    if (o.avg_Pr) blocks.push_back({"p", &Pr});
-    if (o.avg_Prtype) blocks.push_back({"ptype", ptype()});
-    if (c_.enable_buoyancy && o.avg_temperature && sc.T) blocks.push_back({"temperature", sc.T});
-    if (c_.enable_moisture && o.avg_moisture && sc.Q) blocks.push_back({"moisture", sc.Q});
+    if (o.avg_Pr) blocks.push_back({.name="p", .f=&Pr});
+    if (o.avg_Prtype) blocks.push_back({.name="ptype", .f=ptype()});
+    if (c_.enable_buoyancy && o.avg_temperature && sc.T) blocks.push_back({.name="temperature", .f=sc.T});
+    if (c_.enable_moisture && o.avg_moisture && sc.Q) blocks.push_back({.name="moisture", .f=sc.Q});
     if (st && (o.avg_UU_prime & 1)) {
-      after = {{"uu_prime", &st->uu, 0},     {"vv_prime", &st->vv, 1},         {"ww_prime", &st->ww, 2},
-               {"uu_prime_sgs", &st->uu_sgs, 0}, {"vv_prime_sgs", &st->vv_sgs, 1}, {"ww_prime_sgs", &st->ww_sgs, 2},
-               {"tke_sgs", &st->tke_sgs},    {"uv_prime", &st->uv},            {"uw_prime", &st->uw},
-               {"vw_prime", &st->vw},        {"uv_prime_sgs", &st->uv_sgs},    {"uw_prime_sgs", &st->uw_sgs},
-               {"vw_prime_sgs", &st->vw_sgs}};
+      after = {{.name="uu_prime", .f=&st->uu, .axis=0},     {.name="vv_prime", .f=&st->vv, .axis=1},         {.name="ww_prime", .f=&st->ww, .axis=2},
+               {.name="uu_prime_sgs", .f=&st->uu_sgs, .axis=0}, {.name="vv_prime_sgs", .f=&st->vv_sgs, .axis=1}, {.name="ww_prime_sgs", .f=&st->ww_sgs, .axis=2},
+               {.name="tke_sgs", .f=&st->tke_sgs},    {.name="uv_prime", .f=&st->uv},            {.name="uw_prime", .f=&st->uw},
+               {.name="vw_prime", .f=&st->vw},        {.name="uv_prime_sgs", .f=&st->uv_sgs},    {.name="uw_prime_sgs", .f=&st->uw_sgs},
+               {.name="vw_prime_sgs", .f=&st->vw_sgs}};
     }
     write_cell_vtk(dir_ + "avg.vtk", blocks, (o.avg_U & 1) ? &U : nullptr, &V, &W, after);
   }
@@ -202,7 +208,7 @@ void OutputWriter::write_scalar_stats(std::vector<HostField>& avg, std::vector<H
       for (std::size_t t = 0; t < avg[l].v.size(); ++t) (*var)[l].v[t] = (*var)[l].v[t] - avg[l].v[t] * avg[l].v[t];
   VtkFile f(dir_ + "scalars_avg.vtk", slice(g_.xPr, 1, p.nx), slice(g_.yPr, 1, p.ny), slice(g_.zPr, 1, p.nz));
   std::vector<float> buf;
-  auto aux = [&](const std::vector<HostField>& S, const char* suffix) {
+  auto const aux = [&](const std::vector<HostField>& S, const char* suffix) {
     for (std::size_t l = 0; l < S.size(); ++l) {
       buf.clear();
       for (int k = 1; k <= p.nz; ++k)
@@ -266,12 +272,12 @@ void OutputWriter::write_frame(int d, long number, const real* data) const {
   const auto& fr = c_.frames[d];
   const GridParams& p = g_.p;
   const int idx = frame_index_[d];
-  std::vector<float> x = fr.direction == 1 ? slice(g_.xPr, idx, idx) : slice(g_.xPr, 1, p.nx);
-  std::vector<float> y = fr.direction == 2 ? slice(g_.yPr, idx, idx) : slice(g_.yPr, 1, p.ny);
-  std::vector<float> z = fr.direction == 3 ? slice(g_.zPr, idx, idx) : slice(g_.zPr, 1, p.nz);
+  std::vector<float> const x = fr.direction == 1 ? slice(g_.xPr, idx, idx) : slice(g_.xPr, 1, p.nx);
+  std::vector<float> const y = fr.direction == 2 ? slice(g_.yPr, idx, idx) : slice(g_.yPr, 1, p.ny);
+  std::vector<float> const z = fr.direction == 3 ? slice(g_.zPr, idx, idx) : slice(g_.zPr, 1, p.nz);
   const std::string path = dir_ + "frame-" + fr.label + "-" + std::to_string(number) + ".vtk";
   VtkFile f(path, x, y, z);
-  const std::size_t np = std::size_t(frame_plane_size(d));
+  const auto np = std::size_t(frame_plane_size(d));
   const bool ft = frame_temperature(d), fq = frame_moisture(d);
   const int ns = frame_scalars(d);
   const std::size_t nv = 4 + std::size_t(ns) + std::size_t(ft) + std::size_t(fq);
@@ -300,7 +306,7 @@ void OutputWriter::write_frame(int d, long number, const real* data) const {
 void OutputWriter::write_frame_times(int d, const std::vector<double>& times) const {
   const std::string path = dir_ + "frame-" + c_.frames[d].label + "-times.txt";
   OutFile f(path, "w");
-  for (std::size_t i = 0; i < times.size(); ++i) f.printf("%8zu  %12.5E\n", i, times[i]);
+  for (std::size_t i = 0; i < times.size(); ++i) f.print("{:8}  {:12.5E}\n", i, times[i]);
 }
 
 // Surface time series of ELMM (InitTimeSeries / OutputTimeSeries).
@@ -310,7 +316,7 @@ bool OutputWriter::mflux_series() const {
 }
 
 void OutputWriter::init_time_series() const {
-  auto create = [&](const char* name) {
+  auto const create = [&](const char* name) {
     const OutFile created(dir_ + name, "wb");  // empty
   };
   create("times.unf");
@@ -337,7 +343,7 @@ void OutputWriter::append_time_series(const std::vector<TimeSeriesSample>& sampl
   append(dir_ + "times.unf", t);
   if (c_.wallmodeltype > 0 && c_.out.ustar) append(dir_ + "Retau.unf", r);
   // GroundTFlux / GroundMFlux are the constant fluxes of the bottom wall points
-  auto surface = [&](const char* name, real flux) {
+  auto const surface = [&](const char* name, real flux) {
     std::vector<real> v;
     for (const auto& smp : samples) {
       v.push_back(flux);

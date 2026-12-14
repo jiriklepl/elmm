@@ -1,18 +1,25 @@
 // GPU kernel tests: ghost-cell scatter vs. gather consistency, the Poisson
 // solver against the discrete Laplacian, and the projection step.
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstddef>
 #include <random>
+#include <string>
 #include <vector>
 
+#include <catch2/catch_message.hpp>
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
+#include "physics/state.hpp"
 
-using namespace elmm;
+namespace elmm {
 
 namespace {
 
@@ -45,10 +52,10 @@ __global__ void scatter_kernel(GridParams gp, const real* src, real* u, real* v,
 }
 
 StepState* active_state() {
-  static DeviceBuffer<StepState> st(1);
+  static DeviceBuffer<StepState> const st(1);
   StepState s{};
   s.active = 1;
-  CUDA_CHECK(cudaMemcpy(st.get(), &s, sizeof s, cudaMemcpyHostToDevice));
+  cuda_check(cudaMemcpy(st.get(), &s, sizeof s, cudaMemcpyHostToDevice));
   return st.get();
 }
 
@@ -57,7 +64,7 @@ StepState* active_state() {
 TEST_CASE("ghost scatter reproduces BoundUVW (gather)", "[kernels]") {
   const Config c = small_channel(16, 12, 10);
   const GridParams gp = HostGrid::make(c).p;
-  const std::size_t n = std::size_t(gp.L.size);
+  const auto n = std::size_t(gp.L.size);
   const int* ns[3] = {gp.Un, gp.Vn, gp.Wn};
   std::vector<real> src;
   for (int comp = 0; comp < 3; ++comp) {
@@ -72,9 +79,9 @@ TEST_CASE("ghost scatter reproduces BoundUVW (gather)", "[kernels]") {
     s[comp].allocate(n);
     s[comp].zero();
   }
-  launch_fill_velocity_ghosts(gp, Vel{g[0].get(), g[1].get(), g[2].get()}, nullptr);
+  launch_fill_velocity_ghosts(gp, Vel{.u=g[0].get(), .v=g[1].get(), .w=g[2].get()}, nullptr);
   scatter_kernel<<<dim3(1, gp.ny, gp.nz), 32>>>(gp, d_src.get(), s[0].get(), s[1].get(), s[2].get());
-  CUDA_CHECK(cudaDeviceSynchronize());
+  cuda_check(cudaDeviceSynchronize());
   for (int comp = 0; comp < 3; ++comp) {
     std::vector<real> a(n), b(n);
     g[comp].download(a.data(), n);
@@ -110,11 +117,11 @@ TEST_CASE("Poisson solver inverts the 2nd-order Laplacian (periodic x,y; Neumann
   d_rhs.upload(rhs.data(), rhs.size());
   d_phi.zero();
   solver.solve(d_phi.get(), d_rhs.get(), nullptr);
-  CUDA_CHECK(cudaDeviceSynchronize());
+  cuda_check(cudaDeviceSynchronize());
   std::vector<real> phi(std::size_t(L.size));
   d_phi.download(phi.data(), phi.size());
 
-  auto P = [&](int i, int j, int k) {
+  auto const P = [&](int i, int j, int k) {
     i = (i - 1 + gp.nx) % gp.nx + 1;
     j = (j - 1 + gp.ny) % gp.ny + 1;
     k = std::clamp(k, 1, gp.nz);  // staggered Neumann: phi(0) = phi(1)
@@ -138,7 +145,7 @@ TEST_CASE("projection makes the velocity discretely divergence free", "[kernels]
   const Config c = small_channel(32, 16, 24);
   const GridParams gp = HostGrid::make(c).p;
   const Layout& L = gp.L;
-  const std::size_t n = std::size_t(L.size);
+  const auto n = std::size_t(L.size);
   const int* ns[3] = {gp.Un, gp.Vn, gp.Wn};
   DeviceBuffer<real> u[3], pr(n), phi(n), rhs(n);
   for (int comp = 0; comp < 3; ++comp) {
@@ -148,13 +155,13 @@ TEST_CASE("projection makes the velocity discretely divergence free", "[kernels]
   }
   pr.zero();
   phi.zero();
-  const Vel v{u[0].get(), u[1].get(), u[2].get()};
+  const Vel v{.u=u[0].get(), .v=u[1].get(), .w=u[2].get()};
   StepState* st = active_state();
   PoissonSolver solver(c, gp);
-  auto max_div = [&] {
+  auto const max_div = [&] {
     launch_fill_velocity_ghosts(gp, v, nullptr);
     launch_divergence(gp, v, rhs.get(), 0, st, nullptr);
-    CUDA_CHECK(cudaDeviceSynchronize());
+    cuda_check(cudaDeviceSynchronize());
     std::vector<real> r(n);
     rhs.download(r.data(), n);
     double m = 0;
@@ -170,3 +177,5 @@ TEST_CASE("projection makes the velocity discretely divergence free", "[kernels]
   INFO("max divergence before " << before << ", after " << after);
   CHECK(after < 1e-4 * before);
 }
+
+}  // namespace elmm

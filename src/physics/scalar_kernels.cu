@@ -5,11 +5,17 @@
 //   surface fluxes of the wall-model points and the low-storage RK3 update.
 
 #include <algorithm>
+#include <cstddef>
+#include <stdexcept>
 
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
 #include "physics/kappa.hpp"
 #include "physics/reduce.cuh"
+#include "physics/state.hpp"
 #include "physics/stencil.cuh"
 
 namespace elmm {
@@ -43,13 +49,13 @@ __device__ __forceinline__ real scalar_ghost(const ScalarSide& s, bool low, int 
 // One scalar of a ScalarFields, selected without runtime indexing of the
 // kernel parameters (which would copy them to local memory).
 struct ScalarOne {
-  real* in;
-  real* out;
-  real* tend;
+  real* in = nullptr;
+  real* out = nullptr;
+  real* tend = nullptr;
   ScalarSpec spec;
 };
 
-ScalarOne select_scalar(const ScalarFields& sf, int c) { return {sf.in[c], sf.out[c], sf.tend[c], sf.spec[c]}; }
+ScalarOne select_scalar(const ScalarFields& sf, int c) { return {.in=sf.in[c], .out=sf.out[c], .tend=sf.tend[c], .spec=sf.spec[c]}; }
 
 // CommonBase fills the ghost cells in three passes: x (rows j = 1..ny,
 // k = 1..nz), then y (from the x-pass values), then z (from both). Every
@@ -200,7 +206,8 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
         xm1[n] = S[id - 1];
         xp1[n] = S[id + 1];
         fxp[n] = kappa_flux(uu, xm1[n], c[n], xp1[n], S[id + 2]);
-        sfx[p][n][ty][tx] = fxp[n];
+        // p is 0 or 1, ty and tx are within the block (kTileY x kTileX)
+        sfx[p][n][ty][tx] = fxp[n];  // NOLINT(clang-analyzer-security.ArrayBound)
         if (cell) {
           ym1[n] = S[id - sj];
           yp1[n] = S[id + sj];
@@ -213,16 +220,11 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
     }
     __syncthreads();
     if (cell) {
-      real d0 = 0, dxp = 0, dxm = 0, dyp = 0, dym = 0, dzp = 0, dzm = 0;
-      if constexpr (Diff) {
-        d0 = D[id];
-        dxp = D[id + 1] + d0;
-        dxm = d0 + D[id - 1];
-        dyp = D[id + sj] + d0;
-        dym = d0 + D[id - sj];
-        dzp = D[id + sk] + d0;
-        dzm = d0 + D[id - sk];
-      }
+      // face diffusivities (times 2); Diff is a constant, D is not read without diffusion
+      const real d0 = Diff ? D[id] : real(0);
+      const real dxp = Diff ? D[id + 1] + d0 : real(0), dxm = Diff ? d0 + D[id - 1] : real(0);
+      const real dyp = Diff ? D[id + sj] + d0 : real(0), dym = Diff ? d0 + D[id - sj] : real(0);
+      const real dzp = Diff ? D[id + sk] + d0 : real(0), dzm = Diff ? d0 + D[id - sk] : real(0);
       // DivergenceWM (from the stage velocity), for the cells with a wall-model point
       real div = 0;
       if (k == 1 || k == gp.nz) {
@@ -236,7 +238,8 @@ __global__ void scalar_update_kernel(GridParams gp, const real* __restrict__ U, 
 #pragma unroll
       for (int n = 0; n < N; ++n) {
         const ScalarUpd& sc = set.s[n];
-        const real fxm = sfx[p][n][ty][tx - 1];
+        // a cell has tx > 0
+        const real fxm = sfx[p][n][ty][tx - 1];  // NOLINT(clang-analyzer-security.ArrayBound)
         if (ty > 0) fym[n] = sfy[p][n][ty - 1][tx];
         real a = 0;  // x faces, then y faces, then z faces (odd/even passes in z)
         a = a + Ax * fxm;
@@ -308,11 +311,12 @@ void launch_scalar_group(const GridParams& gp, CVel u, const ScalarFields& sf, i
   ScalarSet<N> set;
   bool prof = false;
   for (int n = 0; n < N; ++n) {
-    const ScalarSpec& sp = sf.spec[std::size_t(first + n)];
+    const std::size_t c = std::size_t(first) + std::size_t(n);
+    const ScalarSpec& sp = sf.spec[c];
     ScalarUpd& d = set.s[n];
-    d.in = sf.in[std::size_t(first + n)];
-    d.out = sf.out[std::size_t(first + n)];
-    d.tend = sf.tend[std::size_t(first + n)];
+    d.in = sf.in[c];
+    d.out = sf.out[c];
+    d.tend = sf.tend[c];
     d.area_source = sp.area_source;
     d.flux_profile = stage == 3 ? sp.flux_profile : nullptr;
     d.bottom_flux = sp.bottom.wall_flux;
@@ -326,7 +330,7 @@ void launch_scalar_group(const GridParams& gp, CVel u, const ScalarFields& sf, i
   else if (prof) scalar_update_kernel<N, true, false><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   else if (sf.tdiff) scalar_update_kernel<N, false, true><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
   else scalar_update_kernel<N, false, false><<<g, b, 0, s>>>(gp, u.u, u.v, u.w, set, sf.tdiff, stage, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 // The same update in general mode (side walls or obstacles): KappaScalar passes
@@ -423,9 +427,9 @@ __global__ void scalar_solids_kernel(GridParams gp, real* __restrict__ f, const 
   real sum = 0;
   int cnt = 0;
 #pragma unroll
-  for (int d = 0; d < 6; ++d)
-    if (!(mask[nb[d]] & 64u)) {
-      sum = sum + f[nb[d]];
+  for (const int d : nb)
+    if (!(mask[d] & 64u)) {
+      sum = sum + f[d];
       cnt += 1;
     }
   if (cnt > 0) f[id] = sum / real(cnt);
@@ -437,12 +441,12 @@ void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const St
   const dim3 b(32, 8), g(div_up(gp.L.ext_x(), b.x), div_up(gp.L.ext_y(), b.y));
   for (int c = 0; c < sf.n; ++c) {
     scalar_bounds_kernel<<<g, b, 0, s>>>(gp, select_scalar(sf, c), sf.tdiff, st);
-    CUDA_CHECK_LAUNCH();
+    cuda_check_launch();
   }
 }
 
-void launch_scalar_update(const GridParams& gp, const PhysicsParams&, CVel u, const ScalarFields& sf, int stage,
-                          const StepState* st, cudaStream_t s) {
+void launch_scalar_update(const GridParams& gp, CVel u, const ScalarFields& sf, int stage, const StepState* st,
+                          cudaStream_t s) {
   if (sf.mask) {
     // the configuration rejects profiles with side walls and obstacles, the only users of this mode
     for (int c = 0; c < sf.n; ++c)
@@ -452,7 +456,7 @@ void launch_scalar_update(const GridParams& gp, const PhysicsParams&, CVel u, co
     for (int c = 0; c < sf.n; ++c) {
       scalar_update_general_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, select_scalar(sf, c), sf.tdiff, sf.mask,
                                                    sf.wall, stage, st);
-      CUDA_CHECK_LAUNCH();
+      cuda_check_launch();
     }
     return;
   }
@@ -470,7 +474,7 @@ void launch_scalar_solids(const GridParams& gp, real* f, const unsigned char* ma
                           real value, const StepState* st, cudaStream_t s) {
   if (n == 0) return;
   scalar_solids_kernel<<<div_up(n, 128), 128, 0, s>>>(gp, f, mask, ids, n, mode, value, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 }  // namespace elmm

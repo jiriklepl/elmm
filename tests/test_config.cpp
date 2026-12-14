@@ -1,12 +1,16 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <filesystem>
+#include <string>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "geometry/obstacles.hpp"
 #include "test_util.hpp"
 
-using namespace elmm;
+namespace elmm {
 using Catch::Approx;
 
 TEST_CASE("channel example configuration", "[config]") {
@@ -110,12 +114,11 @@ TEST_CASE("diplos: passive scalars, area sources and MTS are read", "[config]") 
   CHECK(c.out.scalars_variance == 1);
 }
 
-#include "geometry/obstacles.hpp"
 
 TEST_CASE("horseshoe: obstacle cells, IB points and wall points match ELMM", "[obstacles]") {
   // Counts from ELMM (CGAL build) for examples/horseshoe; the stencils, coefficients and
   // wall distances themselves were compared bit for bit with a debug build of ELMM.
-  ELMM_REQUIRE_CGAL();
+  if (!elmm::test::kWithCgal) SKIP(elmm::test::kNoCgal);
   const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/horseshoe");
   REQUIRE(c.obstacles.size() == 1);
   const HostGrid g = HostGrid::make(c);
@@ -139,3 +142,5 @@ TEST_CASE("horseshoe: obstacle cells, IB points and wall points match ELMM", "[o
   CHECK(s.scalfl.size() == 3592);
   CHECK(s.wall.size() == 68246);
 }
+
+}  // namespace elmm

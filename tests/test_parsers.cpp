@@ -1,11 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
+#include <vector>
 
 #include "config/conf_parser.hpp"
 #include "test_util.hpp"
 
-using namespace elmm::conf;
+namespace elmm::conf {
 
 TEST_CASE("tree objects: nesting, arrays, comments", "[parser]") {
   const auto objs = parse_tree_string(R"(
@@ -91,3 +92,5 @@ TEST_CASE("namelists", "[parser]") {
   CHECK(kv.at("store%out_prtype") == "1");
   std::filesystem::remove(path);
 }
+
+}  // namespace elmm::conf

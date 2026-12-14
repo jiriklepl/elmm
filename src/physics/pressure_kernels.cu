@@ -2,16 +2,20 @@
 // FixPressureToReference) and generic ghost filling.
 
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
-#include "physics/reduce.cuh"
+#include "physics/state.hpp"
 
 namespace elmm {
 
 namespace {
 
-const dim3 kBlock3(32, 4, 2);
+constexpr dim3 kBlock3(32, 4, 2);
 dim3 grid3(int nx, int ny, int nz) {
-  return dim3(div_up(nx, kBlock3.x), div_up(ny, kBlock3.y), div_up(nz, kBlock3.z));
+  return {static_cast<unsigned>(div_up(nx, kBlock3.x)), static_cast<unsigned>(div_up(ny, kBlock3.y)),
+          static_cast<unsigned>(div_up(nz, kBlock3.z))};
 }
 
 __device__ __forceinline__ real stage_dt2(int stage, const StepState* st) {
@@ -70,7 +74,7 @@ __global__ void projection_kernel(GridParams gp, real* __restrict__ U, real* __r
   const Layout& L = gp.L;
   const real dt2 = stage_dt2(stage, st);
   const real p0 = phi[L(i, j, k)];
-  auto update = [&](real* f, int comp, const int* n, real A, real dphi) {
+  auto const update = [&](real* f, int comp, const int* n, real A, real dphi) {
     if (i > n[0] || j > n[1] || k > n[2]) return;
     const real v = f[L(i, j, k)] - A * dphi;
     if (velocity_ghosts) store_with_ghosts(f, L, gp.ghost_vel[comp], i, j, k, v);
@@ -91,8 +95,8 @@ __global__ void fill_velocity_ghosts_kernel(GridParams gp, real* __restrict__ U,
   const int ii = static_cast<int>(id % L.sj), jj = static_cast<int>((id / L.sj) % L.ext_y()),
             kk = static_cast<int>(id / L.sk);
   const int i = ii + 1 - L.g, j = jj + 1 - L.g, k = kk + 1 - L.g;
-  real* f[3] = {U, V, W};
   for (int c = 0; c < 3; ++c) {
+    real* const f = c == 0 ? U : (c == 1 ? V : W);
     const GhostSpec& gs = gp.ghost_vel[c];
     const bool interior = i >= 1 && i <= gs.ax[0].n && j >= 1 && j <= gs.ax[1].n && k >= 1 && k <= gs.ax[2].n;
     if (interior) continue;
@@ -102,7 +106,7 @@ __global__ void fill_velocity_ghosts_kernel(GridParams gp, real* __restrict__ U,
     const int sk = axis_source(gs.ax[2], k, sign);
     // indices beyond the component's ghost band (e.g. W(Wnz+3) only exists through allocation) are skipped
     if (si < 1 || si > gs.ax[0].n || sj < 1 || sj > gs.ax[1].n || sk < 1 || sk > gs.ax[2].n) continue;
-    f[c][id] = sign == 0 ? real(0) : sign * f[c][L(si, sj, sk)];
+    f[id] = sign == 0 ? real(0) : sign * f[L(si, sj, sk)];
   }
 }
 
@@ -163,20 +167,20 @@ __global__ void fill_scalar_kernel(real* f, long n, real v) {
 void launch_divergence(const GridParams& gp, CVel u, real* rhs, int stage, const StepState* st, cudaStream_t s,
                        const unsigned char* ib_faces) {
   divergence_kernel<<<grid3(gp.nx, gp.ny, gp.nz), kBlock3, 0, s>>>(gp, u.u, u.v, u.w, rhs, stage, st, ib_faces);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_projection(const GridParams& gp, Vel u, real* pr, const real* phi, int stage, bool velocity_ghosts,
                        const StepState* st, cudaStream_t s) {
   projection_kernel<<<grid3(gp.nx, gp.ny, gp.nz), kBlock3, 0, s>>>(gp, u.u, u.v, u.w, pr, phi, stage,
                                                                    velocity_ghosts, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_fill_velocity_ghosts(const GridParams& gp, Vel u, cudaStream_t s) {
   const int b = 256;
   fill_velocity_ghosts_kernel<<<div_up(gp.L.size, b), b, 0, s>>>(gp, u.u, u.v, u.w);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
   if (gp.inlet[0]) launch_replicate_ghosts(gp, u, nullptr, s);  // the ghost cells of the inlet
 }
 
@@ -184,7 +188,7 @@ void launch_replicate_ghosts(const GridParams& gp, Vel u, const StepState* st, c
   if (gp.inlet[0]) {
     const dim3 b(32, 8), g(div_up(gp.ny, b.x), div_up(gp.nz, b.y), 3);
     inlet_ghosts_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, st);
-    CUDA_CHECK_LAUNCH();
+    cuda_check_launch();
   }
   if (!(has_replicated_ghosts(gp.ghost_vel[0]) || has_replicated_ghosts(gp.ghost_vel[1]) ||
         has_replicated_ghosts(gp.ghost_vel[2])))
@@ -192,8 +196,8 @@ void launch_replicate_ghosts(const GridParams& gp, Vel u, const StepState* st, c
   const int ext[3] = {gp.L.ext_x(), gp.L.ext_y(), gp.L.ext_z()};
   for (int axis = 0; axis < 3; ++axis) {
     bool any = false;
-    for (int c = 0; c < 3; ++c) {
-      const AxisMap& m = gp.ghost_vel[c].ax[axis];
+    for (const auto & c : gp.ghost_vel) {
+      const AxisMap& m = c.ax[axis];
       any |= m.ghost > 1 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge);
     }
     if (!any) continue;
@@ -201,14 +205,14 @@ void launch_replicate_ghosts(const GridParams& gp, Vel u, const StepState* st, c
     const dim3 b(32, 8), g(div_up(ea, b.x), div_up(eb, b.y), 3);
     replicate_ghosts_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, gp.ghost_vel[0].ax[axis], gp.ghost_vel[1].ax[axis],
                                             gp.ghost_vel[2].ax[axis], axis, ea, eb, st);
-    CUDA_CHECK_LAUNCH();
+    cuda_check_launch();
   }
 }
 
 void launch_fill_scalar(real* f, long n, real value, cudaStream_t s) {
   const int b = 256;
   fill_scalar_kernel<<<div_up(n, b), b, 0, s>>>(f, n, value);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 }  // namespace elmm

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <climits>
 #include <stdexcept>
 
@@ -39,7 +40,7 @@ struct Layout {
     L.g = g;
     // Indices are 32-bit (cheaper in every kernel): the whole field, ghosts included, must
     // stay below 2^31 elements (about 1280^3 cells).
-    const long size = (long(nx) + 2 * g) * (long(ny) + 2 * g) * (long(nz) + 2 * g);
+    const long size = (long(nx) + 2L * g) * (long(ny) + 2L * g) * (long(nz) + 2L * g);
     if (size > long(INT_MAX))
       throw std::runtime_error("grid too large: 32-bit indices need fewer than 2^31 cells including the ghost layers");
     L.sj = nx + 2 * g;
@@ -50,9 +51,9 @@ struct Layout {
   }
 
   ELMM_HD int operator()(int i, int j, int k) const { return offset + i + j * sj + k * sk; }
-  ELMM_HD int ext_x() const { return nx + 2 * g; }
-  ELMM_HD int ext_y() const { return ny + 2 * g; }
-  ELMM_HD int ext_z() const { return nz + 2 * g; }
+  [[nodiscard]] ELMM_HD int ext_x() const { return nx + 2 * g; }
+  [[nodiscard]] ELMM_HD int ext_y() const { return ny + 2 * g; }
+  [[nodiscard]] ELMM_HD int ext_z() const { return nz + 2 * g; }
 };
 
 // ----------------------------------------------------------------------------
@@ -129,8 +130,8 @@ struct GhostSpec {
 ELMM_HD void store_with_ghosts(real* __restrict__ f, const Layout& L, const GhostSpec& gs, int i, int j,
                                int k, real v) {
   f[L(i, j, k)] = v;
-  int ii, jj, kk;
-  real si, sj, sk;
+  int ii = 0, jj = 0, kk = 0;
+  real si = 1, sj = 1, sk = 1;
   const bool hi = axis_image(gs.ax[0], i, ii, si);
   const bool hj = axis_image(gs.ax[1], j, jj, sj);
   const bool hk = axis_image(gs.ax[2], k, kk, sk);
@@ -149,8 +150,8 @@ ELMM_HD void store_with_ghosts(real* __restrict__ f, const Layout& L, const Ghos
 ELMM_HD void store_with_yz_ghosts(real* __restrict__ f, const Layout& L, const GhostSpec& gs, int i, int j, int k,
                                   real v) {
   f[L(i, j, k)] = v;
-  int jj, kk;
-  real sj, sk;
+  int jj = 0, kk = 0;
+  real sj = 1, sk = 1;
   const bool hj = axis_image(gs.ax[1], j, jj, sj), hk = axis_image(gs.ax[2], k, kk, sk);
   if (hj) f[L(i, jj, k)] = v * sj;
   if (hk) f[L(i, j, kk)] = v * sk;
@@ -160,9 +161,8 @@ ELMM_HD void store_with_yz_ghosts(real* __restrict__ f, const Layout& L, const G
 // True if some side of the field replicates its boundary value into all ghost
 // layers (free slip), which store_with_ghosts leaves to launch_replicate_ghosts.
 inline bool has_replicated_ghosts(const GhostSpec& gs) {
-  for (const AxisMap& m : gs.ax)
-    if (m.ghost > 1 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge)) return true;
-  return false;
+  return std::ranges::any_of(
+      gs.ax, [](const AxisMap& m) { return m.ghost > 1 && (m.lo == AxisRule::CopyEdge || m.hi == AxisRule::CopyEdge); });
 }
 
 // Gather form: interior source index of a (possibly ghost) index i along one

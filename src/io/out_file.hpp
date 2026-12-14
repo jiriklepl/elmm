@@ -6,11 +6,12 @@
 // write errors there), so the destructor throws when that fails, unless the scope is being
 // left by an exception already.
 
-#include <cstdarg>
 #include <cstdio>
 #include <exception>
+#include <format>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace elmm {
 
@@ -19,7 +20,8 @@ class OutFile {
   OutFile(const std::string& path, const char* mode) : path_(path), f_(std::fopen(path.c_str(), mode)) {
     if (!f_) throw std::runtime_error("cannot open " + path + " for writing");
   }
-  // NOLINTNEXTLINE(performance-noexcept-destructor): reports a failed close, see above
+  // reports a failed close, see above
+  // NOLINTNEXTLINE(performance-noexcept-destructor,bugprone-unsafe-to-allow-exceptions)
   ~OutFile() noexcept(false) {
     const bool closed = std::fclose(f_) == 0;
     if (!closed && std::uncaught_exceptions() == exceptions_at_open_) fail();
@@ -33,17 +35,12 @@ class OutFile {
     if (n > 0 && std::fwrite(p, 1, n, f_) != n) fail();
   }
   void write(const std::string& s) { write(s.data(), s.size()); }
-#if defined(__GNUC__)
-  __attribute__((format(printf, 2, 3)))
-#endif
-  void printf(const char* fmt, ...) {
-    std::va_list args;
-    va_start(args, fmt);
-    const int r = std::vfprintf(f_, fmt, args);
-    va_end(args);
-    if (r < 0) fail();
+  // std::format with a format string checked at compile time
+  template <class... Args>
+  void print(std::format_string<Args...> fmt, Args&&... args) {
+    write(std::format(fmt, std::forward<Args>(args)...));
   }
-  const std::string& path() const { return path_; }
+  [[nodiscard]] const std::string& path() const { return path_; }
 
  private:
   [[noreturn]] void fail() const { throw std::runtime_error("cannot write " + path_); }

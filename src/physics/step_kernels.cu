@@ -2,11 +2,17 @@
 // (outputs.f90 OutTStep) on the device. The time-step length itself is
 // computed in the fused stage-prologue kernel (step_device.cuh).
 
+#include <algorithm>
 #include <cfloat>
+#include <cmath>
 
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
 #include "physics/reduce.cuh"
+#include "physics/state.hpp"
 
 namespace elmm {
 
@@ -211,7 +217,7 @@ __global__ void frame_scalar_kernel(GridParams gp, const real* __restrict__ S, i
 
 void launch_begin_step(StepState* st, cudaStream_t s) {
   begin_step_kernel<<<1, 1, 0, s>>>(st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_end_step(const GridParams& gp, const real* pr, const WallModel& wm, StepState* st, TimeSeriesSample* ts,
@@ -220,7 +226,7 @@ void launch_end_step(const GridParams& gp, const real* pr, const WallModel& wm, 
   end_step_kernel<<<1, 1024, 0, s>>>(gp, pr, wm, st, ts, ts_capacity, frames, advance, og ? ob->wall_ustar : nullptr,
                                      og ? ob->ground : nullptr, og ? ob->n_ground : 0, og ? ob->ground_pr : nullptr,
                                      og ? ob->n_ground_pr : 0);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, const real* const scalars[2], Vel avg,
@@ -229,21 +235,21 @@ void launch_accumulate_averages(const GridParams& gp, CVel u, const real* pr, co
   const int g = std::min(div_up(gp.L.size, b), 4096);
   accumulate_averages_kernel<<<g, b, 0, s>>>(gp.L.size, u.u, u.v, u.w, pr, scalars[0], scalars[1], avg.u, avg.v,
                                              avg.w, pr_avg, scalar_avg[0], scalar_avg[1], st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_frames(const GridParams& gp, CVel u, const real* pr, const real* temperature, const real* moisture,
                    const FrameSet& frames, const StepState* st, cudaStream_t s) {
   if (frames.n == 0) return;
   frames_kernel<<<dim3(32, frames.n), 256, 0, s>>>(gp, u.u, u.v, u.w, pr, temperature, moisture, frames, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_frame_scalar(const GridParams& gp, const real* scalar, int l, const FrameSet& frames, const StepState* st,
                          cudaStream_t s) {
   if (frames.n == 0) return;
   frame_scalar_kernel<<<dim3(32, frames.n), 256, 0, s>>>(gp, scalar, l, frames, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 }  // namespace elmm

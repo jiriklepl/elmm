@@ -14,56 +14,57 @@
 
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
 #include "geometry/obstacles.hpp"
 #include "solver/simulation.hpp"
 
 int main(int argc, char** argv) {
-  cxxopts::Options options("elmm-gpu", "GPU reimplementation of the ELMM large-eddy simulation model");
-  // clang-format off
-  options.add_options()
-    ("c,case", "case directory with ELMM *.conf files", cxxopts::value<std::string>()->default_value("."))
-    ("o,output", "output directory (default: <case>/output/)", cxxopts::value<std::string>())
-    ("b,batch", "time steps per host synchronisation", cxxopts::value<int>()->default_value("64"))
-    ("max-steps", "override the maximum number of time steps", cxxopts::value<long>())
-    ("end-time", "override the end time", cxxopts::value<double>())
-    ("rng-threads", "emulate the random streams of an ELMM run with this many OpenMP threads",
-       cxxopts::value<int>()->default_value("1"))
-    ("stg-dt", "time step of the initial turbulence generator: 'aliased' (ELMM/gfortran) or 'dtmin'",
-       cxxopts::value<std::string>()->default_value("aliased"))
-    ("no-graphs", "launch kernels individually instead of CUDA graphs")
-    ("no-output", "do not write output files")
-    ("profile", "time every kernel on the device and print a table (slows the time loop down)")
-    ("dump-obstacles", "debugging: write the immersed-boundary stencils and wall-model points to FILE and exit",
-       cxxopts::value<std::string>())
-    ("q,quiet", "do not print per-step lines")
-    ("d,device", "CUDA device index", cxxopts::value<int>()->default_value("0"))
-    ("h,help", "print help");
-  // clang-format on
-
   try {
-    auto args = options.parse(argc, argv);
-    if (args.count("help")) {
+    cxxopts::Options options("elmm-gpu", "GPU reimplementation of the ELMM large-eddy simulation model");
+    // clang-format off
+    options.add_options()
+      ("c,case", "case directory with ELMM *.conf files", cxxopts::value<std::string>()->default_value("."))
+      ("o,output", "output directory (default: <case>/output/)", cxxopts::value<std::string>())
+      ("b,batch", "time steps per host synchronisation", cxxopts::value<int>()->default_value("64"))
+      ("max-steps", "override the maximum number of time steps", cxxopts::value<long>())
+      ("end-time", "override the end time", cxxopts::value<double>())
+      ("rng-threads", "emulate the random streams of an ELMM run with this many OpenMP threads",
+         cxxopts::value<int>()->default_value("1"))
+      ("stg-dt", "time step of the initial turbulence generator: 'aliased' (ELMM/gfortran) or 'dtmin'",
+         cxxopts::value<std::string>()->default_value("aliased"))
+      ("no-graphs", "launch kernels individually instead of CUDA graphs")
+      ("no-output", "do not write output files")
+      ("profile", "time every kernel on the device and print a table (slows the time loop down)")
+      ("dump-obstacles", "debugging: write the immersed-boundary stencils and wall-model points to FILE and exit",
+         cxxopts::value<std::string>())
+      ("q,quiet", "do not print per-step lines")
+      ("d,device", "CUDA device index", cxxopts::value<int>()->default_value("0"))
+      ("h,help", "print help");
+    // clang-format on
+
+    auto const args = options.parse(argc, argv);
+    if (args.contains("help")) {
       std::puts(options.help().c_str());
       return 0;
     }
-    CUDA_CHECK(cudaSetDevice(args["device"].as<int>()));
+    elmm::cuda_check(cudaSetDevice(args["device"].as<int>()));
     {
       cudaDeviceProp prop{};
-      CUDA_CHECK(cudaGetDeviceProperties(&prop, args["device"].as<int>()));
+      elmm::cuda_check(cudaGetDeviceProperties(&prop, args["device"].as<int>()));
       std::printf(" Device: %s (sm_%d%d, %d SMs)\n", prop.name, prop.major, prop.minor, prop.multiProcessorCount);
     }
 
     const std::string case_dir = args["case"].as<std::string>();
     elmm::RunOptions opt;
-    opt.output_dir = args.count("output") ? args["output"].as<std::string>()
+    opt.output_dir = args.contains("output") ? args["output"].as<std::string>()
                                           : (std::filesystem::path(case_dir) / "output").string() + "/";
     opt.batch = args["batch"].as<int>();
     if (opt.batch < 1) throw std::runtime_error("--batch must be at least 1");
-    if (args.count("max-steps")) {
+    if (args.contains("max-steps")) {
       opt.max_steps = args["max-steps"].as<long>();
       if (opt.max_steps < 0) throw std::runtime_error("--max-steps must not be negative");
     }
-    if (args.count("end-time")) {
+    if (args.contains("end-time")) {
       opt.end_time = args["end-time"].as<double>();
       if (!std::isfinite(opt.end_time) || opt.end_time < 0)
         throw std::runtime_error("--end-time must be a non-negative number");
@@ -73,16 +74,16 @@ int main(int argc, char** argv) {
     const std::string stg_dt = args["stg-dt"].as<std::string>();
     if (stg_dt != "aliased" && stg_dt != "dtmin") throw std::runtime_error("--stg-dt must be 'aliased' or 'dtmin'");
     opt.stg_dt_aliased = stg_dt == "aliased";
-    opt.use_graphs = !args.count("no-graphs");
-    opt.write_outputs = !args.count("no-output");
-    opt.profile = args.count("profile") > 0;
-    opt.quiet = args.count("quiet") > 0;
+    opt.use_graphs = !args.contains("no-graphs");
+    opt.write_outputs = !args.contains("no-output");
+    opt.profile = args.contains("profile");
+    opt.quiet = args.contains("quiet");
 
     std::printf(" Reading parameters...\n");
     const elmm::Config cfg = elmm::Config::load(case_dir);
     cfg.print_summary();
 
-    if (args.count("dump-obstacles")) {
+    if (args.contains("dump-obstacles")) {
       const elmm::HostGrid grid = elmm::HostGrid::make(cfg);
       elmm::dump_obstacles(elmm::build_obstacles(cfg, grid), args["dump-obstacles"].as<std::string>());
       return 0;
@@ -103,6 +104,9 @@ int main(int argc, char** argv) {
     return s.status == 3 ? 2 : 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "Error: %s\n", e.what());
+    return 1;
+  } catch (...) {
+    std::fprintf(stderr, "Error: unknown exception\n");
     return 1;
   }
 }

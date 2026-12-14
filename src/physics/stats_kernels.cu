@@ -5,11 +5,17 @@
 // of the scalars (scalsum_time).
 
 #include <algorithm>
+#include <cstddef>
+#include <vector>
 
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kappa.hpp"
 #include "physics/kernels.hpp"
 #include "physics/reduce.cuh"
+#include "physics/state.hpp"
 #include "physics/stencil.cuh"
 
 namespace elmm {
@@ -101,15 +107,15 @@ __global__ void scalar_fluxes_kernel(GridParams gp, const real* __restrict__ U, 
   const Acc s(S, L, i, j, k), d(tdiff, L, i, j, k);
   const int id = L(i, j, k);
   if (i <= gp.Un[0] && j <= gp.Un[1] && k <= gp.Un[2]) {
-    real x = fu[id] + kappa_flux(w * U[id], s(i - 1, j, k), s(i, j, k), s(i + 1, j, k), s(i + 2, j, k));
+    real const x = fu[id] + kappa_flux(w * U[id], s(i - 1, j, k), s(i, j, k), s(i + 1, j, k), s(i + 2, j, k));
     fu[id] = x + w * (d(i + 1, j, k) + d(i, j, k)) * (s(i + 1, j, k) - s(i, j, k)) * (real(1) / (real(2) * gp.dx));
   }
   if (i <= gp.Vn[0] && j <= gp.Vn[1] && k <= gp.Vn[2]) {
-    real x = fv[id] + kappa_flux(w * V[id], s(i, j - 1, k), s(i, j, k), s(i, j + 1, k), s(i, j + 2, k));
+    real const x = fv[id] + kappa_flux(w * V[id], s(i, j - 1, k), s(i, j, k), s(i, j + 1, k), s(i, j + 2, k));
     fv[id] = x + w * (d(i, j + 1, k) + d(i, j, k)) * (s(i, j + 1, k) - s(i, j, k)) * (real(1) / (real(2) * gp.dy));
   }
   if (i <= gp.Wn[0] && j <= gp.Wn[1] && k <= gp.Wn[2]) {
-    real x = fw[id] + kappa_flux(w * W[id], s(i, j, k - 1), s(i, j, k), s(i, j, k + 1), s(i, j, k + 2));
+    real const x = fw[id] + kappa_flux(w * W[id], s(i, j, k - 1), s(i, j, k), s(i, j, k + 1), s(i, j, k + 2));
     fw[id] = x + w * (d(i, j, k + 1) + d(i, j, k)) * (s(i, j, k + 1) - s(i, j, k)) * (real(1) / (real(2) * gp.dz));
   }
 }
@@ -136,7 +142,7 @@ __global__ void scalar_sum_final_kernel(const real* __restrict__ partial, int n_
   const int c = blockIdx.x;
   real acc = threadIdx.x < kScalarSumBlocks ? partial[c * kScalarSumBlocks + threadIdx.x] : real(0);
   acc = block_reduce_sum(acc);
-  if (threadIdx.x == 0) ring[long((st->ts_count - 1) % ts_capacity) * n_scalars + c] = acc;
+  if (threadIdx.x == 0) ring[((st->ts_count - 1) % ts_capacity) * n_scalars + c] = acc;
 }
 
 }  // namespace
@@ -146,10 +152,10 @@ void launch_accumulate_stresses(const GridParams& gp, CVel u, const real* nu, re
   const int b = 256;
   const int g = std::min(div_up(gp.L.size, b), 4096);
   moments_kernel<<<g, b, 0, s>>>(gp.L.size, u.u, u.v, u.w, ss.uu, ss.vv, ss.ww, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
   const dim3 bc(32, 8), gc(div_up(gp.nx, bc.x), div_up(gp.ny, bc.y), gp.nz);
   stresses_kernel<<<gc, bc, 0, s>>>(gp, u.u, u.v, u.w, nu, nu_mol, ss, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_accumulate_scalar_stats(const GridParams& gp, CVel u, const real* tdiff, const ScalarStats& sc,
@@ -158,12 +164,12 @@ void launch_accumulate_scalar_stats(const GridParams& gp, CVel u, const real* td
     const int b = 256;
     const int g = std::min(div_up(gp.L.size, b), 4096);
     scalar_moments_kernel<<<g, b, 0, s>>>(gp.L.size, sc.s, sc.avg, sc.var, st);
-    CUDA_CHECK_LAUNCH();
+    cuda_check_launch();
   }
   if (sc.fl[0]) {
     const dim3 b(32, 8), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), gp.nz);
     scalar_fluxes_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, tdiff, sc.s, sc.fl[0], sc.fl[1], sc.fl[2], st);
-    CUDA_CHECK_LAUNCH();
+    cuda_check_launch();
   }
 }
 
@@ -173,11 +179,11 @@ void launch_scalar_sums(const GridParams& gp, const std::vector<const real*>& sc
   if (n == 0) return;
   for (int c = 0; c < n; ++c) {
     scalar_sum_partial_kernel<<<kScalarSumBlocks, 256, 0, s>>>(gp, scalars[std::size_t(c)],
-                                                               partial + c * kScalarSumBlocks, st);
-    CUDA_CHECK_LAUNCH();
+                                                               partial + std::ptrdiff_t(c) * kScalarSumBlocks, st);
+    cuda_check_launch();
   }
   scalar_sum_final_kernel<<<n, 128, 0, s>>>(partial, n, ring, ts_capacity, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 }  // namespace elmm

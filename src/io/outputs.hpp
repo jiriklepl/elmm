@@ -61,7 +61,7 @@ class OutputWriter {
   void init_time_series() const;
   void append_time_series(const std::vector<TimeSeriesSample>& samples) const;
 
-  int frame_index(int domain) const { return frame_index_[domain]; }
+  [[nodiscard]] int frame_index(int domain) const { return frame_index_[domain]; }
   // fluxes of the bottom wall-model points (GroundTFlux, GroundMFlux)
   void set_ground_fluxes(real tflux, real mflux) {
     ground_tflux_ = tflux;
@@ -72,22 +72,22 @@ class OutputWriter {
     ptype_.L = &g_.p.L;
     ptype_.v.assign(prtype.begin(), prtype.end());
   }
-  bool tflux_series() const;
-  bool mflux_series() const;
-  int frame_plane_size(int domain) const;
-  int frame_scalars(int domain) const;  // passive-scalar planes: one each, or one for their sum
+  [[nodiscard]] bool tflux_series() const;
+  [[nodiscard]] bool mflux_series() const;
+  [[nodiscard]] int frame_plane_size(int domain) const;
+  [[nodiscard]] int frame_scalars(int domain) const;  // passive-scalar planes: one each, or one for their sum
 
  private:
   struct CellBlock {
-    const char* name;
-    const HostField* f;  // nullptr: all zeros (ptype)
+    const char* name = nullptr;
+    const HostField* f = nullptr;  // nullptr: all zeros (ptype)
     int axis = -1;       // 0..2: staggered along this axis, written as (f(i) + f(i - e_axis)) / 2
   };
   // `after` are written after the velocity vectors
   void write_cell_vtk(const std::string& path, const std::vector<CellBlock>& scalars, const HostField* U,
                       const HostField* V, const HostField* W, const std::vector<CellBlock>& after = {}) const;
-  bool frame_temperature(int domain) const;
-  bool frame_moisture(int domain) const;
+  [[nodiscard]] bool frame_temperature(int domain) const;
+  [[nodiscard]] bool frame_moisture(int domain) const;
   void write_staggered(const std::string& path, const char* name, int comp, const HostField& F) const;
 
   const Config& c_;
@@ -96,7 +96,7 @@ class OutputWriter {
   std::vector<int> frame_index_;
   real ground_tflux_ = 0, ground_mflux_ = 0;
   HostField ptype_;  // empty: all cells are fluid
-  const HostField* ptype() const { return ptype_.v.empty() ? nullptr : &ptype_; }
+  [[nodiscard]] const HostField* ptype() const { return ptype_.v.empty() ? nullptr : &ptype_; }
 };
 
 }  // namespace elmm

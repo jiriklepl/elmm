@@ -40,30 +40,35 @@ class StepProfiler;
 
 class Simulation {
  public:
-  Simulation(const Config& c, const RunOptions& o);
+  Simulation(Config c, RunOptions o);
   ~Simulation();
+  // owns device memory, CUDA graphs and a stream
+  Simulation(const Simulation&) = delete;
+  Simulation& operator=(const Simulation&) = delete;
+  Simulation(Simulation&&) = delete;
+  Simulation& operator=(Simulation&&) = delete;
 
   void initialize();  // initial conditions + t=start outputs
   void run();         // time integration with batched graph launches
   void print_profile() const;  // per-kernel device times (with RunOptions::profile)
   void finalize();    // final output files
-  const RunStats& stats() const { return stats_; }
+  [[nodiscard]] const RunStats& stats() const { return stats_; }
 
   // ---- access for tests / tools ----
-  const HostGrid& grid() const { return grid_; }
-  HostField download_u(int comp) const;  // current velocity component
-  HostField download_scalar(int kind) const;  // current temperature (0), moisture (1), passive scalar l (2 + l)
-  StepState state() const;
-  const std::vector<TimeSeriesSample>& series() const { return series_; }
+  [[nodiscard]] const HostGrid& grid() const { return grid_; }
+  [[nodiscard]] HostField download_u(int comp) const;  // current velocity component
+  [[nodiscard]] HostField download_scalar(int kind) const;  // current temperature (0), moisture (1), passive scalar l (2 + l)
+  [[nodiscard]] StepState state() const;
+  [[nodiscard]] const std::vector<TimeSeriesSample>& series() const { return series_; }
   // scalsum_time samples not yet written: [sample][passive scalar]
-  const std::vector<real>& scalar_sums() const { return scalsum_series_; }
+  [[nodiscard]] const std::vector<real>& scalar_sums() const { return scalsum_series_; }
 
  private:
-  Vel vel(int buffer) const { return {u_[buffer][0].get(), u_[buffer][1].get(), u_[buffer][2].get()}; }
-  Vel tmp3(const DeviceBuffer<real> (&b)[3]) const { return {b[0].get(), b[1].get(), b[2].get()}; }
+  [[nodiscard]] Vel vel(int buffer) const { return {.u=u_[buffer][0].get(), .v=u_[buffer][1].get(), .w=u_[buffer][2].get()}; }
+  [[nodiscard]] static Vel tmp3(const DeviceBuffer<real> (&b)[3]) { return {.u=b[0].get(), .v=b[1].get(), .w=b[2].get()}; }
   // Scalar field of kind `kind` (see scalar_kind_) in ping-pong buffer `buffer`, or nullptr.
-  real* scalar(int buffer, int kind) const;
-  ScalarFields scalars(int in_buffer) const;
+  [[nodiscard]] real* scalar(int buffer, int kind) const;
+  [[nodiscard]] ScalarFields scalars(int in_buffer) const;
   void setup_scalars();
   void allocate();
   void initial_conditions();
@@ -72,7 +77,7 @@ class Simulation {
   void launch_batch(int n);
   void drain(bool print);
   void upload_state();
-  HostField download(const DeviceBuffer<real>& b) const;
+  [[nodiscard]] HostField download(const DeviceBuffer<real>& b) const;
 
   Config cfg_;
   RunOptions opt_;
@@ -107,7 +112,7 @@ class Simulation {
   bool tdiff_dynamic_ = false;        // ComputeTDiff every stage (with buoyancy); frozen otherwise
   ScalarFields sf_{};                 // sides, diffusivity; field pointers set per stage
   DeviceBuffer<real> pr_grad_prof_[2];  // pressure-gradient profiles in x and y (per level)
-  bool passive(int c) const { return scalar_kind_[std::size_t(c)] >= 2; }
+  [[nodiscard]] bool passive(int c) const { return scalar_kind_[std::size_t(c)] >= 2; }
   bool scalar_stats_ = false;  // passive-scalar statistics read the ghost cells at the step end
 
   // ---- obstacles (immersed boundaries) and general wall-model points ----

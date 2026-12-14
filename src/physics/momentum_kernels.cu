@@ -6,13 +6,17 @@
 // Each kernel mirrors the arithmetic of the corresponding ELMM routine (named in
 // the comments) so that results agree with the Fortran reference to rounding.
 
-#include <cfloat>
+#include <cmath>
 #include <stdexcept>
 
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/advection.cuh"
 #include "physics/kernels.hpp"
 #include "physics/sgs.cuh"
+#include "physics/state.hpp"
 #include "physics/stencil.cuh"
 #include "physics/step_device.cuh"
 #include "physics/wall_functions.cuh"
@@ -74,8 +78,7 @@ __device__ void wall_model_point(const GridParams& gp, const PhysicsParams& pp, 
 // points (i, k), k = k0, k0 + dk, ...: the wall-tangential velocity has the x
 // and z components; V (wall normal) gets u* but no flux.
 __device__ void wall_model_y(const GridParams& gp, const PhysicsParams& pp, const real* __restrict__ U,
-                             const real* __restrict__ V, const real* __restrict__ W, const WallModel& wm, int i,
-                             int k0, int dk) {
+                             const real* __restrict__ W, const WallModel& wm, int i, int k0, int dk) {
   if (i > gp.nx) return;
   const Layout& L = gp.L;
   const real rdy = real(1) / gp.dy;
@@ -154,7 +157,7 @@ __global__ void stage_prologue_kernel(GridParams gp, PhysicsParams pp, const rea
   if (roles & kRoleWallModel) {
     if (z == 0) {
       wall_model_point(gp, pp, U, V, wm, i, j, (roles & kRoleScalarWall) != 0);
-      if (gp.wm_south || gp.wm_north) wall_model_y(gp, pp, U, V, W, wm, i, j, gridDim.y * blockDim.y);
+      if (gp.wm_south || gp.wm_north) wall_model_y(gp, pp, U, W, wm, i, j, gridDim.y * blockDim.y);
       return;
     }
     z -= 1;
@@ -257,6 +260,8 @@ __global__ void filter_xy_kernel(GridParams gp, const real* __restrict__ AU, con
   const int i = i0 + tx, j = j0 + ty;
   if (i > n[0] || j > n[1]) return;
   const int c = ty + FH;
+  // c - 3 >= 0 and c + 3 < FY + 2 FH, as the block has FY rows
+  // NOLINTNEXTLINE(clang-analyzer-security.ArrayBound): the analyzer does not know blockDim.y == FY
   F[L(i, j, k)] = filt7(xf[c - 3][tx], xf[c - 1][tx], xf[c][tx], xf[c + 1][tx], xf[c + 3][tx]);
 }
 
@@ -307,16 +312,14 @@ __device__ __forceinline__ void momentum_point(const GridParams& gp, const Physi
   const Acc NU(nu, L, i, j, k), FF(F, L, i, j, k), PR(p.pr, L, i, j, k);
 
   // advection term, z pass of the explicit filter (x and y passes already applied)
-  real T;
-  if (pp.filter) {
+  real T = [&] {
+    if (!pp.filter) return p.adv[C][id];
     const real* __restrict__ Fxy = p.advf[C];
     const real* __restrict__ A = p.adv[C];
     const Acc FX(Fxy, L, i, j, k), AA(A, L, i, j, k);
-    auto src = [&](int kk) { return (kk >= 1 && kk <= n[2]) ? FX(i, j, kk) : AA(i, j, kk); };
-    T = filt7(src(k - 3), src(k - 1), src(k), src(k + 1), src(k + 3));
-  } else {
-    T = p.adv[C][id];
-  }
+    const auto src = [&](int kk) { return (kk >= 1 && kk <= n[2]) ? FX(i, j, kk) : AA(i, j, kk); };
+    return filt7(src(k - 3), src(k - 1), src(k), src(k + 1), src(k + 3));
+  }();
   if (C == 0 && pp.coriolis != 0) {
     const Acc V(p.u[1], L, i, j, k);
     T = T + pp.coriolis * (V(i, j - 1, k) + V(i + 1, j - 1, k) + V(i, j, k) + V(i + 1, j, k)) / real(4);
@@ -342,15 +345,9 @@ __device__ __forceinline__ void momentum_point(const GridParams& gp, const Physi
   }
 
   // general wall-model points of this point: bit d of `wmask` for direction d
-  int wmask = 0;
-  WallRec wrec;
-  if constexpr (OB) {
-    const int r = p.wall_map[C][id];
-    if (r >= 0) {
-      wrec = p.wall_rec[r];
-      wmask = wrec.mask;
-    }
-  }
+  const int rec = OB ? p.wall_map[C][id] : -1;  // folded away without obstacles
+  const WallRec wrec = rec >= 0 ? p.wall_rec[rec] : WallRec{};
+  const int wmask = rec >= 0 ? wrec.mask : 0;
 
   // diffusion (MomentumDiffusion_nobranch_2ord); the viscosity is interpolated
   // to the faces of the staggered control volume of component C
@@ -523,21 +520,21 @@ void launch_stage_prologue(const GridParams& gp, const PhysicsParams& pp, CVel u
     case 6: prologue_adv<6>(g, b, s, gp, pp, u, adv, nu, tdiff, wm, roles, st); break;
     default: throw std::runtime_error("unsupported subgrid model");
   }
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_filter_xy(const GridParams& gp, CVel adv, Vel filtered, const StepState* st, cudaStream_t s) {
   const dim3 grid(div_up(gp.nx, FX), div_up(gp.ny, FY), 3 * gp.nz);
   filter_xy_kernel<<<grid, dim3(FX, FY), 0, s>>>(gp, adv.u, adv.v, adv.w, filtered.u, filtered.v, filtered.w, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const MomentumArgs& a, int stage,
                      const StepState* st, cudaStream_t s) {
-  MomentumPtrs p{{a.u.u, a.u.v, a.u.w},          a.temperature, a.moisture, {a.adv.u, a.adv.v, a.adv.w},
-                 {a.adv_xy.u, a.adv_xy.v, a.adv_xy.w}, a.nu, a.pr, a.wm.flux, a.wm.flux_y, a.wm.nxz,
-                 {nullptr, nullptr, nullptr}, nullptr, nullptr,
-                 {a.tend.u, a.tend.v, a.tend.w},   {a.u_new.u, a.u_new.v, a.u_new.w}};
+  MomentumPtrs p{.u={a.u.u, a.u.v, a.u.w},          .temperature=a.temperature, .moisture=a.moisture, .adv={a.adv.u, a.adv.v, a.adv.w},
+                 .advf={a.adv_xy.u, a.adv_xy.v, a.adv_xy.w}, .nu=a.nu, .pr=a.pr, .wm_flux=a.wm.flux, .wm_flux_y=a.wm.flux_y, .nxz=a.wm.nxz,
+                 .wall_map={nullptr, nullptr, nullptr}, .wall_rec=nullptr, .wall_flux=nullptr,
+                 .tend={a.tend.u, a.tend.v, a.tend.w},   .out={a.u_new.u, a.u_new.v, a.u_new.w}};
   const bool ob = a.ob && a.ob->enabled;
   if (ob) {
     for (int c = 0; c < 3; ++c) p.wall_map[c] = a.ob->wall_map[c];
@@ -546,7 +543,7 @@ void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const Moment
   }
   const dim3 b(32, 8, 1), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), 3 * gp.nz);
   const bool prof = pp.pr_grad_profile_x || pp.pr_grad_profile_y;
-  auto launch = [&](auto kernel) { kernel<<<g, b, 0, s>>>(gp, pp, p, stage, st, a.wm.nxy); };
+  auto const launch = [&](auto kernel) { kernel<<<g, b, 0, s>>>(gp, pp, p, stage, st, a.wm.nxy); };
   if (ob) {  // obstacles or general walls: all wall-model points are general ones
     switch (pp.buoyancy * 2 + int(prof)) {
       case 0: launch(momentum_kernel<0, false, false, true>); break;
@@ -570,7 +567,7 @@ void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const Moment
       default: launch(momentum_kernel<2, true, false, false>); break;
     }
   }
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 }  // namespace elmm

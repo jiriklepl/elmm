@@ -2,18 +2,25 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
+#include "config/config.hpp"
+#include "core/grid.hpp"
+#include "core/precision.hpp"
+#include "init/rng.hpp"
+#include <vector>
 
 namespace elmm {
 
 namespace {
-const real PI = std::acos(real(-1));
+constexpr real PI = std::numbers::pi_v<real>;
 }
 
 real Array2::maxval() const {
   real m = -std::numeric_limits<real>::max();
-  for (real x : v) m = std::max(m, x);
+  for (real const x : v) m = std::max(m, x);
   return m;
 }
 
@@ -63,7 +70,7 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
   Uavg_ = Array2(-2, n_comp_y_[0] + 3, -2, n_comp_z_[0] + 3, real(0));
   Vavg_ = Array2(-2, n_comp_y_[1] + 3, -2, n_comp_z_[1] + 3, real(0));
   Wavg_ = Array2(-2, n_comp_y_[2] + 3, -2, n_comp_z_[2] + 3, real(0));
-  auto set_u_level = [&](int k, real u) {
+  auto const set_u_level = [&](int k, real u) {
     for (int j = Uavg_.lo1; j <= Uavg_.hi1(); ++j) Uavg_(j, k) = u;
   };
   bool fix_direction = false;
@@ -143,7 +150,7 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
           throw std::runtime_error("STG: the mean inlet profile is not finite; check U_ref, z0 and z_ref");
 
   // ---- filter sizes ----
-  auto nint = [](real x) { return static_cast<int>(std::lround(x)); };
+  auto const nint = [](real x) { return static_cast<int>(std::lround(x)); };
   const int filtny = std::min(std::max(nint(s.L_y / p.dy), 1), int(std::ceil(real(1) * real(p.ny) / real(3))));
   const int filtnz = std::min(std::max(nint(s.L_z / p.dz), 1), int(std::ceil(real(1) * real(p.nz) / real(3))));
   bigNy_ = 2 * filtny;
@@ -189,9 +196,9 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
   for (int k = 1; k <= n_comp_z_[0]; ++k)
     for (int j = 1; j <= n_comp_y_[0]; ++j) compat_ += Uavg_(j, k);
 
-  Uin = Array2(-2, n_comp_y_[0] + 3, -2, n_comp_z_[0] + 3, real(0));
-  Vin = Array2(-2, n_comp_y_[1] + 3, -2, n_comp_z_[1] + 3, real(0));
-  Win = Array2(-2, n_comp_y_[2] + 3, -2, n_comp_z_[2] + 3, real(0));
+  uin_ = Array2(-2, n_comp_y_[0] + 3, -2, n_comp_z_[0] + 3, real(0));
+  vin_ = Array2(-2, n_comp_y_[1] + 3, -2, n_comp_z_[1] + 3, real(0));
+  win_ = Array2(-2, n_comp_y_[2] + 3, -2, n_comp_z_[2] + 3, real(0));
 }
 
 void SyntheticTurbulenceGenerator::fill_random(int slot) {
@@ -200,7 +207,7 @@ void SyntheticTurbulenceGenerator::fill_random(int slot) {
   const long nj = jup_ - jlo_ + 1, nk = kup_ - klo_ + 1, n = nj * nk;
   const int nt = static_cast<int>(streams_.size());
   for (int t = 0; t < nt; ++t) {
-    long b, e;
+    long b = 0, e = 0;
     rng::static_chunk(n, nt, t, b, e);
     for (long it = b; it < e; ++it) {
       const int k = klo_ + static_cast<int>(it / nj);
@@ -231,7 +238,7 @@ void SyntheticTurbulenceGenerator::periodic_copy() {
 }
 
 void SyntheticTurbulenceGenerator::filter(int slot) {
-  const std::size_t bw = static_cast<std::size_t>(2 * bigNy_ + 1);
+  const std::size_t bw = 2 * static_cast<std::size_t>(bigNy_) + 1;
   for (int c = 0; c < 3; ++c)
     for (int k = 1; k <= nz_; ++k)
       for (int j = 1; j <= ny_; ++j) {
@@ -324,34 +331,34 @@ void SyntheticTurbulenceGenerator::step(real dt) {
   filter(1);
   const real decay = std::exp(-PI * dt / (real(2) * T_lag_));
   const real mix = std::sqrt(real(1) - std::exp(-PI * dt / T_lag_));
-  for (int c = 0; c < 3; ++c) {
-    auto& p1 = Psi_[c][0];
-    const auto& p2 = Psi_[c][1];
-    for (std::size_t i = 0; i < p1.size(); ++i) p1[i] = p1[i] * decay;
+  for (auto & c : Psi_) {
+    auto& p1 = c[0];
+    const auto& p2 = c[1];
+    for (real& i : p1) i = i * decay;
     for (std::size_t i = 0; i < p1.size(); ++i) p1[i] = p1[i] + p2[i] * mix;
   }
-  std::fill(Uin.v.begin(), Uin.v.end(), real(0));
-  std::fill(Vin.v.begin(), Vin.v.end(), real(0));
-  std::fill(Win.v.begin(), Win.v.end(), real(0));
+  std::ranges::fill(uin_.v, real(0));
+  std::ranges::fill(vin_.v, real(0));
+  std::ranges::fill(win_.v, real(0));
   for (int k = 1; k <= nz_; ++k)
     for (int j = 1; j <= ny_; ++j) {
       const real Ui = Psi(0, 0, j, k), Vi = Psi(1, 0, j, k), Wi = Psi(2, 0, j, k);
-      Uin(j, k) = Uavg_(j, k) + tt_[0][k] * Ui;
-      Vin(j, k) = Vavg_(j, k) + tt_[1][k] * Ui + tt_[2][k] * Vi;
-      Win(j, k) = Wavg_(j, k) + tt_[3][k] * Ui + tt_[4][k] * Vi + tt_[5][k] * Wi;
+      uin_(j, k) = Uavg_(j, k) + tt_[0][k] * Ui;
+      vin_(j, k) = Vavg_(j, k) + tt_[1][k] * Ui + tt_[2][k] * Vi;
+      win_(j, k) = Wavg_(j, k) + tt_[3][k] * Ui + tt_[4][k] * Vi + tt_[5][k] * Wi;
     }
   real psum = 0;
   for (int k = 1; k <= n_comp_z_[0]; ++k)
-    for (int j = 1; j <= n_comp_y_[0]; ++j) psum += Uin(j, k);
+    for (int j = 1; j <= n_comp_y_[0]; ++j) psum += uin_(j, k);
   // NOTE: ELMM *adds* (sum - compat)/N, which doubles rather than removes the
   // deviation of the inlet flux; reproduced as is (only affects the initial field).
   psum = psum - compat_;
   psum = psum / real(n_comp_y_[0] * n_comp_z_[0]);
-  for (auto& x : Uin.v) x = x + psum;
+  for (auto& x : uin_.v) x = x + psum;
 
-  bound_inlet(1, Uin);
-  bound_inlet(2, Vin);
-  bound_inlet(3, Win);
+  bound_inlet(1, uin_);
+  bound_inlet(2, vin_);
+  bound_inlet(3, win_);
 
   fill_random(1);
   periodic_copy();
@@ -368,7 +375,7 @@ SyntheticTurbulenceGenerator::State SyntheticTurbulenceGenerator::state() const 
   st.compat = compat_;
   st.t_lag = T_lag_;
   const std::size_t np = static_cast<std::size_t>(ny_) * nz_;
-  for (int c = 0; c < 3; ++c) st.psi.insert(st.psi.end(), Psi_[c][0].begin(), Psi_[c][0].end());
+  for (const auto & c : Psi_) st.psi.insert(st.psi.end(), c[0].begin(), c[0].end());
   st.avg.resize(3 * np);
   st.tt.resize(6 * static_cast<std::size_t>(nz_));
   for (int k = 1; k <= nz_; ++k) {
@@ -385,7 +392,7 @@ SyntheticTurbulenceGenerator::State SyntheticTurbulenceGenerator::state() const 
 }
 
 void SyntheticTurbulenceGenerator::next_random(real* dst) {
-  for (int c = 0; c < 3; ++c) dst = std::copy(R_[c][1].begin(), R_[c][1].end(), dst);
+  for (const auto& comp : R_) dst = std::ranges::copy(comp[1], dst).out;
   fill_random(1);
   periodic_copy();
 }

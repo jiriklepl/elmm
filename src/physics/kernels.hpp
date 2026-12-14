@@ -14,17 +14,18 @@
 namespace elmm {
 
 struct Vel {
-  real* u;
-  real* v;
-  real* w;
+  real* u = nullptr;
+  real* v = nullptr;
+  real* w = nullptr;
 };
 struct CVel {
-  const real* u;
-  const real* v;
-  const real* w;
+  const real* u = nullptr;
+  const real* v = nullptr;
+  const real* w = nullptr;
   CVel() = default;
   CVel(const real* a, const real* b, const real* c) : u(a), v(b), w(c) {}
-  CVel(const Vel& x) : u(x.u), v(x.v), w(x.w) {}  // NOLINT(implicit)
+  // the conversion of a mutable view to a read-only one, like T* to const T*
+  CVel(const Vel& x) : u(x.u), v(x.v), w(x.w) {}  // NOLINT(google-explicit-constructor,*-explicit-constructor)
 };
 
 struct PhysicsParams {
@@ -67,9 +68,9 @@ struct PhysicsParams {
 // ustar_y: 0 = U south, 1 = U north, 2 = V south, 3 = V north, 4 = W south, 5 = W north;
 // flux_y:  the same for U and W (V's wall flux is zero).
 struct WallModel {
-  real* ustar;
-  real* flux;
-  int nxy;
+  real* ustar = nullptr;
+  real* flux = nullptr;
+  int nxy = 0;
   real* ustar_y = nullptr;
   real* flux_y = nullptr;
   int nxz = 0;
@@ -258,8 +259,8 @@ struct MomentumArgs {
   const real* moisture = nullptr;
   CVel adv;        // advection tendency (with ghosts, for the z-filter halo)
   CVel adv_xy;     // xy-filtered advection tendency (interior)
-  const real* nu;  // viscosity (with 1 ghost layer)
-  const real* pr;  // pressure
+  const real* nu = nullptr;  // viscosity (with 1 ghost layer)
+  const real* pr = nullptr;  // pressure
   WallModel wm;
   const ObstacleDev* ob = nullptr;  // general wall-model points (obstacles), or nullptr
   Vel tend;        // in: tendency of the previous stage, out: tendency of this stage
@@ -272,8 +273,8 @@ void launch_momentum(const GridParams& gp, const PhysicsParams& pp, const Moment
 // Ghost cells of the stage-start scalars (BoundTemperature / BoundMoisture).
 void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const StepState* st, cudaStream_t s);
 // Advection (kappa scheme with flux limiter), diffusion, wall fluxes and the RK3 update.
-void launch_scalar_update(const GridParams& gp, const PhysicsParams& pp, CVel u, const ScalarFields& sf, int stage,
-                          const StepState* st, cudaStream_t s);
+void launch_scalar_update(const GridParams& gp, CVel u, const ScalarFields& sf, int stage, const StepState* st,
+                          cudaStream_t s);
 // Scalars inside solids after a stage (ScalarRK3): mode 0 sets the cells `ids` to the mean of
 // their fluid neighbours (temperature; `mask` as in ScalarFields), mode 1 to `value` (moisture).
 void launch_scalar_solids(const GridParams& gp, real* f, const unsigned char* mask, const int* ids, int n, int mode,

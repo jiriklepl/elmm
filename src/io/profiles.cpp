@@ -1,10 +1,16 @@
 #include "io/profiles.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
-#include <stdexcept>
+#include <string>
+#include <vector>
 
+#include "config/config.hpp"
+#include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "io/out_file.hpp"
 #include "physics/kernels.hpp"
 
@@ -36,7 +42,7 @@ std::string exponent_text(int e) {
 // F form of G editing, or empty if the value needs the E form.
 std::string g_fixed(double x) {
   std::string digits;
-  int decimals;
+  int decimals = 0;
   if (x == 0) {
     decimals = kDigits - 1;
   } else {
@@ -56,9 +62,9 @@ std::string g_fixed(double x) {
 std::string fortran_list_real(real xr) {
   const double x = double(xr);
   std::string field;
-  if (std::isnan(x)) field = "NaN";
-  else if (std::isinf(x)) field = x > 0 ? "Infinity" : "-Infinity";
-  else {
+  if (std::isnan(x)) { field = "NaN";
+  } else if (std::isinf(x)) { field = x > 0 ? "Infinity" : "-Infinity";
+  } else {
     const std::string f = g_fixed(x);
     if (!f.empty()) {
       field = std::string(std::max(0, kWidth - (kExpDigits + 2) - int(f.size())), ' ') + f +
@@ -76,7 +82,7 @@ std::string fortran_g0(real xr) {
   const double x = double(xr);
   if (std::isnan(x)) return "NaN";
   if (std::isinf(x)) return x > 0 ? "Inf" : "-Inf";
-  const std::string f = g_fixed(x);
+  std::string f = g_fixed(x);
   if (!f.empty()) return f;
   std::string digits;
   const int E = decimal_exponent(x, digits);
@@ -91,13 +97,13 @@ class TextFile {
   // list-directed record of reals
   void list(std::initializer_list<real> v) {
     std::string line;
-    for (real x : v) line += fortran_list_real(x);
+    for (real const x : v) line += fortran_list_real(x);
     f_.write(line + "\n");
   }
   // '(*(g0,2x))' record
   void g0(std::initializer_list<real> v) {
     std::string line;
-    for (real x : v) line += fortran_g0(x) + "  ";
+    for (real const x : v) line += fortran_g0(x) + "  ";
     if (!line.empty()) line.resize(line.size() - 2);  // the 2x after the last item moves past the record's end
     f_.write(line + "\n");
   }
@@ -116,13 +122,13 @@ void save_profiles(const Config& c, const HostGrid& g, std::vector<real> sums, c
   const int nz = p.nz, nl = nz + 2;
   auto P = [&](int q) { return sums.data() + std::size_t(q) * std::size_t(nl); };  // P(q)[k], k = 0..nz+1
   const std::string suffix = nth > 0 ? "-" + std::to_string(nth) : "";
-  auto path = [&](const char* name) { return dir + name + suffix + ".txt"; };
+  auto const path = [&](const char* name) { return dir + name + suffix + ".txt"; };
 
   // ReduceProfile: means over the free points (all points: no solid bodies)
   const real nU = real(p.Un[0] * p.Un[1]), nV = real(p.Vn[0] * p.Vn[1]), nW = real(p.Wn[0] * p.Wn[1]);
   const real nPr = real(p.nx * p.ny);
   const real nSurf = p.wm_bottom ? nPr : real(0);  // n_free_PrW_surf: bottom wall-model points
-  auto reduce = [&](int q, int k0, int k1, real n) {
+  auto const reduce = [&](int q, int k0, int k1, real n) {
     for (int k = k0; k <= k1; ++k) P(q)[k] = P(q)[k] / n;
   };
   const int Unz = p.Un[2], Vnz = p.Vn[2], Wnz = p.Wn[2];
@@ -236,7 +242,7 @@ void save_profiles(const Config& c, const HostGrid& g, std::vector<real> sums, c
     else
       f.text("#  z  shear  u_star  L_Ko  Km  l_mix");
     for (int k = 1; k <= nz; ++k) {
-      real du, dv, dth = 0;
+      real du = 0, dv = 0, dth = 0;
       if (k == 1) {
         du = (u[2] - real(0)) / dz;
         dv = (v[2] - real(0)) / dz;

@@ -200,8 +200,8 @@ struct Config {
   std::vector<FrameDomainConfig> frames;
   OutputConfig out;
 
-  bool averaging() const { return timeavg2 >= timeavg1 && timeavg2 > 0; }
-  bool has_scalars() const { return enable_buoyancy || enable_moisture || num_scalars > 0; }
+  [[nodiscard]] bool averaging() const { return timeavg2 >= timeavg1 && timeavg2 > 0; }
+  [[nodiscard]] bool has_scalars() const { return enable_buoyancy || enable_moisture || num_scalars > 0; }
 
   // Reads the case directory. Throws on parse errors or unsupported features.
   static Config load(const std::string& dir);

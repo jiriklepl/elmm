@@ -1,9 +1,10 @@
 #include "init/rng.hpp"
 
 #include <cmath>
-#include <cstdlib>
-#include <cstring>
+#include <cstdint>
+#include <bit>
 #include <limits>
+#include <vector>
 
 namespace elmm::rng {
 
@@ -50,17 +51,13 @@ std::int32_t fabs32(std::int32_t x) {
 
 double Xoroshiro128Plus::next_uniform() {
   const std::uint64_t bits = 0x3FF0000000000000ULL | (next() >> 12);
-  double d;
-  std::memcpy(&d, &bits, sizeof d);
-  return d - 1.0;
+  return std::bit_cast<double>(bits) - 1.0;
 }
 
 float Xoroshiro128Plus::next_uniform32() {
-  const std::uint32_t hi = static_cast<std::uint32_t>(next() >> 32);
+  const auto hi = static_cast<std::uint32_t>(next() >> 32);
   const std::uint32_t bits = 0x3F800000u | (hi >> 9);
-  float f;
-  std::memcpy(&f, &bits, sizeof f);
-  return f - 1.0f;
+  return std::bit_cast<float>(bits) - 1.0f;
 }
 
 void Xoroshiro128Plus::jump() {
@@ -86,7 +83,7 @@ double normal(Xoroshiro128Plus& g) {
   if (fabs32(hz) < T.kn[iz]) return hz * T.wn[iz];
   while (true) {
     if (iz == 0) {
-      double x, y;
+      double x = 0, y = 0;
       do {
         x = -0.2904764 * std::log(g.next_uniform());
         y = -std::log(g.next_uniform());

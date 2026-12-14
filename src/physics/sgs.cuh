@@ -98,7 +98,7 @@ __device__ __forceinline__ real vreman_viscosity(const GridParams& gp, const Phy
 #pragma unroll
   for (int jj = 0; jj < 3; ++jj)
 #pragma unroll
-    for (int ii = 0; ii < 3; ++ii) aa = aa + a[ii][jj] * a[ii][jj];
+    for (const auto& row : a) aa = aa + row[jj] * row[jj];
   const real nu = pp.sgs_C * sqrt(bb / aa);
   return fmax(real(0), nu) + pp.nu_mol;  // 0/0 for a uniform flow -> 0
 }
@@ -188,8 +188,8 @@ __device__ __forceinline__ real mts_viscosity(const GridParams& gp, const Physic
 #pragma unroll
   for (int b = 0; b < 3; ++b)
 #pragma unroll
-    for (int a = 0; a < 3; ++a) {
-      const real d = D[a][b] - t3;
+    for (const auto& row : D) {
+      const real d = row[b] - t3;
       s2 = s2 + d * d;
     }
   const real magD = sqrt(real(2) * s2);

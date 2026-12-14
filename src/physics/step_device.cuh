@@ -39,10 +39,9 @@ __device__ inline void cfl_reduce_and_finalize(real p, bool nan, unsigned int nb
     __threadfence();
     const real umax = *reinterpret_cast<volatile real*>(&st->cfl_max);
     const int nanf = *reinterpret_cast<volatile int*>(&st->nan_flag);
-    real dt;
+    // NaN: the smallest normal number, which stops the run below dt_min (TimeStepLength)
+    real dt = umax > 0 ? fmin(st->CFL / umax, st->dt_max) : st->dt_max;
     if (nanf) dt = sizeof(real) == 4 ? real(FLT_MIN) : real(DBL_MIN);
-    else if (umax > 0) dt = fmin(st->CFL / umax, st->dt_max);
-    else dt = st->dt_max;
     if (st->time + dt > st->end_time) dt = static_cast<real>(st->end_time - st->time);
     st->dt = dt;
   }

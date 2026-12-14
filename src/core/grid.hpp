@@ -19,13 +19,13 @@ struct Coord1D {
 // Everything the kernels need to know about the grid, passed by value to kernels.
 struct GridParams {
   Layout L;
-  int nx, ny, nz;  // pressure grid interior
-  int Un[3], Vn[3], Wn[3];  // staggered interior extents (x,y,z) of U, V, W
-  real dx, dy, dz;
-  bool periodic[3];
-  bool wall_bottom, wall_top;  // no-slip walls at z faces 0 / nz
-  bool wm_bottom, wm_top;      // wall model active on these walls (no-slip + wall model)
-  bool wm_south, wm_north;     // wall model on no-slip walls at the y faces 0 / ny
+  int nx = 0, ny = 0, nz = 0;                // pressure grid interior
+  int Un[3] = {}, Vn[3] = {}, Wn[3] = {};    // staggered interior extents (x,y,z) of U, V, W
+  real dx = 0, dy = 0, dz = 0;
+  bool periodic[3] = {};
+  bool wall_bottom = false, wall_top = false;  // no-slip walls at z faces 0 / nz
+  bool wm_bottom = false, wm_top = false;      // wall model active on these walls (no-slip + wall model)
+  bool wm_south = false, wm_north = false;     // wall model on no-slip walls at the y faces 0 / ny
   GhostSpec ghost_vel[3];      // U, V, W
   GhostSpec ghost_nu;          // viscosity: 1 layer, periodic / Neumann copy
   GhostSpec ghost_p;           // pressure: periodic images only (see projection kernel)
@@ -38,7 +38,7 @@ struct GridParams {
 // exactly as ELMM's InitBoundaryConditions does for uniform grids).
 struct HostGrid {
   GridParams p;
-  real x0, y0, z0;
+  real x0 = 0, y0 = 0, z0 = 0;
   Coord1D xU, yV, zW;    // face coordinates, index range -3..n+3
   Coord1D xPr, yPr, zPr; // cell-centre coordinates, index range -2..n+3
 
@@ -77,7 +77,7 @@ inline HostGrid HostGrid::make(const Config& c, int ghosts) {
   // BoundUVW_do_BC: no-slip mirrors all components (the normal one about the
   // face); free-slip mirrors the normal component and replicates the others.
   const int* comp_n[3] = {p.Un, p.Vn, p.Wn};
-  auto vel_rule = [&](int side, int comp) {
+  auto const vel_rule = [&](int side, int comp) {
     const int a = side / 2;
     switch (c.btype[side]) {
       case BcType::Periodic: return AxisRule::Periodic;
@@ -90,25 +90,25 @@ inline HostGrid HostGrid::make(const Config& c, int ghosts) {
   };
   for (int c3 = 0; c3 < 3; ++c3)
     for (int a = 0; a < 3; ++a)
-      p.ghost_vel[c3].ax[a] = {comp_n[c3][a], vel_rule(2 * a, c3), vel_rule(2 * a + 1, c3), ghosts};
+      p.ghost_vel[c3].ax[a] = {.n=comp_n[c3][a], .lo=vel_rule(2 * a, c3), .hi=vel_rule(2 * a + 1, c3), .ghost=ghosts};
   for (int a = 0; a < 3; ++a) {
     const AxisRule nu_rule = p.periodic[a] ? AxisRule::Periodic : AxisRule::CopyCell;
-    p.ghost_nu.ax[a] = {n[a], nu_rule, nu_rule, 1};
+    p.ghost_nu.ax[a] = {.n=n[a], .lo=nu_rule, .hi=nu_rule, .ghost=1};
     // Pressure: Bound_Pr periodic copies (2 layers); non-periodic sides use an
     // extrapolation that the 2nd-order scheme never reads, so no images there.
-    p.ghost_p.ax[a] = {n[a], AxisRule::Periodic, AxisRule::Periodic, p.periodic[a] ? 2 : 0};
+    p.ghost_p.ax[a] = {.n=n[a], .lo=AxisRule::Periodic, .hi=AxisRule::Periodic, .ghost=p.periodic[a] ? 2 : 0};
   }
 
   g.x0 = c.x0;
   g.y0 = c.y0;
   g.z0 = c.z0;
-  auto faces = [](real origin, real d, int nn) {
+  auto const faces = [](real origin, real d, int nn) {
     Coord1D f;
     f.lo = -3;
     for (int i = -3; i <= nn + 3; ++i) f.v.push_back(real(i) * d + origin);
     return f;
   };
-  auto centres = [](const Coord1D& f, int nn) {
+  auto const centres = [](const Coord1D& f, int nn) {
     Coord1D cc;
     cc.lo = -2;
     for (int i = -2; i <= nn + 3; ++i) cc.v.push_back((f(i - 1) + f(i)) / real(2));

@@ -22,8 +22,8 @@ class PolyhedronSurface {
   // polyhedron_inside with infinity_outside: the number of distinct points (closer
   // than 1e-5 counts as the same) where the segment query--outside_ref crosses the
   // surface is odd. Segments lying in a face do not count.
-  bool inside(const Point3& query, const Point3& outside_ref) const;
-  Point3 closest(const Point3& query) const;  // polyhedron_closest
+  [[nodiscard]] bool inside(const Point3& query, const Point3& outside_ref) const;
+  [[nodiscard]] Point3 closest(const Point3& query) const;  // polyhedron_closest
   void bbox(Point3& min, Point3& max) const;   // polyhedron_bbox
 
  private:

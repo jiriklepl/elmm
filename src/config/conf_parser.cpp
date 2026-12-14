@@ -1,12 +1,17 @@
 #include "config/conf_parser.hpp"
 
-#include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace elmm::conf {
 
@@ -24,12 +29,16 @@ std::string downcase(std::string s) {
 
 bool file_exists(const std::string& path) { return std::filesystem::exists(path); }
 
-static std::string strip_quotes(std::string s) {
+namespace {
+
+std::string strip_quotes(std::string s) {
   s = trim(s);
   if (s.size() >= 2 && (s.front() == '"' || s.front() == '\'') && s.back() == s.front())
     return s.substr(1, s.size() - 2);
   return s;
 }
+
+}  // namespace
 
 // Like a Fortran read, the whole item must be a number (no trailing characters).
 double parse_real(const std::string& s0) {
@@ -78,7 +87,7 @@ std::vector<std::string> split_list(const std::string& s0) {
   if (!s.empty() && (s.back() == ']' || s.back() == ')')) s.pop_back();
   std::vector<std::string> out;
   std::string cur;
-  for (char c : s) {
+  for (char const c : s) {
     if (c == ',') {
       out.push_back(strip_quotes(cur));
       cur.clear();
@@ -155,7 +164,7 @@ class TreeParser {
     bool in_q = false;
     char q = 0;
     for (std::size_t i = 0; i < s.size(); ++i) {
-      char c = s[i];
+      char const c = s[i];
       if (in_q) {
         out += c;
         if (c == q) in_q = false;
@@ -172,7 +181,7 @@ class TreeParser {
     }
     return out;
   }
-  std::runtime_error err(const std::string& m) const {
+  [[nodiscard]] std::runtime_error err(const std::string& m) const {
     return std::runtime_error("config parse error: " + m + " near position " + std::to_string(p_));
   }
   void skip_ws() {
@@ -185,13 +194,13 @@ class TreeParser {
   }
   std::string read_name() {
     skip_ws();
-    std::size_t b = p_;
+    std::size_t const b = p_;
     while (p_ < t_.size() && (std::isalnum(static_cast<unsigned char>(t_[p_])) || t_[p_] == '_' || t_[p_] == '%'))
       ++p_;
     return t_.substr(b, p_ - b);
   }
-  // fields until the matching ')'
-  std::vector<TreeField> parse_fields() {
+  // fields until the matching ')'; recursive for nested objects, as deep as the input nests them
+  std::vector<TreeField> parse_fields() {  // NOLINT(misc-no-recursion)
     std::vector<TreeField> fields;
     while (true) {
       skip_ws();
@@ -231,7 +240,7 @@ class TreeParser {
   }
   std::string read_value() {
     skip_ws();
-    std::size_t b = p_;
+    std::size_t const b = p_;
     if (p_ < t_.size() && t_[p_] == '[') {
       int depth = 0;
       while (p_ < t_.size()) {
@@ -246,7 +255,7 @@ class TreeParser {
       throw err("unterminated '['");
     }
     if (p_ < t_.size() && (t_[p_] == '"' || t_[p_] == '\'')) {
-      char q = t_[p_++];
+      char const q = t_[p_++];
       while (p_ < t_.size() && t_[p_] != q) ++p_;
       if (p_ >= t_.size()) {
         p_ = b;
@@ -268,7 +277,7 @@ class TreeParser {
 std::vector<TreeObject> parse_tree_string(const std::string& text) { return TreeParser(text).parse_all(); }
 
 std::vector<TreeObject> parse_tree_file(const std::string& path) {
-  std::ifstream f(path);
+  std::ifstream const f(path);
   if (!f) throw std::runtime_error("cannot open " + path);
   std::stringstream ss;
   ss << f.rdbuf();
@@ -277,12 +286,12 @@ std::vector<TreeObject> parse_tree_file(const std::string& path) {
 
 // ---------------------------------------------------------------------------
 std::map<std::string, std::string> parse_namelist_file(const std::string& path, const std::string& group) {
-  std::ifstream f(path);
+  std::ifstream const f(path);
   if (!f) throw std::runtime_error("cannot open " + path);
   std::stringstream ss;
   ss << f.rdbuf();
   std::string text = ss.str();
-  std::string lower = downcase(text);
+  std::string const lower = downcase(text);
   std::size_t b = lower.find("&" + downcase(group));
   if (b == std::string::npos) throw std::runtime_error("namelist group &" + group + " not found in " + path);
   b += group.size() + 1;
@@ -292,7 +301,7 @@ std::map<std::string, std::string> parse_namelist_file(const std::string& path, 
   bool in_q = false;
   char q = 0;
   for (std::size_t i = b; i < text.size(); ++i) {
-    char c = text[i];
+    char const c = text[i];
     if (in_q) {
       body += c;
       if (c == q) in_q = false;
@@ -313,20 +322,21 @@ std::map<std::string, std::string> parse_namelist_file(const std::string& path, 
   }
   // tokens: key = value [, value...] separated by whitespace/commas
   std::size_t p = 0;
-  auto skip = [&] {
+  auto const skip = [&] {
     while (p < body.size() && (std::isspace(static_cast<unsigned char>(body[p])) || body[p] == ',')) ++p;
   };
   while (true) {
     skip();
     if (p >= body.size()) break;
-    std::size_t kb = p;
+    std::size_t const kb = p;
     while (p < body.size() && body[p] != '=' && !std::isspace(static_cast<unsigned char>(body[p]))) ++p;
-    std::string key = downcase(trim(body.substr(kb, p - kb)));
+    std::string const key = downcase(trim(body.substr(kb, p - kb)));
     while (p < body.size() && body[p] != '=') ++p;
-    if (p >= body.size()) throw std::runtime_error("namelist &" + group + " in " + path + ": '" + key + "' without '='");
+    if (p >= body.size())
+      throw std::runtime_error(std::string("namelist &").append(group).append(" in ").append(path).append(": '").append(key).append("' without '='"));
     ++p;  // '='
     while (p < body.size() && std::isspace(static_cast<unsigned char>(body[p]))) ++p;
-    std::size_t vb = p;
+    std::size_t const vb = p;
     while (p < body.size() && body[p] != '\n' && body[p] != ',') ++p;
     kv[key] = trim(body.substr(vb, p - vb));
   }

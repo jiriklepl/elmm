@@ -245,6 +245,21 @@ __device__ inline real cd4_near(const Acc& U, const Acc& V, const Acc& W, int i,
 }
 
 // Advection tendency of component C with scheme `Scheme` (advection_method).
+template <int C>
+__device__ __forceinline__ real cd2div(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real dx, real dy,
+                                       real dz) {
+  if constexpr (C == 0) return cd2div_u(U, V, W, i, j, k, dx, dy, dz);
+  else if constexpr (C == 1) return cd2div_v(U, V, W, i, j, k, dx, dy, dz);
+  else return cd2div_w(U, V, W, i, j, k, dx, dy, dz);
+}
+template <int C>
+__device__ __forceinline__ real cd2adv(const Acc& U, const Acc& V, const Acc& W, int i, int j, int k, real dx, real dy,
+                                       real dz) {
+  if constexpr (C == 0) return cd2adv_u(U, V, W, i, j, k, dx, dy, dz);
+  else if constexpr (C == 1) return cd2adv_v(U, V, W, i, j, k, dx, dy, dz);
+  else return cd2adv_w(U, V, W, i, j, k, dx, dy, dz);
+}
+
 // `type` is the point type with obstacles (CD4div only): 0 fluid, < 0 next to a
 // solid (2nd order), > 0 solid (no advection).
 template <int Scheme, int C>
@@ -258,17 +273,9 @@ __device__ __forceinline__ real advection_tendency(const GridParams& gp, const A
     else if constexpr (C == 1) return cd4_v(U, V, W, i, j, k, rdx, rdy, rdz);
     else return cd4_w(U, V, W, i, j, k, rdx, rdy, rdz);
   } else if constexpr (Scheme == 2 || Scheme == 5 || Scheme == 6) {
-    real div = 0, adv = 0;
-    if constexpr (C == 0) {
-      if constexpr (Scheme != 6) div = cd2div_u(U, V, W, i, j, k, dx, dy, dz);
-      if constexpr (Scheme != 5) adv = cd2adv_u(U, V, W, i, j, k, dx, dy, dz);
-    } else if constexpr (C == 1) {
-      if constexpr (Scheme != 6) div = cd2div_v(U, V, W, i, j, k, dx, dy, dz);
-      if constexpr (Scheme != 5) adv = cd2adv_v(U, V, W, i, j, k, dx, dy, dz);
-    } else {
-      if constexpr (Scheme != 6) div = cd2div_w(U, V, W, i, j, k, dx, dy, dz);
-      if constexpr (Scheme != 5) adv = cd2adv_w(U, V, W, i, j, k, dx, dy, dz);
-    }
+    // the scheme is a constant: the operand that is not needed is never evaluated
+    const real div = Scheme != 6 ? cd2div<C>(U, V, W, i, j, k, dx, dy, dz) : real(0);
+    const real adv = Scheme != 5 ? cd2adv<C>(U, V, W, i, j, k, dx, dy, dz) : real(0);
     if constexpr (Scheme == 5) return div;
     else if constexpr (Scheme == 6) return real(0) - adv;
     else return (div - adv) * real(0.5);  // CDU: set 0, CDUdiv, CDUadv, multiply by 0.5

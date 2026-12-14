@@ -87,8 +87,8 @@ __device__ inline real wm_mo_flux_ustar(real ustar, real vel, real dist, real z0
 
 // Parameters of the wall points on one side.
 struct WallSide {
-  real dist, z0, tflux;  // distance of the first point, roughness length, temperature flux
-  bool mo;               // Monin-Obukhov law (buoyancy and positive flux on a rough wall)
+  real dist = 0, z0 = 0, tflux = 0;  // distance of the first point, roughness length, temperature flux
+  bool mo = false;                   // Monin-Obukhov law (buoyancy and positive flux on a rough wall)
 };
 
 // u* of a momentum point (WMFlatStress / WMRoughStress / WM_MO_FluxStress) for

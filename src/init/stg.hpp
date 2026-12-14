@@ -26,9 +26,9 @@ struct Array2 {
   real operator()(int i, int j) const {
     return v[static_cast<std::size_t>(i - lo1) + static_cast<std::size_t>(j - lo2) * n1];
   }
-  int hi1() const { return lo1 + n1 - 1; }
-  int hi2() const { return lo2 + n2 - 1; }
-  real maxval() const;
+  [[nodiscard]] int hi1() const { return lo1 + n1 - 1; }
+  [[nodiscard]] int hi2() const { return lo2 + n2 - 1; }
+  [[nodiscard]] real maxval() const;
 };
 
 class SyntheticTurbulenceGenerator {
@@ -41,7 +41,10 @@ class SyntheticTurbulenceGenerator {
   // updates the inlet planes Uin/Vin/Win.
   void step(real dt);
 
-  Array2 Uin, Vin, Win;  // (-2:n_y+3, -2:n_z+3) of the respective component
+  // the inlet planes Uin, Vin, Win: (-2:n_y+3, -2:n_z+3) of the respective component
+  [[nodiscard]] const Array2& uin() const { return uin_; }
+  [[nodiscard]] const Array2& vin() const { return vin_; }
+  [[nodiscard]] const Array2& win() const { return win_; }
 
   // The per-thread random streams (shared by all random initialisation in ELMM).
   std::vector<rng::Xoroshiro128Plus>& streams() { return streams_; }
@@ -57,14 +60,15 @@ class SyntheticTurbulenceGenerator {
     std::vector<real> tt;      // 6 * nz: the transform tensor per level
     std::vector<real> filter;  // (2 big_ny + 1) * (2 big_nz + 1)
   };
-  State state() const;
+  [[nodiscard]] State state() const;
   // normals of one step per component: (ny + 2 big_ny) * (nz + 2 big_nz)
-  std::size_t random_size() const { return R_[0][1].size(); }
+  [[nodiscard]] std::size_t random_size() const { return R_[0][1].size(); }
   // Copies the three sets of normals that the next step filters to dst (3 * random_size()),
   // then draws the following ones, as the end of step() does.
   void next_random(real* dst);
 
  private:
+  Array2 uin_, vin_, win_;
   void fill_random(int slot);
   void periodic_copy();
   void filter(int slot);

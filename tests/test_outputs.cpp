@@ -3,19 +3,25 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <iterator>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include <catch2/catch_message.hpp>
 #include "config/config.hpp"
+#include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "io/out_file.hpp"
 #include "solver/simulation.hpp"
 #include "test_util.hpp"
 
-using namespace elmm;
+namespace elmm {
 namespace fs = std::filesystem;
 
 namespace {
@@ -33,7 +39,7 @@ VtkInfo read_vtk(const fs::path& path) {
   std::ifstream in(path, std::ios::binary);
   const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   std::size_t pos = 0;
-  auto line = [&] {
+  auto const line = [&] {
     const std::size_t e = data.find('\n', pos);
     if (e == std::string::npos) throw std::runtime_error("truncated header in " + path.string());
     std::string s = data.substr(pos, e - pos);
@@ -43,9 +49,9 @@ VtkInfo read_vtk(const fs::path& path) {
   VtkInfo v;
   for (int i = 0; i < 4; ++i) line();
   std::istringstream(line().substr(10)) >> v.dims[0] >> v.dims[1] >> v.dims[2];
-  for (int a = 0; a < 3; ++a) {
+  for (const int dim : v.dims) {
     line();
-    pos += 4 * std::size_t(v.dims[a]) + 1;
+    pos += 4 * std::size_t(dim) + 1;
   }
   const std::size_t n = std::size_t(v.dims[0]) * v.dims[1] * v.dims[2];
   line();  // POINT_DATA
@@ -108,10 +114,10 @@ TEST_CASE("a short cbl run writes complete output files", "[outputs]") {
     INFO(f);
     CHECK(v.complete);
     CHECK((v.dims[0] == p.nx && v.dims[1] == p.ny && v.dims[2] == p.nz));
-    CHECK(std::find(v.arrays.begin(), v.arrays.end(), "u") != v.arrays.end());
+    CHECK(std::ranges::find(v.arrays, "u") != v.arrays.end());
   }
   const int* comp_n[3] = {p.Un, p.Vn, p.Wn};
-  const char* staggered[2][3] = {{"U.vtk", "V.vtk", "W.vtk"}, {"Uavg.vtk", "Vavg.vtk", "Wavg.vtk"}};
+  const char* const staggered[2][3] = {{"U.vtk", "V.vtk", "W.vtk"}, {"Uavg.vtk", "Vavg.vtk", "Wavg.vtk"}};
   for (const auto& files : staggered)
     for (int a = 0; a < 3; ++a) {
       const VtkInfo v = read_vtk(dir / files[a]);
@@ -162,3 +168,5 @@ TEST_CASE("a write that fails when the file is closed is reported", "[outputs]")
   };
   CHECK_THROWS_AS(write_then_throw(), std::logic_error);
 }
+
+}  // namespace elmm

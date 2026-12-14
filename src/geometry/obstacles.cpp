@@ -9,8 +9,14 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
+#include "config/config.hpp"
+#include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "geometry/polyhedron.hpp"
 #include "io/out_file.hpp"
 
@@ -40,7 +46,7 @@ class SolidBodyGeom {
   }
 
   // Body%Inside (CInside): periodic images, then Polyhedron_Inside
-  bool inside(real x, real y, real z, real eps) const {
+  [[nodiscard]] bool inside(real x, real y, real z, real eps) const {
     const GridParams& p = g_.p;
     real x2 = x, y2 = y, z2 = z;
     const real lx = g_.xU(p.nx) - g_.xU(0), ly = g_.yV(p.ny) - g_.yV(0), lz = g_.zW(p.nz) - g_.zW(0);
@@ -63,9 +69,9 @@ class SolidBodyGeom {
   }
 
   // Body%ClosestOnLineOut: t such that x + (x2 - x) t lies on the surface (x inside)
-  real closest_on_line_out(real x, real y, real z, real x2, real y2, real z2) const {
+  [[nodiscard]] real closest_on_line_out(real x, real y, real z, real x2, real y2, real z2) const {
     const GridParams& p = g_.p;
-    real t1 = 0, t2 = 1, t;
+    real t1 = 0, t2 = 1;
     if (inside(x2, y2, z2, 0)) {
       t1 = 1;
       while (true) {
@@ -74,7 +80,7 @@ class SolidBodyGeom {
         if (t2 >= 2) return 10;
       }
     }
-    t = (t1 + t2) / real(2);
+    real t = (t1 + t2) / real(2);
     const real tol = std::min({p.dx / real(1000), p.dy / real(1000), p.dz / real(1000)});
     for (int i = 1; i <= 20; ++i) {
       if (inside(x + (x2 - x) * t, y + (y2 - y) * t, z + (z2 - z) * t, 0)) t1 = t;
@@ -86,19 +92,19 @@ class SolidBodyGeom {
   }
 
  private:
-  bool in_bbox(real x, real y, real z, real eps) const {
+  [[nodiscard]] bool in_bbox(real x, real y, real z, real eps) const {
     return (x + eps >= bb_[0]) && (x - eps <= bb_[3]) && (y + eps >= bb_[1]) && (y - eps <= bb_[4]) &&
            (z + eps >= bb_[2]) && (z - eps <= bb_[5]);
   }
-  bool seg(real x, real y, real z, real xr, real yr) const {
+  [[nodiscard]] bool seg(real x, real y, real z, real xr, real yr) const {
     return surf_.inside({double(x), double(y), double(z)}, {double(xr), double(yr), double(zref_)});
   }
-  bool polyhedron_inside(real x, real y, real z, real eps) const {
+  [[nodiscard]] bool polyhedron_inside(real x, real y, real z, real eps) const {
     if (!in_bbox(x, y, z, eps)) return false;
     bool ins = seg(x, y, z, x, y);
     if (eps > 0) {
       if (!ins) {
-        real xn, yn, zn;
+        real xn = 0, yn = 0, zn = 0;
         closest(xn, yn, zn, x, y, z);
         ins = norm3(xn - x, yn - y, zn - z) < eps;
       }
@@ -128,10 +134,10 @@ struct CompGrid {
 CompGrid comp_grid(const HostGrid& g, int comp) {
   const GridParams& p = g.p;
   switch (comp) {
-    case 0: return {&g.xU, &g.yPr, &g.zPr, {p.Un[0], p.Un[1], p.Un[2]}};
-    case 1: return {&g.xPr, &g.yV, &g.zPr, {p.Vn[0], p.Vn[1], p.Vn[2]}};
-    case 2: return {&g.xPr, &g.yPr, &g.zW, {p.Wn[0], p.Wn[1], p.Wn[2]}};
-    default: return {&g.xPr, &g.yPr, &g.zPr, {p.nx, p.ny, p.nz}};
+    case 0: return {.x=&g.xU, .y=&g.yPr, .z=&g.zPr, .n={p.Un[0], p.Un[1], p.Un[2]}};
+    case 1: return {.x=&g.xPr, .y=&g.yV, .z=&g.zPr, .n={p.Vn[0], p.Vn[1], p.Vn[2]}};
+    case 2: return {.x=&g.xPr, .y=&g.yPr, .z=&g.zW, .n={p.Wn[0], p.Wn[1], p.Wn[2]}};
+    default: return {.x=&g.xPr, .y=&g.yPr, .z=&g.zPr, .n={p.nx, p.ny, p.nz}};
   }
 }
 
@@ -143,7 +149,7 @@ class Builder {
 
   ObstacleSetup run() {
     ObstacleSetup s;
-    const std::size_t n = std::size_t(L_.size);
+    const auto n = std::size_t(L_.size);
     for (auto* t : {&s.Prtype, &s.Utype, &s.Vtype, &s.Wtype}) t->assign(n, 0);
     types_[0] = &s.Utype;
     types_[1] = &s.Vtype;
@@ -162,9 +168,11 @@ class Builder {
   }
 
  private:
-  // type of grid kind t (0..2 velocity components, 3 cells)
-  int& T(int t, int i, int j, int k) { return (*types_[t])[std::size_t(L_(i, j, k))]; }
-  const SolidBodyGeom& body(int nb) const { return *bodies_[std::size_t(nb - 1)]; }
+  // type of grid kind t (0..2 velocity components, 3 cells); every caller passes one of these
+  int& T(int t, int i, int j, int k) {
+    return (*types_[t])[std::size_t(L_(i, j, k))];  // NOLINT(clang-analyzer-security.ArrayBound)
+  }
+  [[nodiscard]] const SolidBodyGeom& body(int nb) const { return *bodies_[std::size_t(nb - 1)]; }
 
   // FindInsideCells. Every point is classified independently (the queries only read
   // the CGAL trees), so the planes are spread over host threads.
@@ -173,7 +181,7 @@ class Builder {
     const real delta = std::pow(p.dx * p.dy * p.dz, real(1) / real(3)) / real(20);
     const auto& bb = c_.obstacles_bbox;  // W, E, S, N, B, T
     const int nthreads = int(std::max(1u, std::min(std::thread::hardware_concurrency(), 32u)));
-    for (int nb = 1; nb <= int(bodies_.size()); ++nb)
+    for (int nb = 1; std::cmp_less_equal(nb ,bodies_.size()); ++nb)
       for (int t : {3, 0, 1, 2}) {  // SetPrtype, SetUtype, SetVtype, SetWtype
         const CompGrid cg = comp_grid(g_, t == 3 ? -1 : t);
         std::atomic<int> next{-2};
@@ -194,11 +202,11 @@ class Builder {
             }
           }
         };
-        auto work = [&] {
+        auto const work = [&] {
           try {
             planes();
           } catch (...) {
-            const std::lock_guard<std::mutex> lock(error_mutex);
+            const std::scoped_lock lock(error_mutex);
             if (!error) error = std::current_exception();
             next = cg.n[2] + 4;  // the other workers stop at their next plane
           }
@@ -249,7 +257,7 @@ class Builder {
           const SolidBodyGeom& SB = body(T(comp, i, j, k));
           const real x = X(i), y = Y(j), z = Z(k);
           if (!SB.inside(x, y, z, 0)) continue;  // null point
-          real xn, yn, zn;
+          real xn = 0, yn = 0, zn = 0;
           SB.closest(xn, yn, zn, x, y, z);
           if (norm3(x - xn, y - yn, z - zn) <= real(0.1) * std::pow(p.dx * p.dy * p.dz, real(1) / real(3))) continue;
           const auto free_all = [&](int di, int dj, int dk) {
@@ -333,7 +341,7 @@ class Builder {
           s.k = k;
           const SolidBodyGeom& SB = body(T(3, i, j, k));
           const real x = xPr(i), y = yPr(j), z = zPr(k);
-          real xn, yn, zn;
+          real xn = 0, yn = 0, zn = 0;
           SB.closest(xn, yn, zn, x, y, z);
           real distx = xn - x, disty = yn - y, distz = zn - z;
           int dirx = int(std::lround(std::copysign(real(1), distx)));
@@ -465,7 +473,7 @@ class Builder {
             const int nt = T(comp, i + m, j + n, k + o);
             if (nt <= 0) continue;
             const SolidBodyGeom& SB = body(nt);
-            real xn, yn, zn;
+            real xn = 0, yn = 0, zn = 0;
             SB.closest(xn, yn, zn, X(i), Y(j), Z(k));
             real dv[3] = {xn - X(i), yn - Y(j), zn - Z(k)};
             const real dist = norm3(dv[0], dv[1], dv[2]);
@@ -513,7 +521,7 @@ class Builder {
     const Coord1D &X = *cg.x, &Y = *cg.y, &Z = *cg.z;
     const GridParams& p = g_.p;
     const int nx = cg.n[0], ny = cg.n[1], nz = cg.n[2];
-    auto add = [&](int dir, int i, int j, int k, real dx, real dy, real dz, real z0, real tflux = 0) {
+    auto const add = [&](int dir, int i, int j, int k, real dx, real dy, real dz, real z0, real tflux = 0) {
       WallPoint w;
       w.comp = comp;
       w.dir = dir;
@@ -605,7 +613,7 @@ class Builder {
     // domain walls, where the cell is plain fluid (type 0). ELMM fills one template
     // point side after side, so a flux that a side does not set keeps its last value.
     ScalarWallPoint tpl;
-    auto add = [&](int i, int j, int k, real dx, real dy, real dz, real z0) {
+    auto const add = [&](int i, int j, int k, real dx, real dy, real dz, real z0) {
       tpl.i = i;
       tpl.j = j;
       tpl.k = k;
@@ -655,7 +663,7 @@ class Builder {
     auto d2 = [](const ScalarWallPoint& w) {
       return w.dist[0] * w.dist[0] + w.dist[1] * w.dist[1] + w.dist[2] * w.dist[2];
     };
-    std::stable_sort(pts.begin(), pts.end(), [&](const ScalarWallPoint& a, const ScalarWallPoint& b) {
+    std::ranges::stable_sort(pts, [&](const ScalarWallPoint& a, const ScalarWallPoint& b) {
       return cell(a) != cell(b) ? cell(a) < cell(b) : d2(a) < d2(b);
     });
     for (std::size_t q = 0; q < pts.size(); ++q)
@@ -667,17 +675,10 @@ class Builder {
       const real V = p.dx * p.dy * p.dz;
       const real nrm = norm3(w.dist[0], w.dist[1], w.dist[2]);
       const real o1 = std::abs(-w.dist[0] / nrm), o2 = std::abs(-w.dist[1] / nrm), o3 = std::abs(-w.dist[2] / nrm);
-      real o, d;
-      if (o1 > o2 && o1 > o3) {
-        o = o1;
-        d = std::sqrt(p.dy * p.dz);
-      } else if (o2 > o1 && o2 > o3) {
-        o = o2;
-        d = std::sqrt(p.dx * p.dz);
-      } else {
-        o = o3;
-        d = std::sqrt(p.dx * p.dy);
-      }
+      // the largest component of the normal selects the cell face the wall is projected on
+      const int face = (o1 > o2 && o1 > o3) ? 0 : ((o2 > o1 && o2 > o3) ? 1 : 2);
+      const real o = face == 0 ? o1 : (face == 1 ? o2 : o3);
+      const real d = std::sqrt(face == 0 ? p.dy * p.dz : (face == 1 ? p.dx * p.dz : p.dx * p.dy));
       const real l = d / o;
       w.area_factor = (d * l) / V;
     }
@@ -731,23 +732,23 @@ ObstacleSetup build_obstacles(const Config& c, const HostGrid& g) { return Build
 
 void dump_obstacles(const ObstacleSetup& s, const std::string& file) {
   OutFile f(file, "w");
-  f.printf("IB %8zu%8zu%8zu\n", s.ib[0].size(), s.ib[1].size(), s.ib[2].size());
+  f.print("IB {:8}{:8}{:8}\n", s.ib[0].size(), s.ib[1].size(), s.ib[2].size());
   const char* tag[4] = {"U", "V", "W", "S"};
   for (int c = 0; c < 4; ++c)
     for (const InterpStencil& p : c < 3 ? s.ib[c] : s.scalfl) {
-      f.printf("%s%6d%6d%6d%6d%6d", tag[c], p.i, p.j, p.k, p.n, 0);
-      for (int m = 0; m < p.n; ++m) f.printf("%5d%5d%5d%25.16E", p.pi[m], p.pj[m], p.pk[m], double(p.coef[m]));
-      f.printf("\n");
+      f.print("{}{:6}{:6}{:6}{:6}{:6}", tag[c], p.i, p.j, p.k, p.n, 0);
+      for (int m = 0; m < p.n; ++m) f.print("{:5}{:5}{:5}{:25.16E}", p.pi[m], p.pj[m], p.pk[m], double(p.coef[m]));
+      f.print("\n");
     }
   for (const ScalarWallPoint& w : s.scalar_wall)
-    f.printf("P%6d%6d%6d%25.16E%25.16E%25.16E%25.16E%25.16E%25.16E%25.16E\n", w.i, w.j, w.k, double(w.dist[0]),
+    f.print("P{:6}{:6}{:6}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}{:25.16E}\n", w.i, w.j, w.k, double(w.dist[0]),
                  double(w.dist[1]), double(w.dist[2]), double(w.z0), double(w.tflux), double(w.mflux),
                  double(w.area_factor));
   for (int c = 0; c < 3; ++c)
     for (int d = 0; d < 6; ++d)
       for (const WallPoint& w : s.wall)
         if (w.comp == c && w.dir == d)
-          f.printf("M%6d%6d%6d%6d%6d%25.16E%25.16E%25.16E%25.16E\n", c + 1, d + 1, w.i, w.j, w.k,
+          f.print("M{:6}{:6}{:6}{:6}{:6}{:25.16E}{:25.16E}{:25.16E}{:25.16E}\n", c + 1, d + 1, w.i, w.j, w.k,
                        double(w.dist[0]), double(w.dist[1]), double(w.dist[2]), double(w.z0));
 }
 

@@ -1,5 +1,6 @@
 #include "solver/simulation.hpp"
 
+#include <cstddef>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -7,11 +8,22 @@
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
+#include "config/config.hpp"
+#include "core/cuda_utils.hpp"
+#include "core/precision.hpp"
 #include "geometry/obstacles.hpp"
 #include "init/initial_conditions.hpp"
+#include "init/stg.hpp"
+#include "io/outputs.hpp"
 #include "io/profiles.hpp"
+#include "physics/kernels.hpp"
+#include "physics/poisson.hpp"
+#include "physics/state.hpp"
 
 namespace elmm {
 
@@ -29,11 +41,15 @@ double seconds_since(Clock::time_point t0) {
 class StepProfiler {
  public:
   StepProfiler() {
-    for (auto& e : ev_) CUDA_CHECK(cudaEventCreate(&e));
+    for (auto& e : ev_) cuda_check(cudaEventCreate(&e));
   }
   ~StepProfiler() {
     for (auto& e : ev_) cudaEventDestroy(e);
   }
+  StepProfiler(const StepProfiler&) = delete;
+  StepProfiler& operator=(const StepProfiler&) = delete;
+  StepProfiler(StepProfiler&&) = delete;
+  StepProfiler& operator=(StepProfiler&&) = delete;
   void begin(cudaStream_t s) {
     n_ = 0;
     record(ev_[0], s);
@@ -48,9 +64,9 @@ class StepProfiler {
   void collect(bool count) {
     for (int m = 0; m < n_ && count; ++m) {
       float ms = 0;
-      CUDA_CHECK(cudaEventElapsedTime(&ms, ev_[m], ev_[m + 1]));
-      auto row = std::find_if(rows_.begin(), rows_.end(), [&](const Row& r) { return r.label == label_[m]; });
-      if (row == rows_.end()) row = rows_.insert(rows_.end(), Row{label_[m], 0, 0.0});
+      cuda_check(cudaEventElapsedTime(&ms, ev_[m], ev_[m + 1]));
+      auto row = std::ranges::find_if(rows_, [&](const Row& r) { return r.label == label_[m]; });
+      if (row == rows_.end()) row = rows_.insert(rows_.end(), Row{.label=label_[m], .launches=0, .ms=0.0});
       row->launches += 1;
       row->ms += ms;
     }
@@ -77,22 +93,22 @@ class StepProfiler {
   // Stream capture drops cudaEventRecord, so the event node is added to the
   // graph being captured by hand, after everything captured so far.
   static void record(cudaEvent_t e, cudaStream_t s) {
-    cudaStreamCaptureStatus status;
-    cudaGraph_t graph;
-    const cudaGraphNode_t* deps;
-    std::size_t ndeps;
+    cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+    cudaGraph_t graph = nullptr;
+    const cudaGraphNode_t* deps = nullptr;
+    std::size_t ndeps = 0;
 #if CUDART_VERSION >= 13000
-    CUDA_CHECK(cudaStreamGetCaptureInfo(s, &status, nullptr, &graph, &deps, nullptr, &ndeps));
+    cuda_check(cudaStreamGetCaptureInfo(s, &status, nullptr, &graph, &deps, nullptr, &ndeps));
 #else
-    CUDA_CHECK(cudaStreamGetCaptureInfo(s, &status, nullptr, &graph, &deps, &ndeps));
+    cuda_check(cudaStreamGetCaptureInfo(s, &status, nullptr, &graph, &deps, &ndeps));
 #endif
     if (status != cudaStreamCaptureStatusActive) throw std::runtime_error("StepProfiler: stream is not capturing");
-    cudaGraphNode_t node;
-    CUDA_CHECK(cudaGraphAddEventRecordNode(&node, graph, deps, ndeps, e));
+    cudaGraphNode_t node = nullptr;
+    cuda_check(cudaGraphAddEventRecordNode(&node, graph, deps, ndeps, e));
 #if CUDART_VERSION >= 13000
-    CUDA_CHECK(cudaStreamUpdateCaptureDependencies(s, &node, nullptr, 1, cudaStreamSetCaptureDependencies));
+    cuda_check(cudaStreamUpdateCaptureDependencies(s, &node, nullptr, 1, cudaStreamSetCaptureDependencies));
 #else
-    CUDA_CHECK(cudaStreamUpdateCaptureDependencies(s, &node, 1, cudaStreamSetCaptureDependencies));
+    cuda_check(cudaStreamUpdateCaptureDependencies(s, &node, 1, cudaStreamSetCaptureDependencies));
 #endif
   }
   static constexpr int kMaxMarks = 64;  // a step records at most 38
@@ -108,7 +124,7 @@ class StepProfiler {
   std::vector<Row> rows_;
 };
 
-Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) {
+Simulation::Simulation(Config c, RunOptions o) : cfg_(std::move(c)), opt_(std::move(o)) {
   if (opt_.max_steps >= 0) cfg_.ts.max_steps = opt_.max_steps;
   if (opt_.end_time >= 0) cfg_.ts.end_time = opt_.end_time;
   if (int(cfg_.frames.size()) > kMaxFrameDomains) throw std::runtime_error("too many frame domains");
@@ -247,7 +263,7 @@ void Simulation::setup_scalars() {
       sc_inlet_profile_[kind].allocate(std::size_t(nz));  // filled with the initial conditions
       sp.inlet_profile = sc_inlet_profile_[kind].get();
     }
-    for (int side : {int(Bottom), int(Top)}) {
+    for (int const side : {int(Bottom), int(Top)}) {
       const bool bottom = side == Bottom;
       ScalarSide& ss = bottom ? sp.bottom : sp.top;
       ss.type = sc.btype[side];
@@ -288,7 +304,7 @@ ScalarFields Simulation::scalars(int in_buffer) const {
   f.in.clear();
   f.out.clear();
   f.tend.clear();
-  for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {
+  for (std::size_t c = 0; std::cmp_less(c ,n_scalars_); ++c) {
     f.in.push_back(sc_[in_buffer][c].get());
     f.out.push_back(sc_[1 - in_buffer][c].get());
     f.tend.push_back(sc_tend_[c].get());
@@ -312,8 +328,8 @@ void Simulation::allocate() {
           throw std::runtime_error("Unsupported configuration: an obstacle that touches the inlet or the outflow "
                                    "plane (see README.md, 'Supported configuration subset')");
   }
-  const std::size_t n = std::size_t(gp_.L.size);
-  auto alloc = [&](DeviceBuffer<real>& b) {
+  const auto n = std::size_t(gp_.L.size);
+  auto const alloc = [&](DeviceBuffer<real>& b) {
     b.allocate(n);
     b.zero();  // also establishes the zero wall-face planes of W-like fields
   };
@@ -331,8 +347,8 @@ void Simulation::allocate() {
   alloc(phi_);
   alloc(rhs_);
   alloc(nu_);
-  const std::size_t ns = std::size_t(n_scalars_);
-  for (auto& v : {&sc_[0], &sc_[1], &sc_tend_, &sc_avg_, &sc_var_, &area_src_}) v->resize(ns);
+  const auto ns = std::size_t(n_scalars_);
+  for (const auto& v : {&sc_[0], &sc_[1], &sc_tend_, &sc_avg_, &sc_var_, &area_src_}) v->resize(ns);
   sc_fl_.resize(3 * ns);
   for (std::size_t c = 0; c < ns; ++c) {
     alloc(sc_[0][c]);
@@ -363,10 +379,10 @@ void Simulation::allocate() {
           if (prtype_[std::size_t(gp_.L(i, j, gp_.nz))] <= 0)
             for (k = 1; k <= gp_.nz && prtype_[std::size_t(gp_.L(i, j, k))] > 0; ++k) {
             }
-          first_k[std::size_t((i - 1) + (j - 1) * gp_.nx)] = k;
+          first_k[std::size_t(i - 1) + std::size_t(j - 1) * std::size_t(gp_.nx)] = k;
         }
     for (const AreaSourceConfig& a : cfg_.area_sources) {
-      const auto it = std::find(scalar_kind_.begin(), scalar_kind_.end(), 2 + a.scalar - 1);
+      const auto it = std::ranges::find(scalar_kind_, 2 + a.scalar - 1);
       const std::size_t c = std::size_t(it - scalar_kind_.begin());
       std::vector<int> cells;
       real total_volume = 0;
@@ -374,14 +390,14 @@ void Simulation::allocate() {
         for (int i = 1; i <= gp_.nx; ++i) {
           const real x = grid_.xPr(i), y = grid_.yPr(j);
           if ((a.xc - x) * (a.xc - x) + (a.yc - y) * (a.yc - y) <= a.r * a.r) {
-            if (first_k[std::size_t((i - 1) + (j - 1) * gp_.nx)] == 0) continue;
+            if (first_k[std::size_t(i - 1) + std::size_t(j - 1) * std::size_t(gp_.nx)] == 0) continue;
             total_volume = total_volume + gp_.dx * gp_.dy * gp_.dz;
             cells.push_back((i - 1) + (j - 1) * gp_.nx);
           }
         }
       const real f = total_volume > 0 ? a.flux / total_volume : a.flux;
       if (maps[c].empty()) maps[c].assign(std::size_t(gp_.nx) * gp_.ny, real(0));
-      for (int t : cells) maps[c][std::size_t(t)] += f;  // overlapping sources: summed before adding
+      for (int const t : cells) maps[c][std::size_t(t)] += f;  // overlapping sources: summed before adding
     }
     if (!cfg_.area_sources.empty()) {
       area_k_.allocate(first_k.size());
@@ -424,11 +440,13 @@ void Simulation::allocate() {
           const real z = grid_.zPr(k);
           // linear_interpolation_eval: constant outside the table
           std::size_t i = 0;
-          real v;
           const int col = geo ? 2 - a : 1 + a;  // geostrophic: dp/dx = f vg, dp/dy = -f ug
-          if (z < rows.front()[0]) v = rows.front()[col];
-          else if (z > rows.back()[0]) v = rows.back()[col];
-          else {
+          real v = 0;
+          if (z < rows.front()[0]) {
+            v = rows.front()[col];
+          } else if (z > rows.back()[0]) {
+            v = rows.back()[col];
+          } else {
             while (i + 2 < rows.size() && z > rows[i + 1][0]) ++i;
             v = rows[i][col] + (z - rows[i][0]) * ((rows[i + 1][col] - rows[i][col]) / (rows[i + 1][0] - rows[i][0]));
           }
@@ -452,7 +470,7 @@ void Simulation::allocate() {
     std::vector<real> ones(6 * std::size_t(nxy), real(1));  // WMPoint(UVW)%ustar default = 1
     wm_ustar_.upload(ones.data(), ones.size());
   }
-  wm_ = WallModel{wm_ustar_.get(), wm_flux_.get(), nxy};
+  wm_ = WallModel{.ustar=wm_ustar_.get(), .flux=wm_flux_.get(), .nxy=nxy};
   if (gp_.wm_south || gp_.wm_north) {
     const int nxz = gp_.nx * gp_.nz;
     wm_ustar_y_.allocate(6 * std::size_t(nxz));
@@ -471,7 +489,7 @@ void Simulation::allocate() {
   ts_.allocate(std::size_t(ts_cap_));
   ts_host_.allocate(std::size_t(ts_cap_));
   if (cfg_.out.scalsum_time && cfg_.num_scalars > 0) {
-    const std::size_t n = std::size_t(cfg_.num_scalars);
+    const auto n = std::size_t(cfg_.num_scalars);
     scalsum_partial_.allocate(n * kScalarSumBlocks);
     scalsum_ring_.allocate(n * std::size_t(ts_cap_));
     scalsum_host_.allocate(n * std::size_t(ts_cap_));
@@ -490,7 +508,7 @@ void Simulation::allocate() {
       const double bound = opt_.batch * double(cfg_.ts.dt_max) / interval + 2.0 + behind;
       if (bound < double(fcap)) fcap = long(bound);
     }
-    const std::size_t np = std::size_t(out_->frame_plane_size(f));
+    const auto np = std::size_t(out_->frame_plane_size(f));
     const bool ft = cfg_.enable_buoyancy && fr.flags.temperature, fq = cfg_.enable_moisture && fr.flags.moisture;
     const int ns = out_->frame_scalars(f);
     const int nv = 4 + ns + int(ft) + int(fq);
@@ -498,8 +516,8 @@ void Simulation::allocate() {
     frame_times_.emplace_back(std::size_t(fcap));
     frame_host_.emplace_back(std::size_t(fcap) * nv * np);
     frame_times_host_.emplace_back(std::size_t(fcap));
-    frames_.f[f] = FrameDesc{fr.direction, out_->frame_index(f), int(fcap), nv, ns, fr.flags.scalars != 1, ft, fq,
-                             frame_data_.back().get(), frame_times_.back().get()};
+    frames_.f[f] = FrameDesc{.direction=fr.direction, .index=out_->frame_index(f), .capacity=int(fcap), .nvalues=nv, .nscal=ns, .sum=fr.flags.scalars != 1, .temperature=ft, .moisture=fq,
+                             .data=frame_data_.back().get(), .times=frame_times_.back().get()};
   }
   frames_.temperature_ref = cfg_.temperature_ref;
   frames_.moisture_ref = cfg_.moisture_ref;
@@ -525,7 +543,7 @@ void Simulation::setup_obstacles() {
   utype_[0] = os.Utype;
   utype_[1] = os.Vtype;
   utype_[2] = os.Wtype;
-  auto conv = [&](const InterpStencil& st, int comp) {
+  auto const conv = [&](const InterpStencil& st, int comp) {
     IBPointDev p{};
     p.id = L(st.i, st.j, st.k);
     p.comp = comp;
@@ -570,14 +588,14 @@ void Simulation::setup_obstacles() {
     for (std::size_t q = 0; q < ns; ++q) {
       for (int m = 0; m < pts[q].n; ++m) {  // reads the updated value of an earlier point
         const int r = pos[std::size_t(pts[q].src[m])];
-        if (r >= 0 && std::size_t(r) < q) level[q] = std::max(level[q], level[std::size_t(r)] + 1);
+        if (r >= 0 && std::cmp_less(r, q)) level[q] = std::max(level[q], level[std::size_t(r)] + 1);
       }
       for (int m = 0; m < pts[q].n; ++m) {  // reads the old value of a later point
         const int r = pos[std::size_t(pts[q].src[m])];
-        if (r >= 0 && std::size_t(r) > q) level[std::size_t(r)] = std::max(level[std::size_t(r)], level[q] + 1);
+        if (r >= 0 && std::cmp_greater(r, q)) level[std::size_t(r)] = std::max(level[std::size_t(r)], level[q] + 1);
       }
     }
-    const int nlev = ns ? *std::max_element(level.begin(), level.end()) + 1 : 0;
+    const int nlev = ns ? *std::ranges::max_element(level) + 1 : 0;
     if (nlev > 8) throw std::runtime_error("obstacles: too many dependency levels of the scalar IB points");
     std::vector<IBPointDev> sorted;
     ob_.n_scalfl_levels = nlev;
@@ -601,7 +619,7 @@ void Simulation::setup_obstacles() {
     // face is then the ghost image of the forcing point)
     const bool per[3] = {cfg_.btype[East] == BcType::Periodic, cfg_.btype[North] == BcType::Periodic,
                          cfg_.btype[Top] == BcType::Periodic};
-    auto mark = [&](int i, int j, int k, unsigned bit) {
+    auto const mark = [&](int i, int j, int k, unsigned bit) {
       if (i == gp_.nx + 1 && per[0]) i = 1;
       if (j == gp_.ny + 1 && per[1]) j = 1;
       if (k == gp_.nz + 1 && per[2]) k = 1;
@@ -789,7 +807,8 @@ void Simulation::setup_obstacles() {
   // point types for the near-obstacle form of CD4div (only needed with solid bodies)
   for (int c = 0; c < 3 && !cfg_.obstacles.empty(); ++c) {
     std::vector<signed char> t(utype_[c].size());
-    for (std::size_t q = 0; q < t.size(); ++q) t[q] = utype_[c][q] > 0 ? 1 : (utype_[c][q] < 0 ? -1 : 0);
+    for (std::size_t q = 0; q < t.size(); ++q)
+      t[q] = static_cast<signed char>(utype_[c][q] > 0 ? 1 : (utype_[c][q] < 0 ? -1 : 0));
     ob_adv_type_[c].allocate(t.size());
     ob_adv_type_[c].upload(t.data(), t.size());
     pp_.adv_type[c] = ob_adv_type_[c].get();
@@ -813,7 +832,7 @@ void Simulation::setup_profiles() {
   std::vector<double> ws, we;
   const std::string dir = opt_.output_dir + (opt_.output_dir.empty() || opt_.output_dir.back() == '/' ? "" : "/");
   if (avg_end > avg_start) {
-    prof_windows_.push_back({dir + "average_profiles/", avg_end});
+    prof_windows_.push_back({.dir=dir + "average_profiles/", .end=avg_end});
     ws.push_back(avg_start);
     we.push_back(avg_end);
   }
@@ -821,7 +840,7 @@ void Simulation::setup_profiles() {
     const long n = long(std::ceil((run_end - run_start) / pc.running_interval));
     for (long k = 1; k <= n; ++k) {
       const real a = run_start + real(k - 1) * pc.running_interval, b = run_start + real(k) * pc.running_interval;
-      prof_windows_.push_back({dir + "average_profiles-" + std::to_string(k) + "/", b});
+      prof_windows_.push_back({.dir=dir + "average_profiles-" + std::to_string(k) + "/", .end=b});
       ws.push_back(a);
       we.push_back(b);
     }
@@ -841,8 +860,8 @@ void Simulation::setup_profiles() {
   pb.cur = prof_cur_.get();
   {  // about 16 blocks of the column sums per multiprocessor, at least 256 columns each
     int device = 0, sms = 1;
-    CUDA_CHECK(cudaGetDevice(&device));
-    CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
+    cuda_check(cudaGetDevice(&device));
+    cuda_check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
     const int ncol = gp_.nx * gp_.ny;
     pb.chunks = std::clamp(div_up(16L * sms, pb.nlev), 1, std::max(1, ncol / 256));
     prof_part_.allocate(n * std::size_t(pb.chunks));
@@ -854,7 +873,7 @@ void Simulation::setup_profiles() {
     pb.adv_flux = prof_flux_.get();
     sf_.flux_profile = pb.adv_flux;
     for (int c = 0; c < n_scalars_; ++c)
-      if (!passive(c)) sf_.spec[std::size_t(c)].flux_profile = pb.adv_flux + scalar_kind_[std::size_t(c)] * pb.nlev;
+      if (!passive(c)) sf_.spec[std::size_t(c)].flux_profile = pb.adv_flux + std::ptrdiff_t(scalar_kind_[std::size_t(c)]) * pb.nlev;
   }
   const real filter_ratio = cfg_.filtertype == 1 ? real(2) : real(1);
   // Ck = 0.1 is a single-precision literal in StressProfiles
@@ -886,7 +905,7 @@ void Simulation::setup_profiles() {
   prof_ring_.allocate(n * std::size_t(pb.inst_capacity));
   pb.inst_ring = prof_ring_.get();
 
-  prof_inst_ = {inst, inst_start, inst_end, pc.instant_interval};
+  prof_inst_ = {.enabled=inst, .start=inst_start, .end=inst_end, .interval=pc.instant_interval};
 }
 
 // OutTStep, before the time series: with profiles, ComputeViscsWM on the
@@ -906,7 +925,7 @@ void Simulation::drain_profiles(bool final) {
   const StepState& s = st_host_[0];
   for (long k = prof_inst_written_ + 1; k <= s.prof_inst_number; ++k) {
     const long slot = k % pb_.inst_capacity;
-    CUDA_CHECK(cudaMemcpy(buf.data(), pb_.inst_ring + slot * long(n), n * sizeof(real), cudaMemcpyDeviceToHost));
+    cuda_check(cudaMemcpy(buf.data(), pb_.inst_ring + slot * long(n), n * sizeof(real), cudaMemcpyDeviceToHost));
     save_profiles(cfg_, grid_, buf, prof_inst_dir_, k + 1);
   }
   prof_inst_written_ = s.prof_inst_number;
@@ -914,17 +933,17 @@ void Simulation::drain_profiles(bool final) {
     auto& win = prof_windows_[w];
     // no later step can add to a window that ended before the current time
     if (win.saved || !(final || real(s.time) > win.end)) continue;
-    CUDA_CHECK(cudaMemcpy(buf.data(), pb_.win + w * n, n * sizeof(real), cudaMemcpyDeviceToHost));
+    cuda_check(cudaMemcpy(buf.data(), pb_.win + w * n, n * sizeof(real), cudaMemcpyDeviceToHost));
     save_profiles(cfg_, grid_, buf, win.dir, 0);
     win.saved = true;
   }
 }
 
-void Simulation::upload_state() { CUDA_CHECK(cudaMemcpy(st_.get(), &st0_, sizeof(StepState), cudaMemcpyHostToDevice)); }
+void Simulation::upload_state() { cuda_check(cudaMemcpy(st_.get(), &st0_, sizeof(StepState), cudaMemcpyHostToDevice)); }
 
 StepState Simulation::state() const {
-  StepState s;
-  CUDA_CHECK(cudaMemcpy(&s, st_.get(), sizeof(StepState), cudaMemcpyDeviceToHost));
+  StepState s{};
+  cuda_check(cudaMemcpy(&s, st_.get(), sizeof(StepState), cudaMemcpyDeviceToHost));
   return s;
 }
 
@@ -972,25 +991,25 @@ void Simulation::initialize() {
     s.frame_trigger[f] = due ? 1 : 0;
     if (due) {
       s.frame_number[f] = 0;
-      CUDA_CHECK(cudaMemcpy(frame_times_[f].get(), &t, sizeof(double), cudaMemcpyHostToDevice));
+      cuda_check(cudaMemcpy(frame_times_[f].get(), &t, sizeof(double), cudaMemcpyHostToDevice));
     }
   }
-  TimeSeriesSample s0{0, t, t, 0, 0, 0};
-  CUDA_CHECK(cudaMemcpy(ts_.get(), &s0, sizeof s0, cudaMemcpyHostToDevice));
+  TimeSeriesSample s0{.step=0, .time=t, .time0=t, .dt=0, .ustar=0, .ustar_pr=0};
+  cuda_check(cudaMemcpy(ts_.get(), &s0, sizeof s0, cudaMemcpyHostToDevice));
   s.step_dt = 1;  // InitialConditions' placeholder dt: only its sign matters for the outputs at t = start
   upload_state();
   const Vel u = vel(0);
   if (profiles_) {
-    launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, false, st_.get(), stream_);
-    launch_scalar_bounds(gp_, scalars(0), st_.get(), stream_);
+    launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, false, st_.get(), stream_.get());
+    launch_scalar_bounds(gp_, scalars(0), st_.get(), stream_.get());
   }
-  launch_end_step(gp_, pr_.get(), wm_, st_.get(), ts_.get(), ts_cap_, frames_, false, stream_, &ob_);
-  enqueue_scalar_sums(0, stream_);
-  launch_frames(gp_, u, pr_.get(), scalar(0, 0), scalar(0, 1), frames_, st_.get(), stream_);
-  for (int l = 0; l < cfg_.num_scalars; ++l) launch_frame_scalar(gp_, scalar(0, 2 + l), l, frames_, st_.get(), stream_);
-  end_of_step_outputs(u, 0, stream_);
+  launch_end_step(gp_, pr_.get(), wm_, st_.get(), ts_.get(), ts_cap_, frames_, false, stream_.get(), &ob_);
+  enqueue_scalar_sums(0, stream_.get());
+  launch_frames(gp_, u, pr_.get(), scalar(0, 0), scalar(0, 1), frames_, st_.get(), stream_.get());
+  for (int l = 0; l < cfg_.num_scalars; ++l) launch_frame_scalar(gp_, scalar(0, 2 + l), l, frames_, st_.get(), stream_.get());
+  end_of_step_outputs(u, 0, stream_.get());
   // TMarchRK3, first call: BoundUVW(U, V, W) (IBMomentum follows in run())
-  launch_fill_velocity_ghosts(gp_, u, stream_);
+  launch_fill_velocity_ghosts(gp_, u, stream_.get());
   stream_.sync();
   drain(false);
 
@@ -1002,7 +1021,7 @@ void Simulation::initialize() {
 void Simulation::initial_conditions() {
   const bool inlet = cfg_.btype[West] == BcType::TurbulentInlet;
   InitialFields iv = make_initial_fields(cfg_, grid_, opt_.rng_threads, opt_.stg_dt_aliased, inlet ? &stg_ : nullptr);
-  const std::size_t n = std::size_t(gp_.L.size);
+  const auto n = std::size_t(gp_.L.size);
   if (inlet) setup_inlet(iv.stg_dt);
   if (sc_inlet_profile_[0].get()) sc_inlet_profile_[0].upload(iv.T_inlet.data(), iv.T_inlet.size());
   if (sc_inlet_profile_[1].get()) sc_inlet_profile_[1].upload(iv.Q_inlet.data(), iv.Q_inlet.size());
@@ -1013,14 +1032,14 @@ void Simulation::initial_conditions() {
       for (int k = 1; k <= cn[c][2]; ++k)
         for (int j = 1; j <= cn[c][1]; ++j)
           for (int i = 1; i <= cn[c][0]; ++i) {
-            const std::size_t id = std::size_t(gp_.L(i, j, k));
+            const auto id = std::size_t(gp_.L(i, j, k));
             if (utype_[c][id] > 0) (*f[c])[id] = 0;
           }
   }
   u_[0][0].upload(iv.U.data(), n);
   u_[0][1].upload(iv.V.data(), n);
   u_[0][2].upload(iv.W.data(), n);
-  for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {  // passive scalars start at zero
+  for (std::size_t c = 0; std::cmp_less(c ,n_scalars_); ++c) {  // passive scalars start at zero
     if (scalar_kind_[c] >= 2) continue;
     const auto& f = scalar_kind_[c] == 0 ? iv.T : iv.Q;
     sc_[0][c].upload(f.data(), n);
@@ -1029,28 +1048,28 @@ void Simulation::initial_conditions() {
     pr_.upload(iv.Pr.data(), n);
     std::printf(" top_pressure: %.15g\n", iv.top_pressure);
   }
-  launch_fill_scalar(nu_.get(), gp_.L.size, pp_.nu_mol, stream_);
-  if (n_scalars_ > 0) launch_fill_scalar(tdiff_.get(), gp_.L.size, pp_.diff_mol, stream_);
+  launch_fill_scalar(nu_.get(), gp_.L.size, pp_.nu_mol, stream_.get());
+  if (n_scalars_ > 0) launch_fill_scalar(tdiff_.get(), gp_.L.size, pp_.diff_mol, stream_.get());
 
   const Vel u = vel(0);
   StepState* st = st_.get();
   // BoundUVW + PressureCorrection(U, V, W, Pr, Q, 1): projection with dt2 = 1.
   // Velocity ghosts are *not* refreshed afterwards (as in ELMM, where the
   // following SubgridModel / ComputeUVWFluxesWM see the pre-projection ghosts).
-  launch_fill_velocity_ghosts(gp_, u, stream_);  // with the mean inlet velocity
+  launch_fill_velocity_ghosts(gp_, u, stream_.get());  // with the mean inlet velocity
   launch_boundary_flux_correction(gp_, u, inlet_partial_.get(), cfg_.correct_mass_flux[West],
-                                  cfg_.correct_mass_flux[East], st, stream_);
-  launch_divergence(gp_, u, rhs_.get(), 0, st, stream_);
-  poisson_->solve(phi_.get(), rhs_.get(), stream_);
-  launch_projection(gp_, u, pr_.get(), phi_.get(), 0, false, st, stream_);
+                                  cfg_.correct_mass_flux[East], st, stream_.get());
+  launch_divergence(gp_, u, rhs_.get(), 0, st, stream_.get());
+  poisson_->solve(phi_.get(), rhs_.get(), stream_.get());
+  launch_projection(gp_, u, pr_.get(), phi_.get(), 0, false, st, stream_.get());
   // SubgridModel, the subgrid diffusivity, ComputeViscsWM and ComputeUVWFluxesWM
   PhysicsParams pp0 = pp_;
   pp0.pr_sgs = real(0.6f);  // InitialConditions uses constPr_sgs for every model
   if (profiles_) pp0.scalar_wall = 0;  // done below, with the wall viscosity the profiles see
   launch_stage_prologue(gp_, pp0, u, tmp3(adv_), nu_.get(), n_scalars_ ? tdiff_.get() : nullptr, wm_, false, false,
-                        st, stream_);
-  if (profiles_) launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, true, st, stream_);
-  if (ob_.enabled) launch_wall_points(gp_, pp_, u, ob_, st, stream_);  // ComputeUVWFluxesWM
+                        st, stream_.get());
+  if (profiles_) launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, true, st, stream_.get());
+  if (ob_.enabled) launch_wall_points(gp_, pp_, u, ob_, st, stream_.get());  // ComputeUVWFluxesWM
   stream_.sync();
 }
 
@@ -1105,8 +1124,8 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     mark("momentum");
     if (n_scalars_) {
       if (stage == 3 && sf.flux_profile)
-        CUDA_CHECK(cudaMemsetAsync(sf.flux_profile, 0, 2 * std::size_t(gp_.nz + 2) * sizeof(real), s));
-      launch_scalar_update(gp_, pp_, in, sf, stage, st, s);  // ScalarRK3
+        cuda_check(cudaMemsetAsync(sf.flux_profile, 0, 2 * std::size_t(gp_.nz + 2) * sizeof(real), s));
+      launch_scalar_update(gp_, in, sf, stage, st, s);  // ScalarRK3
       mark("scalars");
     }
     // BoundUVW(U2): the forcing-point stencils may read any ghost layer; the inlet's ghost cells
@@ -1151,7 +1170,7 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
   if (profiles_) launch_scalar_wall_points(gp_, pp_, in, nu_.get(), wm_, false, st, s);
   if (n_scalars_ && (profiles_ || scalar_stats_)) {
     // the end of ScalarRK3 refreshes the ghosts with the diffusivity of the last stage
-    ScalarFields fin = scalars(sc_in);
+    ScalarFields const fin = scalars(sc_in);
     launch_scalar_bounds(gp_, fin, st, s);
   }
   launch_end_step(gp_, pr_.get(), wm_, st, ts_.get(), ts_cap_, frames_, true, s, &ob_);
@@ -1159,7 +1178,7 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
   if (cfg_.averaging()) {
     const real* sc[2] = {nullptr, nullptr};
     real* sca[2] = {nullptr, nullptr};
-    for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {
+    for (std::size_t c = 0; std::cmp_less(c ,n_scalars_); ++c) {
       const int kind = scalar_kind_[c];
       if (kind < 2 && sc_avg_[c].get()) {
         sc[kind] = sc_[sc_in][c].get();
@@ -1168,7 +1187,7 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
     }
     launch_accumulate_averages(gp_, in, pr_.get(), sc, tmp3(avg_), pr_avg_.get(), sca, st, s);
     if (stress_.uu) launch_accumulate_stresses(gp_, in, nu_.get(), pp_.nu_mol, stress_, st, s);
-    for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {
+    for (std::size_t c = 0; std::cmp_less(c ,n_scalars_); ++c) {
       if (scalar_kind_[c] < 2) continue;
       ScalarStats ss;
       ss.s = sc_[sc_in][c].get();
@@ -1198,19 +1217,19 @@ void Simulation::build_graphs() {
   };
   using Graph = std::unique_ptr<std::remove_pointer_t<cudaGraph_t>, GraphDeleter>;
   for (int parity = 0; parity < 2; ++parity) {
-    CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
+    cuda_check(cudaStreamBeginCapture(stream_.get(), cudaStreamCaptureModeThreadLocal));
     cudaGraph_t captured = nullptr;
     try {
-      if (prof_) prof_->begin(stream_);
-      enqueue_step(parity, stream_);
+      if (prof_) prof_->begin(stream_.get());
+      enqueue_step(parity, stream_.get());
     } catch (...) {
-      cudaStreamEndCapture(stream_, &captured);  // leaves the stream usable
+      cudaStreamEndCapture(stream_.get(), &captured);  // leaves the stream usable
       const Graph discarded(captured);
       throw;
     }
-    CUDA_CHECK(cudaStreamEndCapture(stream_, &captured));
+    cuda_check(cudaStreamEndCapture(stream_.get(), &captured));
     const Graph g(captured);
-    CUDA_CHECK(cudaGraphInstantiate(&graph_[parity], g.get(), 0));
+    cuda_check(cudaGraphInstantiate(&graph_[parity], g.get(), 0));
   }
 }
 
@@ -1261,14 +1280,14 @@ void Simulation::launch_batch(int n) {
     const std::size_t set = inlet_host_.size();
     for (long q = step; q < step + n; ++q) {
       stg_->next_random(inlet_host_.data());
-      CUDA_CHECK(cudaMemcpy(inlet_random_.get() + std::size_t(q % inlet_.ring) * set, inlet_host_.data(),
+      cuda_check(cudaMemcpy(inlet_random_.get() + std::size_t(q % inlet_.ring) * set, inlet_host_.data(),
                             set * sizeof(real), cudaMemcpyHostToDevice));
     }
   }
   for (int b = 0; b < n; ++b, ++step) {
     const int parity = int(step % 2);
-    if (opt_.use_graphs) CUDA_CHECK(cudaGraphLaunch(graph_[parity], stream_));
-    else enqueue_step(parity, stream_);
+    if (opt_.use_graphs) cuda_check(cudaGraphLaunch(graph_[parity], stream_.get()));
+    else enqueue_step(parity, stream_.get());
   }
 }
 
@@ -1278,13 +1297,13 @@ void Simulation::print_profile() const {
 
 void Simulation::drain(bool print) {
   // 1) small state + time-series ring
-  CUDA_CHECK(cudaMemcpyAsync(st_host_.get(), st_.get(), sizeof(StepState), cudaMemcpyDeviceToHost, stream_));
-  CUDA_CHECK(cudaMemcpyAsync(ts_host_.get(), ts_.get(), sizeof(TimeSeriesSample) * ts_cap_, cudaMemcpyDeviceToHost,
-                             stream_));
-  const std::size_t nsum = std::size_t(cfg_.num_scalars);
+  cuda_check(cudaMemcpyAsync(st_host_.get(), st_.get(), sizeof(StepState), cudaMemcpyDeviceToHost, stream_.get()));
+  cuda_check(cudaMemcpyAsync(ts_host_.get(), ts_.get(), sizeof(TimeSeriesSample) * ts_cap_, cudaMemcpyDeviceToHost,
+                             stream_.get()));
+  const auto nsum = std::size_t(cfg_.num_scalars);
   if (scalsum_ring_.get())
-    CUDA_CHECK(cudaMemcpyAsync(scalsum_host_.get(), scalsum_ring_.get(), sizeof(real) * nsum * std::size_t(ts_cap_),
-                               cudaMemcpyDeviceToHost, stream_));
+    cuda_check(cudaMemcpyAsync(scalsum_host_.get(), scalsum_ring_.get(), sizeof(real) * nsum * std::size_t(ts_cap_),
+                               cudaMemcpyDeviceToHost, stream_.get()));
   stream_.sync();
   // 2) only the frame slots written since the last drain
   bool copied = false;
@@ -1293,10 +1312,10 @@ void Simulation::drain(bool print) {
     const std::size_t slot_size = std::size_t(frames_.f[f].nvalues) * std::size_t(out_->frame_plane_size(f));
     for (long n = frames_written_[f] + 1; n <= st_host_[0].frame_number[f]; ++n) {
       const long slot = n % cap;
-      CUDA_CHECK(cudaMemcpyAsync(frame_host_[f].get() + slot * slot_size, frame_data_[f].get() + slot * slot_size,
-                                 slot_size * sizeof(real), cudaMemcpyDeviceToHost, stream_));
-      CUDA_CHECK(cudaMemcpyAsync(frame_times_host_[f].get() + slot, frame_times_[f].get() + slot, sizeof(double),
-                                 cudaMemcpyDeviceToHost, stream_));
+      cuda_check(cudaMemcpyAsync(frame_host_[f].get() + slot * slot_size, frame_data_[f].get() + slot * slot_size,
+                                 slot_size * sizeof(real), cudaMemcpyDeviceToHost, stream_.get()));
+      cuda_check(cudaMemcpyAsync(frame_times_host_[f].get() + slot, frame_times_[f].get() + slot, sizeof(double),
+                                 cudaMemcpyDeviceToHost, stream_.get()));
       copied = true;
     }
   }
@@ -1340,7 +1359,7 @@ void Simulation::run() {
   // TMarchRK3, first call: IBMomentum(U, V, W) before the first time step (not
   // part of the initial state, which is output when no step is taken)
   if (ob_.enabled && !st_host_[0].stop && st_host_[0].step == 0) {
-    launch_ib_apply(gp_, vel(0), ob_, false, st_.get(), stream_);  // no BoundUVW follows in ELMM
+    launch_ib_apply(gp_, vel(0), ob_, false, st_.get(), stream_.get());  // no BoundUVW follows in ELMM
   }
   stream_.sync();
   const auto t0 = Clock::now();
@@ -1388,7 +1407,8 @@ void Simulation::finalize() {
   stream_.sync();
   if (!opt_.write_outputs) return;
   const int cur = int(st_host_[0].step % 2);
-  HostField U = download(u_[cur][0]), V = download(u_[cur][1]), W = download(u_[cur][2]), P = download(pr_);
+  const HostField U = download(u_[cur][0]), V = download(u_[cur][1]), W = download(u_[cur][2]);
+  HostField P = download(pr_);  // shifted by the reference pressure below
   OutputScalars sc;
   HostField T, Q, Nu;
   if (cfg_.enable_buoyancy) sc.T = &(T = download_scalar(0));
@@ -1417,7 +1437,7 @@ void Simulation::finalize() {
     HostField Ta, Qa;
     std::vector<HostField*> fields{&Ua, &Va, &Wa, &Pa};
     std::vector<HostField> s_avg, s_var, s_fl;  // passive scalars
-    for (std::size_t c = 0; c < std::size_t(n_scalars_); ++c) {
+    for (std::size_t c = 0; std::cmp_less(c ,n_scalars_); ++c) {
       const int kind = scalar_kind_[c];
       if (kind == 0 && sc_avg_[c].get()) {
         Ta = download(sc_avg_[c]);

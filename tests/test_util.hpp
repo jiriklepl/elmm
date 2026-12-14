@@ -18,11 +18,13 @@ inline std::filesystem::path unique_temp_path(const std::string& name) {
   return std::filesystem::temp_directory_path() / ("elmm_test_" + tag + "_" + name);
 }
 
-}  // namespace elmm::test
-
-// Obstacles from OFF files need CGAL; without it (ELMM_WITH_CGAL=OFF) such tests are skipped.
+// Obstacles from OFF files need CGAL; without it (ELMM_WITH_CGAL=OFF) such tests are skipped:
+//   if (!elmm::test::kWithCgal) SKIP(elmm::test::kNoCgal);
 #ifdef ELMM_WITH_CGAL
-#define ELMM_REQUIRE_CGAL() static_cast<void>(0)
+inline constexpr bool kWithCgal = true;
 #else
-#define ELMM_REQUIRE_CGAL() SKIP("elmm-gpu was built without CGAL (ELMM_WITH_CGAL=OFF)")
+inline constexpr bool kWithCgal = false;
 #endif
+inline constexpr const char* kNoCgal = "elmm-gpu was built without CGAL (ELMM_WITH_CGAL=OFF)";
+
+}  // namespace elmm::test

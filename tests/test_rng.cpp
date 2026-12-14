@@ -2,7 +2,7 @@
 
 #include "init/rng.hpp"
 
-using namespace elmm::rng;
+namespace elmm::rng {
 
 // Reference values produced by ELMM's rng_par_zig.f90 (rng_init(3, seed) with the
 // init_random_seed seed, six rng_norm draws per stream, then draw 200007 of stream 0).
@@ -23,7 +23,7 @@ TEST_CASE("ziggurat normals are bit-identical to ELMM", "[rng]") {
 }
 
 TEST_CASE("libgomp static schedule chunks", "[rng]") {
-  long b, e;
+  long b = 0, e = 0;
   static_chunk(10, 3, 0, b, e);
   CHECK((b == 0 && e == 4));
   static_chunk(10, 3, 1, b, e);
@@ -31,3 +31,5 @@ TEST_CASE("libgomp static schedule chunks", "[rng]") {
   static_chunk(10, 3, 2, b, e);
   CHECK((b == 7 && e == 10));
 }
+
+}  // namespace elmm::rng

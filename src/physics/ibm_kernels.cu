@@ -5,9 +5,14 @@
 //   ComputeUVWFluxesWM for wall-model points of any orientation.
 
 #include <cfloat>
+#include <cmath>
 
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
+#include "physics/state.hpp"
 #include "physics/wall_functions.cuh"
 
 namespace elmm {
@@ -134,7 +139,7 @@ __global__ void wall_points_kernel(GridParams gp, PhysicsParams pp, const real* 
     ob.wall_ustar[t] = wm_ustar_scalar(ob.wall_ustar[t], mag, side, pp.nu_mol, pp.temperature_ref, fabs(d2) / dist);
     return;
   }
-  real us = wm_ustar_uvw(ob.wall_ustar[t], mag, side, pp.nu_mol, pp.temperature_ref, pp.grav_acc);
+  real const us = wm_ustar_uvw(ob.wall_ustar[t], mag, side, pp.nu_mol, pp.temperature_ref, pp.grav_acc);
   ob.wall_ustar[t] = us;
   const real eps = sqrt(sizeof(real) == 4 ? real(FLT_EPSILON) : real(DBL_EPSILON));
   real f = 0;
@@ -153,30 +158,30 @@ void launch_ib_null(const GridParams& gp, Vel u, const ObstacleDev& ob, const St
   const int n = ob.n_ib_all - ob.n_ib;
   if (n <= 0) return;
   ib_null_kernel<<<div_up(n, 128), 128, 0, s>>>(gp, u.u, u.v, u.w, ob.ib + ob.n_ib, n, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_ib_apply(const GridParams& gp, Vel u, const ObstacleDev& ob, bool ghosts, const StepState* st,
                      cudaStream_t s) {
   if (ob.n_ib == 0) return;
   ib_gather_kernel<<<div_up(ob.n_ib, 128), 128, 0, s>>>(u.u, u.v, u.w, ob.ib, ob.ib_val, ob.n_ib, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
   ib_write_kernel<<<div_up(ob.n_ib, 128), 128, 0, s>>>(gp, u.u, u.v, u.w, ob.ib, ob.ib_val, ob.n_ib, ghosts, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_ib_viscosity(const GridParams& gp, const PhysicsParams& pp, real* nu, real* tdiff, const ObstacleDev& ob,
                          const StepState* st, cudaStream_t s) {
   if (ob.n_scalfl_levels == 0) return;
   ib_viscosity_kernel<<<1, 1024, 0, s>>>(gp, pp, nu, tdiff, ob, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 void launch_wall_points(const GridParams& gp, const PhysicsParams& pp, CVel u, const ObstacleDev& ob,
                         const StepState* st, cudaStream_t s) {
   if (ob.n_wall == 0) return;
   wall_points_kernel<<<div_up(ob.n_wall, 128), 128, 0, s>>>(gp, pp, u.u, u.v, u.w, ob, st);
-  CUDA_CHECK_LAUNCH();
+  cuda_check_launch();
 }
 
 }  // namespace elmm

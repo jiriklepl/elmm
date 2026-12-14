@@ -27,7 +27,7 @@ class GetFile {
   double next_real();
   long next_int();
   bool next_logical();
-  bool at_end() const { return pos_ >= lines_.size(); }
+  [[nodiscard]] bool at_end() const { return pos_ >= lines_.size(); }
 
  private:
   std::vector<std::string> lines_;
@@ -47,12 +47,12 @@ struct TreeField {
   std::string name;
   std::string value;  // raw text for scalar / array values (arrays keep brackets)
   std::vector<TreeObject> nested;  // non-empty if the value is "( ... )"
-  bool is_object() const { return !nested.empty(); }
+  [[nodiscard]] bool is_object() const { return !nested.empty(); }
 };
 struct TreeObject {
   std::string name;
   std::vector<TreeField> fields;
-  const TreeField* find(const std::string& field) const;  // exact (case-sensitive), as ELMM
+  [[nodiscard]] const TreeField* find(const std::string& field) const;  // exact (case-sensitive), as ELMM
 };
 
 std::vector<TreeObject> parse_tree_file(const std::string& path);
