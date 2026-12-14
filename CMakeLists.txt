@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 4.0)  # poisson-solver requires 4.0
 # Targets: 86 = RTX 3060 Ti (development), 120 = RTX PRO 6000 Blackwell (production).
 # Must be set before project(), which otherwise picks the compiler default.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
@@ -33,10 +33,10 @@ find_package(CUDAToolkit REQUIRED)
 # ----------------------------------------------------------------------------
 include(FetchContent)
 
+# Dependencies are pinned by commit (tags can move).
 FetchContent_Declare(cxxopts
   GIT_REPOSITORY https://github.com/jarro2783/cxxopts.git
-  GIT_TAG v3.3.1
-  GIT_SHALLOW TRUE)
+  GIT_TAG 44380e5a44706ab7347f400698c703eb2a196202)  # v3.3.1
 
 # GPU Poisson solver (port of PoisFFT). A local checkout can be used with
 #   -DFETCHCONTENT_SOURCE_DIR_POISSON_SOLVER=/path/to/poisson-solver
@@ -67,8 +67,7 @@ endif()
 if(ELMM_BUILD_TESTS)
   FetchContent_Declare(Catch2
     GIT_REPOSITORY https://github.com/catchorg/Catch2.git
-    GIT_TAG v3.7.1
-    GIT_SHALLOW TRUE)
+    GIT_TAG fa43b77429ba76c462b1898d6cd2f2d7a9416b14)  # v3.7.1
   FetchContent_MakeAvailable(Catch2)
 endif()
 

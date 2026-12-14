@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Compare ELMM legacy-VTK outputs (RECTILINEAR_GRID, BINARY, big-endian float32).
 
-Usage: compare_vtk.py <dir_or_file_A> <dir_or_file_B> [files...]
+Usage: compare_vtk.py [--precision sp|dp] <dir_or_file_A> <dir_or_file_B> [files...]
 With directories, compares the common files (default: out.vtk U.vtk V.vtk W.vtk
-frame-*-0.vtk) and the time series (times.unf, Retau.unf).
+frame-*-0.vtk) and the time series (times.unf, Retau.unf), which are in the
+working precision of the run (--precision, default sp).
 """
+import argparse
 import os
 import re
-import sys
 
 import numpy as np
 
@@ -72,9 +73,9 @@ def compare_file(a, b):
         print(f"  {k:6s} max|A| {scale:10.4e}  max|A-B| {d.max():10.4e}  rel.max {d.max()/scale:9.2e}  rel.L2 {rel_l2:9.2e}")
 
 
-def compare_series(a, b, name, width):
-    x = np.fromfile(a, "<f4").reshape(-1, width)
-    y = np.fromfile(b, "<f4").reshape(-1, width)
+def compare_series(a, b, name, width, dtype="<f4"):
+    x = np.fromfile(a, dtype).reshape(-1, width)
+    y = np.fromfile(b, dtype).reshape(-1, width)
     n = min(len(x), len(y))
     print(f"{name}: {len(x)} vs {len(y)} samples")
     if n:
@@ -83,9 +84,16 @@ def compare_series(a, b, name, width):
 
 
 def main():
-    a, b = sys.argv[1], sys.argv[2]
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("a")
+    ap.add_argument("b")
+    ap.add_argument("files", nargs="*")
+    ap.add_argument("--precision", choices=("sp", "dp"), default="sp")
+    args = ap.parse_args()
+    a, b = args.a, args.b
+    dtype = "<f4" if args.precision == "sp" else "<f8"
     if os.path.isdir(a):
-        names = sys.argv[3:] or ["out.vtk", "U.vtk", "V.vtk", "W.vtk"] + sorted(
+        names = args.files or ["out.vtk", "U.vtk", "V.vtk", "W.vtk"] + sorted(
             f for f in os.listdir(a) if re.match(r"frame-.*-0\.vtk", f))
         for n in names:
             if os.path.exists(os.path.join(b, n)):
@@ -94,7 +102,7 @@ def main():
                 print(f"{n}: missing in {b}")
         for n, w in (("times.unf", 1), ("Retau.unf", 2)):
             if os.path.exists(os.path.join(a, n)) and os.path.exists(os.path.join(b, n)):
-                compare_series(os.path.join(a, n), os.path.join(b, n), n, w)
+                compare_series(os.path.join(a, n), os.path.join(b, n), n, w, dtype)
     else:
         compare_file(a, b)
 

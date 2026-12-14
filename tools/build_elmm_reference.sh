@@ -128,6 +128,10 @@ for pass in $(seq 1 20); do
     fi
     pending=("${failed[@]}")
 done
+if (( ${#failed[@]} > 0 )); then
+    echo "build failed after 20 passes; units: ${failed[*]}" >&2
+    exit 1
+fi
 
 objs=()
 for f in "${units[@]}"; do objs+=("$obj/$f.o"); done

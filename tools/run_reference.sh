@@ -4,7 +4,7 @@
 # With OMP threads = 1 the random initial conditions are reproducible by
 # elmm-gpu --rng-threads 1 (the default).
 set -e
-BIN=$1; CASE=$2; RUN=$3; STEPS=$4; THREADS=${5:-1}
+BIN=$(realpath "$1"); CASE=$2; RUN=$3; STEPS=$4; THREADS=${5:-1}  # BIN runs from inside RUN
 mkdir -p "$RUN/output"
 cp "$CASE"/*.conf "$RUN"/
 [ -d "$CASE/input" ] && cp -r "$CASE/input" "$RUN"/  # obstacle geometry etc.

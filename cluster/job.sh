@@ -51,7 +51,7 @@ log "case $case_dir, precision $precision, grid ${grid:-as configured}, steps ${
 elmm_rev="$(git -C "$src/elmm" rev-parse --short=12 HEAD)"
 script_rev="$(sha1sum "$repo/tools/build_elmm_reference.sh" | cut -c1-8)"
 # Builds are specific to the CPU (-march=native) and to the toolchain (container vs. native modules).
-env_tag="$( { grep -m1 'model name' /proc/cpuinfo; "${FC:-gfortran}" --version | head -1
+env_tag="$( { grep -m1 'model name' /proc/cpuinfo || uname -m; "${FC:-gfortran}" --version | head -1
               "${CXX:-c++}" --version | head -1; nvcc --version | tail -1; } | sha1sum | cut -c1-8)"
 fdir="$cache/build/elmm-$elmm_rev-$script_rev-$variant-$env_tag"
 (
@@ -118,14 +118,20 @@ done
 
 # ---- where the GPU time goes (a separate short run; profiling slows the loop down) ----
 log "GPU kernel profile"
+profile_steps=$(( ${steps:-400} < 400 ? ${steps:-400} : 400 ))
 "$gdir/src/elmm-gpu" -c "$out/case" -o "$out/gpu/profile-output" --rng-threads "$threads" -q --no-output --profile \
-    > "$out/gpu/profile.log" 2>&1 || { tail -5 "$out/gpu/profile.log"; exit 1; }
+    --max-steps "$profile_steps" > "$out/gpu/profile.log" 2>&1 || { tail -5 "$out/gpu/profile.log"; exit 1; }
 sed -n '/Kernel profile/,$p' "$out/gpu/profile.log" > "$out/gpu/profile.txt"
 
 # ---- comparison ----
-meta="$(printf '{"node":"%s","gpu_arch":"sm_%s","case":"%s","grid":"%s","steps":"%s","threads":%s,"fast_fp":%s,"repeats":%s,"elmm_rev":"%s","elmm_gpu_rev":"%s"}' \
-    "${SLURMD_NODENAME:-$(hostname)}" "$cc" "$case_dir" "$grid" "$steps" "$threads" "$fast" "$repeats" "$elmm_rev" \
-    "$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)")"
+# (built by Python, which quotes the strings, e.g. a case path with quotes in it)
+meta="$(python3 -c 'import json, sys
+k = ["node", "gpu_arch", "case", "grid", "steps", "threads", "fast_fp", "repeats", "elmm_rev", "elmm_gpu_rev"]
+m = dict(zip(k, sys.argv[1:]))
+for n in ("threads", "fast_fp", "repeats"):
+    m[n] = int(m[n])
+print(json.dumps(m))' "${SLURMD_NODENAME:-$(hostname)}" "sm_$cc" "$case_dir" "$grid" "$steps" "$threads" "$fast" \
+    "$repeats" "$elmm_rev" "$(git -C "$repo" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)")"
 log "comparing outputs of run 1"
 status=0
 python3 "$repo/tools/compare_runs.py" --ref "$out/fortran/run1/output" --gpu "$out/gpu/run1/output" \

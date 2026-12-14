@@ -33,7 +33,7 @@ optimises for that; see [Performance](#performance).
 
 ## Build
 
-Requirements: CMake ≥ 3.28, a C++20 compiler, CUDA Toolkit (tested with 13.5),
+Requirements: CMake ≥ 4.0 (required by poisson-solver), a C++20 compiler, CUDA Toolkit (tested with 13.5),
 OpenSSL Crypto (needed by poisson-solver), Boost headers (needed by CGAL). cxxopts,
 Catch2, poisson-solver, VkFFT and CGAL (headers only) are fetched automatically.
 

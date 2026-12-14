@@ -126,7 +126,15 @@ sif="$(realpath -m "$sif")"
 case "$repo$cache$output" in *:*|*,*) fail "paths must not contain ':' or ',' (Apptainer bind syntax)" ;; esac
 
 job_args=(--cache "$cache" --out "$output" --precision "$precision" --threads "$threads" --repeats "$repeats")
-if [[ -n "$config" ]]; then job_args+=(--config "$(cd "$config" && pwd)"); else job_args+=(--case "$case_name"); fi
+binds="$repo,$cache,$output"  # what the image sees
+if [[ -n "$config" ]]; then
+    config="$(cd "$config" && pwd)"
+    case "$config" in *:*|*,*) fail "--config must not contain ':' or ',' (Apptainer bind syntax)" ;; esac
+    case "$config/" in "$repo"/*|"$cache"/*|"$output"/*) ;; *) binds="$binds,$config" ;; esac
+    job_args+=(--config "$config")
+else
+    job_args+=(--case "$case_name")
+fi
 [[ -n "$grid" ]] && job_args+=(--grid "$grid")
 [[ -n "$steps" ]] && job_args+=(--steps "$steps")
 ((fast)) && job_args+=(--fast-fp)
@@ -144,7 +152,7 @@ script="$output/job.sbatch"
     echo "#SBATCH --time=$time_limit"
     echo "#SBATCH --output=$output/slurm-%j.out"
     echo 'set -euo pipefail'
-    printf 'repo=%q\ncache=%q\noutput=%q\nsif=%q\nruntime=%q\n' "$repo" "$cache" "$output" "$sif" "$runtime"
+    printf 'repo=%q\ncache=%q\noutput=%q\nsif=%q\nruntime=%q\nbinds=%q\n' "$repo" "$cache" "$output" "$sif" "$runtime" "$binds"
     printf 'job_args=('; printf ' %q' "${job_args[@]}"; printf ' )\n'
     cat <<'EOF'
 job_args+=(--jobs "${SLURM_CPUS_PER_TASK:-$(nproc)}")
@@ -165,7 +173,7 @@ if [[ "$runtime" == apptainer ]]; then
     env_args=(--cleanenv)
     [[ -n "${CUDA_VISIBLE_DEVICES:-}" ]] && env_args+=(--env "CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES")
     [[ -n "${SLURMD_NODENAME:-}" ]] && env_args+=(--env "SLURMD_NODENAME=$SLURMD_NODENAME")
-    exec apptainer exec --nv "${env_args[@]}" --bind "$repo,$cache,$output" "$sif" \
+    exec apptainer exec --nv "${env_args[@]}" --bind "$binds" "$sif" \
         bash "$repo/cluster/job.sh" "${job_args[@]}"
 fi
 if type module > /dev/null 2>&1; then

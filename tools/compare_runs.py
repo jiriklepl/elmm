@@ -4,13 +4,16 @@
 Writes a JSON report and prints a summary: time-loop timings and speedup,
 step counts, and the relative L2 / max errors of all output fields and
 time series. A comparison passes when both runs took the same number of
-steps and every field's relative L2 error is within --tolerance (default 1 %).
+steps, every field's relative L2 error is finite and within --tolerance
+(default 1 %), and the time series have the same number of samples and no
+NaN that only one of the runs has.
 
 Usage: compare_runs.py --ref DIR --gpu DIR --ref-logs LOG... --gpu-logs LOG...
                        --precision sp|dp [--tolerance 0.01] [--json report.json]
 """
 import argparse
 import json
+import math
 import os
 import re
 import statistics
@@ -73,11 +76,27 @@ def series_errors(ref_file, gpu_file, dtype, width):
     n = min(len(x), len(y))
     res = {"samples_ref": len(x), "samples_gpu": len(y)}
     if n:
-        d = np.abs(x[:n] - y[:n]) / np.maximum(np.abs(x[:n]), 1e-30)
+        # NaN in both at the same place agrees (e.g. theta* = -flux/u* without wall points
+        # at the bottom, 0/0 in ELMM as well); NaN on one side only makes max_rel NaN
+        xs, ys = x[:n], y[:n]
+        same = (xs == ys) | (np.isnan(xs) & np.isnan(ys))
+        with np.errstate(invalid="ignore"):
+            d = np.where(same, 0.0, np.abs(xs - ys) / np.maximum(np.abs(xs), 1e-30))
         res["max_rel"] = float(d.max())
         res["last_ref"] = x[n - 1].tolist()
         res["last_gpu"] = y[n - 1].tolist()
     return res
+
+
+def finite_json(x):
+    """The report with NaN and infinities as strings (standard JSON has no such numbers)."""
+    if isinstance(x, dict):
+        return {k: finite_json(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [finite_json(v) for v in x]
+    if isinstance(x, float) and not math.isfinite(x):
+        return str(x)
+    return x
 
 
 def main():
@@ -129,11 +148,14 @@ def main():
             series[name] = series_errors(r, g, dtype, width)
     rep["time_series"] = series
 
-    # any missing output or dimension mismatch counts as an infinite error
+    # any missing output, dimension mismatch or NaN counts as an infinite error
+    # (max() would skip a NaN that is not the first element)
     errs = [e.get("rel_l2", np.inf) if isinstance(e, dict) else np.inf for f in fields.values() for e in f.values()]
-    worst = max(errs, default=np.inf)
+    worst = max((np.inf if math.isnan(e) else e for e in errs), default=np.inf)
     rep["worst_rel_l2"] = float(worst)
-    rep["passed"] = bool(steps_ref == steps_gpu and worst <= a.tolerance)
+    series_ok = all(s["samples_ref"] == s["samples_gpu"] and math.isfinite(s.get("max_rel", 0.0))
+                    for s in series.values())
+    rep["passed"] = bool(steps_ref == steps_gpu and worst <= a.tolerance and series_ok)
 
     # ---- summary ----
     print(f"steps: Fortran {steps_ref}, GPU {steps_gpu}")
@@ -152,10 +174,12 @@ def main():
     for name, s in series.items():
         max_rel = s.get("max_rel", float("nan"))
         print(f"  {name}: samples {s['samples_ref']} vs {s['samples_gpu']}, max rel diff {max_rel:.2e}")
+    if not series_ok:
+        print("  time series differ in their sample counts or contain non-finite differences")
     print(f"result: {'PASS' if rep['passed'] else 'FAIL'} (worst rel.L2 {worst:.2e}, tolerance {a.tolerance:g})")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
-            json.dump(rep, f, indent=2)
+            json.dump(finite_json(rep), f, indent=2, allow_nan=False)
     return 0 if rep["passed"] else 1
 
 

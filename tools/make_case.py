@@ -13,8 +13,16 @@ from pathlib import Path
 
 
 def value_lines(lines):
-    """Indices of value lines of an ELMM "get" file (non-blank, not '!' comments)."""
-    return [i for i, line in enumerate(lines) if line.strip() and not line.strip().startswith("!")]
+    """Indices of the value lines of an ELMM "get" file, found as ELMM reads them: each value
+    follows two skipped records, and blank records before it are skipped too."""
+    out, pos = [], -1
+    while True:
+        pos += 3  # read(unit, fmt='(/)') skips two records, the value is on the third
+        while pos < len(lines) and not lines[pos].strip():
+            pos += 1
+        if pos >= len(lines):
+            return out
+        out.append(pos)
 
 
 def set_grid(path: Path, grid):

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Statistical comparison of two channel runs (ELMM output directories):
-Re_tau time series and horizontally averaged mean/averaged velocity profiles."""
+Re_tau time series and horizontally averaged mean/averaged velocity profiles.
+
+Usage: compare_stats.py [--precision sp|dp] DIR_A DIR_B
+(--precision: working precision of the runs, which the time series are stored in)
+"""
+import argparse
 import os
 import sys
 
@@ -10,9 +15,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from compare_vtk import read_vtk
 
 
-def series(d):
-    t = np.fromfile(os.path.join(d, "times.unf"), "<f4")
-    r = np.fromfile(os.path.join(d, "Retau.unf"), "<f4").reshape(-1, 2)
+def series(d, dtype):
+    t = np.fromfile(os.path.join(d, "times.unf"), dtype)
+    r = np.fromfile(os.path.join(d, "Retau.unf"), dtype).reshape(-1, 2)
     return t, r[:, 1]
 
 
@@ -23,9 +28,15 @@ def profile(d, name, key):
 
 
 def main():
-    a, b = sys.argv[1], sys.argv[2]
-    ta, ua = series(a)
-    tb, ub = series(b)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("a")
+    ap.add_argument("b")
+    ap.add_argument("--precision", choices=("sp", "dp"), default="sp")
+    args = ap.parse_args()
+    a, b = args.a, args.b
+    dtype = "<f4" if args.precision == "sp" else "<f8"
+    ta, ua = series(a, dtype)
+    tb, ub = series(b, dtype)
     print(f"steps: A {len(ta)-1}, B {len(tb)-1}")
     for t0 in (0, 1, 5, 10, 20, 30, 40, 50):
         ia, ib = np.searchsorted(ta, t0), np.searchsorted(tb, t0)
@@ -40,7 +51,8 @@ def main():
             z, pa = profile(a, name, key)
             _, pb = profile(b, name, key)
             print(f"{name} horizontally averaged profile (z, A, B):")
-            for k in (0, 1, 3, 7, 15, 31, 47, 60, 63):
+            nz = len(z)
+            for k in sorted({0, 1, 3, 7, nz // 4, nz // 2, 3 * nz // 4, nz - 4, nz - 1} & set(range(nz))):
                 print(f"   {z[k]:7.4f}  {pa[k]:8.5f}  {pb[k]:8.5f}")
             print(f"   max |A-B| / max|A| = {np.abs(pa-pb).max()/np.abs(pa).max():.3e}")
 
