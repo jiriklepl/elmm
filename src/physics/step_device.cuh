@@ -30,16 +30,12 @@ __device__ __forceinline__ real cfl_cell(const GridParams& gp, const real* __res
 __device__ inline void cfl_reduce_and_finalize(real p, bool nan, unsigned int nblocks, StepState* st) {
   const real pmax = block_reduce_max(p);
   const int any_nan = __syncthreads_or(nan);
-  __shared__ bool last;
   const int tid = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
-  if (tid == 0) {
-    atomic_max_nonneg(&st->cfl_max, pmax);
-    if (any_nan) atomicExch(&st->nan_flag, 1);
-    __threadfence();
-    last = atomicAdd(&st->blocks_done, 1u) == nblocks - 1;
-  }
-  __syncthreads();
-  if (last && tid == 0) {
+  if (tid != 0) return;
+  atomic_max_nonneg(&st->cfl_max, pmax);
+  if (any_nan) atomicExch(&st->nan_flag, 1);
+  __threadfence();
+  if (atomicAdd(&st->blocks_done, 1u) == nblocks - 1) {  // the last block
     __threadfence();
     const real umax = *reinterpret_cast<volatile real*>(&st->cfl_max);
     const int nanf = *reinterpret_cast<volatile int*>(&st->nan_flag);

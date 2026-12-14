@@ -4,12 +4,15 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
 #include "geometry/polyhedron.hpp"
+#include "io/out_file.hpp"
 
 namespace elmm {
 
@@ -174,7 +177,9 @@ class Builder {
       for (int t : {3, 0, 1, 2}) {  // SetPrtype, SetUtype, SetVtype, SetWtype
         const CompGrid cg = comp_grid(g_, t == 3 ? -1 : t);
         std::atomic<int> next{-2};
-        auto work = [&] {
+        std::exception_ptr error;  // the first exception of a worker, rethrown after the join
+        std::mutex error_mutex;
+        auto planes = [&] {
           for (int k = next++; k <= cg.n[2] + 3; k = next++) {
             const real z = (*cg.z)(k);
             if (z > bb[Top] || z < bb[Bottom]) continue;
@@ -189,10 +194,20 @@ class Builder {
             }
           }
         };
+        auto work = [&] {
+          try {
+            planes();
+          } catch (...) {
+            const std::lock_guard<std::mutex> lock(error_mutex);
+            if (!error) error = std::current_exception();
+            next = cg.n[2] + 4;  // the other workers stop at their next plane
+          }
+        };
         std::vector<std::thread> pool;
         for (int n = 1; n < nthreads; ++n) pool.emplace_back(work);
         work();
         for (auto& th : pool) th.join();
+        if (error) std::rethrow_exception(error);
       }
   }
 
@@ -715,27 +730,25 @@ class Builder {
 ObstacleSetup build_obstacles(const Config& c, const HostGrid& g) { return Builder(c, g).run(); }
 
 void dump_obstacles(const ObstacleSetup& s, const std::string& file) {
-  std::FILE* f = std::fopen(file.c_str(), "w");
-  if (!f) throw std::runtime_error("cannot write " + file);
-  std::fprintf(f, "IB %8zu%8zu%8zu\n", s.ib[0].size(), s.ib[1].size(), s.ib[2].size());
+  OutFile f(file, "w");
+  f.printf("IB %8zu%8zu%8zu\n", s.ib[0].size(), s.ib[1].size(), s.ib[2].size());
   const char* tag[4] = {"U", "V", "W", "S"};
   for (int c = 0; c < 4; ++c)
     for (const InterpStencil& p : c < 3 ? s.ib[c] : s.scalfl) {
-      std::fprintf(f, "%s%6d%6d%6d%6d%6d", tag[c], p.i, p.j, p.k, p.n, 0);
-      for (int m = 0; m < p.n; ++m) std::fprintf(f, "%5d%5d%5d%25.16E", p.pi[m], p.pj[m], p.pk[m], double(p.coef[m]));
-      std::fprintf(f, "\n");
+      f.printf("%s%6d%6d%6d%6d%6d", tag[c], p.i, p.j, p.k, p.n, 0);
+      for (int m = 0; m < p.n; ++m) f.printf("%5d%5d%5d%25.16E", p.pi[m], p.pj[m], p.pk[m], double(p.coef[m]));
+      f.printf("\n");
     }
   for (const ScalarWallPoint& w : s.scalar_wall)
-    std::fprintf(f, "P%6d%6d%6d%25.16E%25.16E%25.16E%25.16E%25.16E%25.16E%25.16E\n", w.i, w.j, w.k, double(w.dist[0]),
+    f.printf("P%6d%6d%6d%25.16E%25.16E%25.16E%25.16E%25.16E%25.16E%25.16E\n", w.i, w.j, w.k, double(w.dist[0]),
                  double(w.dist[1]), double(w.dist[2]), double(w.z0), double(w.tflux), double(w.mflux),
                  double(w.area_factor));
   for (int c = 0; c < 3; ++c)
     for (int d = 0; d < 6; ++d)
       for (const WallPoint& w : s.wall)
         if (w.comp == c && w.dir == d)
-          std::fprintf(f, "M%6d%6d%6d%6d%6d%25.16E%25.16E%25.16E%25.16E\n", c + 1, d + 1, w.i, w.j, w.k,
+          f.printf("M%6d%6d%6d%6d%6d%25.16E%25.16E%25.16E%25.16E\n", c + 1, d + 1, w.i, w.j, w.k,
                        double(w.dist[0]), double(w.dist[1]), double(w.dist[2]), double(w.z0));
-  std::fclose(f);
 }
 
 }  // namespace elmm

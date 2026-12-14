@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <stdexcept>
 
+#include "io/out_file.hpp"
 #include "io/vtk.hpp"
 #include "physics/kappa.hpp"
 
@@ -19,9 +20,10 @@ std::vector<float> slice(const Coord1D& c, int from, int to) {
 }
 }  // namespace
 
-OutputWriter::OutputWriter(const Config& c, const HostGrid& g, std::string dir) : c_(c), g_(g), dir_(std::move(dir)) {
+OutputWriter::OutputWriter(const Config& c, const HostGrid& g, std::string dir, bool create_dir)
+    : c_(c), g_(g), dir_(std::move(dir)) {
   if (!dir_.empty() && dir_.back() != '/') dir_ += '/';
-  std::filesystem::create_directories(dir_);
+  if (create_dir) std::filesystem::create_directories(dir_);
   // GridCoords (boundaries.f90): cell containing the position, nint() rounds half away from zero
   for (const auto& f : c.frames) {
     const GridParams& p = g.p;
@@ -249,10 +251,8 @@ void OutputWriter::write_scalar_fluxes(const std::vector<HostField>& fl, const s
 
 void OutputWriter::append_scalar_sums(const std::vector<real>& v) const {
   if (c_.num_scalars <= 0 || !c_.out.scalsum_time) return;
-  std::FILE* f = std::fopen((dir_ + "scalsumtime.unf").c_str(), "ab");
-  if (!f) throw std::runtime_error("cannot open " + dir_ + "scalsumtime.unf");
-  if (!v.empty()) std::fwrite(v.data(), sizeof(real), v.size(), f);
-  std::fclose(f);
+  OutFile f(dir_ + "scalsumtime.unf", "ab");
+  f.write(v.data(), v.size() * sizeof(real));
 }
 
 bool OutputWriter::frame_temperature(int d) const { return c_.enable_buoyancy && c_.frames[d].flags.temperature; }
@@ -299,10 +299,8 @@ void OutputWriter::write_frame(int d, long number, const real* data) const {
 
 void OutputWriter::write_frame_times(int d, const std::vector<double>& times) const {
   const std::string path = dir_ + "frame-" + c_.frames[d].label + "-times.txt";
-  std::FILE* f = std::fopen(path.c_str(), "w");
-  if (!f) return;
-  for (std::size_t i = 0; i < times.size(); ++i) std::fprintf(f, "%8zu  %12.5E\n", i, times[i]);
-  std::fclose(f);
+  OutFile f(path, "w");
+  for (std::size_t i = 0; i < times.size(); ++i) f.printf("%8zu  %12.5E\n", i, times[i]);
 }
 
 // Surface time series of ELMM (InitTimeSeries / OutputTimeSeries).
@@ -313,8 +311,7 @@ bool OutputWriter::mflux_series() const {
 
 void OutputWriter::init_time_series() const {
   auto create = [&](const char* name) {
-    std::FILE* f = std::fopen((dir_ + name).c_str(), "wb");
-    if (f) std::fclose(f);
+    const OutFile created(dir_ + name, "wb");  // empty
   };
   create("times.unf");
   if (c_.num_scalars > 0 && c_.out.scalsum_time) create("scalsumtime.unf");
@@ -334,10 +331,8 @@ void OutputWriter::append_time_series(const std::vector<TimeSeriesSample>& sampl
     r.push_back(us);
   }
   auto append = [](const std::string& path, const std::vector<real>& v) {
-    std::FILE* f = std::fopen(path.c_str(), "ab");
-    if (!f) throw std::runtime_error("cannot open " + path);
-    if (!v.empty()) std::fwrite(v.data(), sizeof(real), v.size(), f);
-    std::fclose(f);
+    OutFile f(path, "ab");
+    f.write(v.data(), v.size() * sizeof(real));
   };
   append(dir_ + "times.unf", t);
   if (c_.wallmodeltype > 0 && c_.out.ustar) append(dir_ + "Retau.unf", r);

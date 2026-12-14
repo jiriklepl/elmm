@@ -44,10 +44,17 @@ PolyhedronSurface::PolyhedronSurface(const std::string& off_file) : impl_(std::m
   } catch (...) {
     throw std::runtime_error("Error reading file " + off_file + ".");
   }
+  if (in.fail()) throw std::runtime_error("Error reading file " + off_file + " (not a valid OFF polyhedron).");
   Polyhedron& p = impl_->poly;
   if (p.size_of_facets() == 0 || p.size_of_halfedges() == 0 || p.size_of_vertices() == 0)
     throw std::runtime_error("Error reading file " + off_file + ", it appears to be empty.");
+  // The tree's primitives are the first three vertices of each face: ELMM silently uses
+  // wrong surfaces for other polygons.
+  if (!p.is_pure_triangle())
+    throw std::runtime_error("The polyhedron in " + off_file + " has faces that are not triangles; triangulate it.");
   impl_->tree = std::make_unique<Tree>(faces(p).first, faces(p).second, p);
+  // build both search structures now: the cells are classified by several threads
+  impl_->tree->build();
   impl_->tree->accelerate_distance_queries();
 }
 

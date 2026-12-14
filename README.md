@@ -72,6 +72,7 @@ build/src/elmm-gpu -c cases/channel -o out/ --max-steps 100 -q
 | `--no-output`, `-q` | benchmarking: no files, no per-step lines |
 | `--profile` | print the device time of each kernel group per step (sampled every 8th step; the loop itself gets slower) |
 | `--dump-obstacles FILE` | write the obstacle set-up (forcing stencils, wall-model points) as text and exit; for comparing with a debug build of ELMM |
+| `-d, --device N` | CUDA device index (default 0) |
 
 Output files have the same names and byte layout as ELMM's: `out.vtk`, `U/V/W.vtk`,
 `avg.vtk`, `U/V/Wavg.vtk`, `frame-<label>-<n>.vtk`, `frame-<label>-times.txt`,
@@ -315,7 +316,8 @@ All comparisons are against the Fortran ELMM built from the same sources; see
     flux correction, free-slip sides, another grid, the `horseshoe` obstacle, and with
     buoyancy, moisture and passive scalars around a box, 10 steps agree to ≤ 2.5e-10.
 13. `ctest` covers:
-   - the parsers and the channel configuration;
+   - the parsers and the channel configuration, and the rejection of malformed
+     numbers and files;
    - RNG bit-exactness;
    - ghost scatter vs gather;
    - the Poisson residual against the discrete Laplacian;
@@ -326,7 +328,10 @@ All comparisons are against the Fortran ELMM built from the same sources; see
    - the same for five variants in `tests/cases` (10 steps): turbulent inlet with the
      mass flux correction; inlet with a box, buoyancy, moisture and passive scalars;
      `WALE`; `sigma_stability`; free-slip walls in y;
-   - graph vs eager execution being bit-identical.
+   - graph vs eager execution being bit-identical;
+   - the output files of a short `cbl` run (final fields, averages, frames, time
+     series, profiles), parsed for their layout, and that a write error on closing a
+     file stops the run.
 
 ## Performance
 
@@ -403,7 +408,9 @@ Ideas not yet implemented:
 
 Anything outside this list is rejected at start-up with a message naming the feature.
 
-- **Grid:** uniform (no grid files), at least 8 cells per direction.
+- **Grid:** uniform (no grid files), at least 8 cells per direction and at most 16383
+  in z; with the 3 ghost layers on every side, fewer than 2^31 cells in all (the
+  kernels index with 32-bit integers), i.e. up to about 1280^3.
 - **Velocity boundary conditions:**
   - periodic, no-slip or free-slip walls on every pair of sides, in any combination
     except the two for which ELMM has no Poisson solver either (walls in x and z with
@@ -412,8 +419,9 @@ Anything outside this list is rejected at start-up with a message naming the fea
     with the generator given in `ic(stg=(...))`) with a Neumann outflow in the east
     (`type=neumann`), with walls in y and z;
   - with walls in x or y, or with an inlet, vertical profiles are not supported.
-- **Obstacles** (`obstacles.conf`): `obstacle_file(file=...)` with a closed OFF
-  polyhedron, and `obstacles_bbox(...)`. Immersed boundaries with forcing points,
+- **Obstacles** (`obstacles.conf`): `obstacle_file(file=...)` with a closed,
+  triangulated OFF polyhedron (ELMM would silently use only the first three vertices
+  of other faces), and `obstacles_bbox(...)`. Immersed boundaries with forcing points,
   mass sources and the wall model on the solid surfaces (smooth: ELMM ignores
   roughness given there), also with temperature, moisture and passive scalars. Not
   together with profiles or the explicit filter, and not touching the inlet or
@@ -426,7 +434,8 @@ Anything outside this list is rejected at start-up with a message naming the fea
     `sigma_stability` (the last one with scalars only together with buoyancy and
     profiles, see quirk 21);
   - wall model on all no-slip walls and obstacle surfaces: smooth, rough, and with a
-    surface heat flux the Monin-Obukhov law;
+    surface heat flux the Monin-Obukhov law; smooth walls (obstacle surfaces always
+    are) need a positive viscosity, as ELMM checks at its first wall-model point;
   - explicit filter on or off;
   - mean pressure gradients (uniform, `pressure_gradient_profile.conf`, or from a
     `geostrophic_wind_profile.conf`), Coriolis force.
@@ -451,7 +460,8 @@ Anything outside this list is rejected at start-up with a message naming the fea
 - **Time stepping:** variable time steps (CFL).
 - **Other files:** `pressure_solution.conf` (`bottom_pressure`, `check_divergence`,
   and `correct_mass_flux_west` / `correct_mass_flux_east`, which spread the net flux
-  through the open sides over them before the Poisson solve),
+  through the open sides over them before the Poisson solve; ignored on wall and
+  periodic sides, as in ELMM, where it changes nothing on free-slip ones),
   `cmd.conf` (`enable_top_sponge`, which has no effect in ELMM because the sponge
   height cannot be configured, `windangle`, `tilesize`, `debugparam`, `debuglevel`).
 - **Outputs:**
@@ -568,6 +578,20 @@ reference, and are worth reporting upstream.
 27. **First step with obstacles:** the first `IBMomentum` of a run is not followed by
     `BoundUVW`, so the first stage sees the ghost images of the forcing points from
     before it.
+28. **Surface subgrid heat flux in the profiles:** `ReduceProfile` divides the surface
+    value by the number of wall-model points in the first level, which is zero without
+    a wall model on the bottom, so the first record of the subgrid temperature flux is
+    NaN (0/0) in `proftempfl*.txt`. elmm-gpu writes the same.
+29. **Corner ghost cells of scalars:** a constant-flux condition divides by the
+    diffusivity of ghost columns that `BoundViscosity` never fills, so with zero
+    molecular diffusivity some corner ghost cells become infinite. No stencil and no
+    output reads those cells; elmm-gpu computes them the same way.
+
+Elsewhere elmm-gpu stops with a message where ELMM would go on with NaN: a turbulence
+generator whose Reynolds stresses or mean profile are not finite (`u_star` missing with
+the constant profile, `z0` or `z_ref` not positive, a stress tensor that is not positive
+definite). With side walls or obstacles, scalar wall points whose area factor is
+infinite (quirk 23) are reported at start-up.
 
 Known differences: `out.vtk` written after a run of zero steps contains the wall-cell
 viscosity of ELMM's initial `ComputeViscsWM` only when profiles are enabled (it matches

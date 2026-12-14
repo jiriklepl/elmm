@@ -1,0 +1,28 @@
+#pragma once
+
+// Helpers shared by the test files.
+
+#include <unistd.h>
+
+#include <catch2/catch_test_macros.hpp>
+#include <filesystem>
+#include <random>
+#include <string>
+
+namespace elmm::test {
+
+// A path in the temporary directory that no other test process uses: ctest runs every
+// test case in its own process, possibly in parallel (ctest -j).
+inline std::filesystem::path unique_temp_path(const std::string& name) {
+  static const std::string tag = std::to_string(::getpid()) + "_" + std::to_string(std::random_device{}());
+  return std::filesystem::temp_directory_path() / ("elmm_test_" + tag + "_" + name);
+}
+
+}  // namespace elmm::test
+
+// Obstacles from OFF files need CGAL; without it (ELMM_WITH_CGAL=OFF) such tests are skipped.
+#ifdef ELMM_WITH_CGAL
+#define ELMM_REQUIRE_CGAL() static_cast<void>(0)
+#else
+#define ELMM_REQUIRE_CGAL() SKIP("elmm-gpu was built without CGAL (ELMM_WITH_CGAL=OFF)")
+#endif

@@ -131,6 +131,9 @@ void launch_inlet_step(const InletDev& in, const StepState* st, cudaStream_t s) 
 void launch_boundary_flux_correction(const GridParams& gp, Vel u, real* partial, bool west, bool east,
                                      const StepState* st, cudaStream_t s) {
   if (!west && !east) return;
+  // the configuration allows the correction only on the open sides of the inlet and outflow,
+  // whose set-up allocates the buffer
+  if (!partial) throw std::runtime_error("correct_mass_flux without the turbulent inlet's buffers");
   const dim3 b(kInletBx, kInletBy), g(div_up(gp.ny, b.x), div_up(gp.nz, b.y));
   boundary_flux_kernel<<<g, b, 0, s>>>(gp, u.u, partial, st);
   CUDA_CHECK_LAUNCH();

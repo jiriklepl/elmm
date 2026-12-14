@@ -52,9 +52,11 @@ class DeviceBuffer {
     if (n_) CUDA_CHECK(cudaMemset(ptr_, 0, n_ * sizeof(T)));
   }
   void upload(const T* host, std::size_t n) {
+    if (n > n_) throw std::runtime_error("DeviceBuffer::upload: more elements than allocated");
     CUDA_CHECK(cudaMemcpy(ptr_, host, n * sizeof(T), cudaMemcpyHostToDevice));
   }
   void download(T* host, std::size_t n) const {
+    if (n > n_) throw std::runtime_error("DeviceBuffer::download: more elements than allocated");
     CUDA_CHECK(cudaMemcpy(host, ptr_, n * sizeof(T), cudaMemcpyDeviceToHost));
   }
 

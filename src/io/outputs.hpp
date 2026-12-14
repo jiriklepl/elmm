@@ -34,7 +34,8 @@ struct OutputScalars {
 
 class OutputWriter {
  public:
-  OutputWriter(const Config& c, const HostGrid& g, std::string dir);
+  // `create_dir`: create the output directory (not wanted when nothing is written)
+  OutputWriter(const Config& c, const HostGrid& g, std::string dir, bool create_dir = true);
 
   // out.vtk (p, temperature, moisture, ptype, div, visc, cell-centred u) and U.vtk / V.vtk / W.vtk
   void write_final_fields(const HostField& U, const HostField& V, const HostField& W, const HostField& Pr,

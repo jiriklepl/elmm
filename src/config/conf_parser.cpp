@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -30,17 +31,36 @@ static std::string strip_quotes(std::string s) {
   return s;
 }
 
+// Like a Fortran read, the whole item must be a number (no trailing characters).
 double parse_real(const std::string& s0) {
   std::string s = strip_quotes(s0);
   // Fortran exponent letters d/D/q
   for (char& c : s)
     if (c == 'd' || c == 'D' || c == 'q' || c == 'Q') c = 'e';
   std::size_t used = 0;
-  double v = std::stod(s, &used);
+  double v = 0;
+  try {
+    v = std::stod(s, &used);
+  } catch (const std::exception&) {
+    used = 0;
+  }
+  if (used == 0 || used != s.size()) throw std::runtime_error("invalid real number '" + s0 + "'");
+  if (!std::isfinite(v)) throw std::runtime_error("non-finite real number '" + s0 + "'");
   return v;
 }
 
-long parse_int(const std::string& s) { return std::stol(strip_quotes(s)); }
+long parse_int(const std::string& s0) {
+  const std::string s = strip_quotes(s0);
+  std::size_t used = 0;
+  long v = 0;
+  try {
+    v = std::stol(s, &used);
+  } catch (const std::exception&) {
+    used = 0;
+  }
+  if (used == 0 || used != s.size()) throw std::runtime_error("invalid integer '" + s0 + "'");
+  return v;
+}
 
 bool parse_logical(const std::string& s0) {
   std::string s = downcase(strip_quotes(s0));
@@ -218,15 +238,20 @@ class TreeParser {
         if (t_[p_] == '[') ++depth;
         if (t_[p_] == ']' && --depth == 0) {
           ++p_;
-          break;
+          return trim(t_.substr(b, p_ - b));
         }
         ++p_;
       }
-      return trim(t_.substr(b, p_ - b));
+      p_ = b;
+      throw err("unterminated '['");
     }
     if (p_ < t_.size() && (t_[p_] == '"' || t_[p_] == '\'')) {
       char q = t_[p_++];
       while (p_ < t_.size() && t_[p_] != q) ++p_;
+      if (p_ >= t_.size()) {
+        p_ = b;
+        throw err("unterminated string");
+      }
       ++p_;
       return strip_quotes(t_.substr(b, p_ - b));
     }
@@ -298,6 +323,7 @@ std::map<std::string, std::string> parse_namelist_file(const std::string& path, 
     while (p < body.size() && body[p] != '=' && !std::isspace(static_cast<unsigned char>(body[p]))) ++p;
     std::string key = downcase(trim(body.substr(kb, p - kb)));
     while (p < body.size() && body[p] != '=') ++p;
+    if (p >= body.size()) throw std::runtime_error("namelist &" + group + " in " + path + ": '" + key + "' without '='");
     ++p;  // '='
     while (p < body.size() && std::isspace(static_cast<unsigned char>(body[p]))) ++p;
     std::size_t vb = p;

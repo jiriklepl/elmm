@@ -7,6 +7,7 @@
 
 #include "config/config.hpp"
 #include "solver/simulation.hpp"
+#include "test_util.hpp"
 
 using namespace elmm;
 using Catch::Approx;
@@ -17,7 +18,7 @@ RunOptions test_options() {
   o.write_outputs = false;
   o.quiet = true;
   o.batch = 4;
-  o.output_dir = (std::filesystem::temp_directory_path() / "elmm_test_output").string();
+  o.output_dir = elmm::test::unique_temp_path("output").string();  // not written: write_outputs is off
   return o;
 }
 }  // namespace
@@ -124,6 +125,7 @@ TEST_CASE("diplos: passive scalars with area sources and the MTS model match ELM
 TEST_CASE("horseshoe: polyhedral obstacle and side walls match ELMM", "[simulation]") {
   // Immersed boundaries around a polyhedron read from an OFF file (CGAL), no-slip
   // walls on all sides but x, sigma model, CD4 advection (ELMM examples/horseshoe).
+  ELMM_REQUIRE_CGAL();
   const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/horseshoe");
   REQUIRE(c.obstacles.size() == 1);
   RunOptions o = test_options();
@@ -184,6 +186,7 @@ TEST_CASE("turbulent inlet with an outflow and the mass flux correction match EL
 TEST_CASE("inlet, obstacle on the floor, buoyancy, moisture and passive scalars match ELMM", "[simulation][inlet]") {
   // General wall-point mode with scalars: a box standing on a rough floor, area sources, the
   // initial temperature and moisture profiles as inlet values.
+  ELMM_REQUIRE_CGAL();
   const Config c = Config::load(variant("inlet_box_scalars"));
   REQUIRE(c.obstacles.size() == 1);
   REQUIRE(c.num_scalars == 3);

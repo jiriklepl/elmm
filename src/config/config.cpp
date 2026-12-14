@@ -199,9 +199,11 @@ void read_les(Config& c, const std::string& file) {
         static const char* names[] = {"none", "smagorinsky", "sigma", "vreman", "sigma_stability", "mts", "wale"};
         with_field(o, "type", [&](auto& f) {
           const std::string t = downcase(f.value);
+          int model = -1;
           for (int i = 0; i < 7; ++i)
-            if (t == names[i]) sgs = i;
-          if (sgs < 0) throw std::runtime_error("unknown subgrid model '" + f.value + "'");
+            if (t == names[i]) model = i;
+          if (model < 0) throw std::runtime_error("unknown subgrid model '" + f.value + "'");
+          sgs = model;
         });
         with_field(o, "model_constant", [&](auto& f) {
           const real cm = real(parse_real(f.value));
@@ -334,6 +336,8 @@ void read_frames(Config& c, const std::string& file) {
     else if (!dl.empty() && dl[0] == 'z') d.direction = 3;
     else if (!dl.empty()) d.direction = int(parse_int(dl));
     else throw std::runtime_error("vtk_frame_domain: direction required for 2D frames");
+    if (d.direction < 1 || d.direction > 3)
+      throw std::runtime_error("vtk_frame_domain: direction must be x, y, z or 1, 2, 3");
     if (d.nframes == 0 && interval > 0) {
       d.nframes = long((d.end - d.start) / interval) + 1;
       d.end = d.start + interval * double(d.nframes - 1);
@@ -655,9 +659,14 @@ Config Config::load(const std::string& dir) {
     c.lx = real(g.next_real());
     c.ly = real(g.next_real());
     c.lz = real(g.next_real());
-    c.nx = int(g.next_int());
-    c.ny = int(g.next_int());
-    c.nz = int(g.next_int());
+    long n[3];
+    for (long& v : n) v = g.next_int();
+    for (int a = 0; a < 3; ++a)
+      if (n[a] < 1 || n[a] > (1L << 20)) throw std::runtime_error("grid.conf: cell count out of range");
+    c.nx = int(n[0]);
+    c.ny = int(n[1]);
+    c.nz = int(n[2]);
+    if (!(c.lx > 0 && c.ly > 0 && c.lz > 0)) throw std::runtime_error("grid.conf: the domain size must be positive");
   }
 
   if (conf::file_exists(path_in(dir, "large_scale.conf"))) {
@@ -678,6 +687,8 @@ Config Config::load(const std::string& dir) {
     c.grav_acc = real(g.next_real());
     c.temperature_ref = real(g.next_real());
     read_scalar_sides(g, c.temperature);
+    if (c.enable_buoyancy && !(c.temperature_ref > 0))
+      throw std::runtime_error("thermal.conf: the reference temperature must be positive (buoyancy divides by it)");
   }
   c.temperature.enabled = c.enable_buoyancy;
   if (c.enable_buoyancy) read_scalar_profile(path_in(dir, "temp_profile.conf"), c.temperature.profile);
@@ -740,8 +751,10 @@ Config Config::load(const std::string& dir) {
     if (c.filtertype != 0) unsupported("the explicit filter with a turbulent inlet");
   }
   for (int s = 0; s < 6; ++s) {
-    // get_pressure_solution: no correction on walls and periodic sides
-    if (c.btype[s] == BcType::Noslip || c.btype[s] == BcType::Periodic) c.correct_mass_flux[std::size_t(s)] = false;
+    // get_pressure_solution: no correction on no-slip and periodic sides. On a free-slip side
+    // it does nothing (no normal velocity, so the net flux it spreads is zero).
+    if (c.btype[s] == BcType::Noslip || c.btype[s] == BcType::Periodic || c.btype[s] == BcType::Freeslip)
+      c.correct_mass_flux[std::size_t(s)] = false;
     if (c.correct_mass_flux[std::size_t(s)] && s > East)
       unsupported("pressure_solution(correct_mass_flux) on the south, north, bottom or top side");
   }
@@ -754,11 +767,18 @@ Config Config::load(const std::string& dir) {
   // the profiles are only ported for walls in z
   if ((c.btype[West] != BcType::Periodic || c.btype[South] != BcType::Periodic) && c.profiles.enabled)
     unsupported("vertical profiles with walls in x or y");
+  // ELMM stops with this message at the first smooth wall-model point (ComputeViscsWM,
+  // ComputeUVWFluxesWM): on any no-slip side without roughness, and on every obstacle (their
+  // surfaces are smooth).
   if (c.wallmodeltype > 0 && c.molecular_viscosity <= 0) {
-    for (int s = Bottom; s <= Top; ++s)
+    for (int s = West; s <= Top; ++s)
       if (c.btype[s] == BcType::Noslip && c.z0_side[s] <= 0)
         throw std::runtime_error("The wall model requires positive viscosity or roughness length.");
+    if (!c.obstacles.empty())
+      throw std::runtime_error("The wall model requires positive viscosity or roughness length (obstacle surfaces "
+                               "are smooth).");
   }
+  if (c.has_scalars() && !(c.Prandtl > 0)) throw std::runtime_error("thermal.conf: the Prandtl number must be positive");
   if (c.stg.enabled && c.stg.profile == 4) unsupported("STG profiles read from files");
   if (c.geostrophic_profile.size() > 1 && c.pr_gradient_profile.size() > 1)
     unsupported("both pressure_gradient_profile.conf and geostrophic_wind_profile.conf with profiles");
@@ -801,6 +821,8 @@ Config Config::load(const std::string& dir) {
   if (c.num_scalars > 0 && c.averaging() && c.out.avg_flux_scalar && (!c.out.scalars_avg || c.out.avg_U == 0))
     unsupported("store%avg_flux_scalar without store%scalars_avg and store%avg_U");
   if (c.nx < 8 || c.ny < 8 || c.nz < 8) unsupported("grids smaller than 8 cells in any direction");
+  // the fused stage prologue launches 4 nz + 1 blocks along the grid's z dimension (at most 65535)
+  if (c.nz > 16383) unsupported("more than 16383 cells in z");
   return c;
 }
 

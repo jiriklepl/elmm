@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "io/out_file.hpp"
 #include "physics/kernels.hpp"
 
 namespace elmm {
@@ -86,29 +87,24 @@ namespace {
 
 class TextFile {
  public:
-  explicit TextFile(const std::string& path) : f_(std::fopen(path.c_str(), "w")) {
-    if (!f_) throw std::runtime_error("cannot write " + path);
-  }
-  ~TextFile() { std::fclose(f_); }
-  TextFile(const TextFile&) = delete;
-  TextFile& operator=(const TextFile&) = delete;
+  explicit TextFile(const std::string& path) : f_(path, "w") {}
   // list-directed record of reals
   void list(std::initializer_list<real> v) {
     std::string line;
     for (real x : v) line += fortran_list_real(x);
-    std::fprintf(f_, "%s\n", line.c_str());
+    f_.write(line + "\n");
   }
   // '(*(g0,2x))' record
   void g0(std::initializer_list<real> v) {
     std::string line;
     for (real x : v) line += fortran_g0(x) + "  ";
     if (!line.empty()) line.resize(line.size() - 2);  // the 2x after the last item moves past the record's end
-    std::fprintf(f_, "%s\n", line.c_str());
+    f_.write(line + "\n");
   }
-  void text(const std::string& s) { std::fprintf(f_, "%s\n", s.c_str()); }
+  void text(const std::string& s) { f_.write(s + "\n"); }
 
  private:
-  std::FILE* f_;
+  OutFile f_;
 };
 
 real sign1(real x) { return std::copysign(real(1), x); }

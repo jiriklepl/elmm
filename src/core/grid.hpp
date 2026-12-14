@@ -51,6 +51,7 @@ inline HostGrid HostGrid::make(const Config& c, int ghosts) {
   p.nx = c.nx;
   p.ny = c.ny;
   p.nz = c.nz;
+  if (ghosts < 1 || ghosts > 3) throw std::runtime_error("HostGrid: 1 to 3 ghost layers are supported");
   p.L = Layout::make(c.nx, c.ny, c.nz, ghosts);
   p.dx = c.lx / real(c.nx);
   p.dy = c.ly / real(c.ny);

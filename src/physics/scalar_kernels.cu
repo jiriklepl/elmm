@@ -444,6 +444,10 @@ void launch_scalar_bounds(const GridParams& gp, const ScalarFields& sf, const St
 void launch_scalar_update(const GridParams& gp, const PhysicsParams&, CVel u, const ScalarFields& sf, int stage,
                           const StepState* st, cudaStream_t s) {
   if (sf.mask) {
+    // the configuration rejects profiles with side walls and obstacles, the only users of this mode
+    for (int c = 0; c < sf.n; ++c)
+      if (sf.spec[std::size_t(c)].flux_profile)
+        throw std::runtime_error("scalar flux profiles are not implemented with side walls or obstacles");
     const dim3 b(32, 8), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), gp.nz);
     for (int c = 0; c < sf.n; ++c) {
       scalar_update_general_kernel<<<g, b, 0, s>>>(gp, u.u, u.v, u.w, select_scalar(sf, c), sf.tdiff, sf.mask,

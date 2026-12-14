@@ -134,7 +134,7 @@ is spread over:
 - the sigma model, with a 3×3 eigenvalue problem per cell;
 - many full-array sweeps for boundary conditions and the RK combination.
 
-**GPU.** The same work maps to 6 kernels plus the Poisson solve per stage:
+**GPU.** The same work maps to 5 kernels plus the Poisson solve per stage:
 - All boundary sweeps are folded into the producing kernels.
 - The RK combination, pressure gradient and diffusion are folded into one momentum
   kernel.

@@ -3,6 +3,7 @@
 #include <fstream>
 
 #include "config/conf_parser.hpp"
+#include "test_util.hpp"
 
 using namespace elmm::conf;
 
@@ -46,8 +47,28 @@ TEST_CASE("scalar conversions follow Fortran list-directed rules", "[parser]") {
   CHECK(parse_int(" 42 ") == 42);
 }
 
+TEST_CASE("malformed values and files are rejected", "[parser]") {
+  // like a Fortran read: the whole item must be a number
+  CHECK_THROWS(parse_real("1.5x"));
+  CHECK_THROWS(parse_real(""));
+  CHECK_THROWS(parse_real("nan"));
+  CHECK_THROWS(parse_real("inf"));
+  CHECK_THROWS(parse_int("3.5"));
+  CHECK_THROWS(parse_int("12abc"));
+  CHECK_THROWS(parse_tree_string("obj(a = 'unterminated)"));
+  CHECK_THROWS(parse_tree_string("obj(a = [1, 2)"));
+  CHECK_THROWS(parse_tree_string("obj(a = 1"));
+  const auto path = elmm::test::unique_temp_path("bad_nml.conf");
+  {
+    std::ofstream f(path);
+    f << "&output\n  store%avg_U\n/\n";
+  }
+  CHECK_THROWS(parse_namelist_file(path.string(), "output"));
+  std::filesystem::remove(path);
+}
+
 TEST_CASE("get files skip two lines per value", "[parser]") {
-  const auto path = std::filesystem::temp_directory_path() / "elmm_test_get.conf";
+  const auto path = elmm::test::unique_temp_path("get.conf");
   {
     std::ofstream f(path);
     f << "!first\n!\n4\n!second\n!\n1.5   extra\n!third\n!\nT\n";
@@ -60,7 +81,7 @@ TEST_CASE("get files skip two lines per value", "[parser]") {
 }
 
 TEST_CASE("namelists", "[parser]") {
-  const auto path = std::filesystem::temp_directory_path() / "elmm_test_nml.conf";
+  const auto path = elmm::test::unique_temp_path("nml.conf");
   {
     std::ofstream f(path);
     f << "&output\n  store%avg_U = 3  ! comment\n\n  store%out_Prtype = 1\n/\n";

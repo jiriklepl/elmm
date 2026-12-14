@@ -4,6 +4,7 @@
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "test_util.hpp"
 
 using namespace elmm;
 using Catch::Approx;
@@ -60,7 +61,7 @@ TEST_CASE("staggered grid sizes and coordinates", "[config]") {
 TEST_CASE("a missing les.conf is rejected", "[config]") {
   // ELMM leaves its model selectors uninitialised without the file (see README, quirks)
   namespace fs = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / "elmm_test_no_les";
+  const fs::path dir = elmm::test::unique_temp_path("no_les");
   fs::remove_all(dir);
   fs::create_directories(dir);
   for (const auto& f : fs::directory_iterator(std::string(ELMM_CASES_DIR) + "/channel"))
@@ -114,6 +115,7 @@ TEST_CASE("diplos: passive scalars, area sources and MTS are read", "[config]") 
 TEST_CASE("horseshoe: obstacle cells, IB points and wall points match ELMM", "[obstacles]") {
   // Counts from ELMM (CGAL build) for examples/horseshoe; the stencils, coefficients and
   // wall distances themselves were compared bit for bit with a debug build of ELMM.
+  ELMM_REQUIRE_CGAL();
   const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/horseshoe");
   REQUIRE(c.obstacles.size() == 1);
   const HostGrid g = HostGrid::make(c);

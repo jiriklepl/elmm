@@ -128,6 +128,20 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
     }
   }
 
+  // Invalid parameters (u_star = 0 with the constant profile, a Reynolds stress tensor that is
+  // not positive definite, z0 or z_ref not positive) make ELMM continue with NaN in every
+  // velocity of the run; stop with a message instead.
+  for (int k = 1; k <= nz_; ++k)
+    for (const auto& t : tt_)
+      if (!std::isfinite(t[std::size_t(k)]))
+        throw std::runtime_error("STG: the Reynolds stresses are not finite; check u_star (needed with the constant "
+                                 "profile), z0, z_ref and that the stress tensor is positive definite");
+  for (const Array2* a : {&Uavg_, &Vavg_, &Wavg_})
+    for (int k = 1; k <= nz_; ++k)
+      for (int j = 1; j <= ny_; ++j)
+        if (!std::isfinite((*a)(j, k)))
+          throw std::runtime_error("STG: the mean inlet profile is not finite; check U_ref, z0 and z_ref");
+
   // ---- filter sizes ----
   auto nint = [](real x) { return static_cast<int>(std::lround(x)); };
   const int filtny = std::min(std::max(nint(s.L_y / p.dy), 1), int(std::ceil(real(1) * real(p.ny) / real(3))));
@@ -230,6 +244,9 @@ void SyntheticTurbulenceGenerator::filter(int slot) {
       }
 }
 
+// bound_Uin. Only the planes' interior values are ever read (the initial field, BoundUVW
+// of the inlet), so these ghost values do not matter; free-slip sides, which ELMM treats like
+// a Neumann copy for the tangential components, are handled like no-slip ones here.
 void SyntheticTurbulenceGenerator::bound_inlet(int component, Array2& a) const {
   const int ny = n_comp_y_[component - 1], nz = n_comp_z_[component - 1];
   // bottom

@@ -5,10 +5,12 @@
 
 #include <cuda_runtime.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cxxopts.hpp>
 #include <exception>
 #include <filesystem>
+#include <stdexcept>
 
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
@@ -56,9 +58,18 @@ int main(int argc, char** argv) {
     opt.output_dir = args.count("output") ? args["output"].as<std::string>()
                                           : (std::filesystem::path(case_dir) / "output").string() + "/";
     opt.batch = args["batch"].as<int>();
-    if (args.count("max-steps")) opt.max_steps = args["max-steps"].as<long>();
-    if (args.count("end-time")) opt.end_time = args["end-time"].as<double>();
+    if (opt.batch < 1) throw std::runtime_error("--batch must be at least 1");
+    if (args.count("max-steps")) {
+      opt.max_steps = args["max-steps"].as<long>();
+      if (opt.max_steps < 0) throw std::runtime_error("--max-steps must not be negative");
+    }
+    if (args.count("end-time")) {
+      opt.end_time = args["end-time"].as<double>();
+      if (!std::isfinite(opt.end_time) || opt.end_time < 0)
+        throw std::runtime_error("--end-time must be a non-negative number");
+    }
     opt.rng_threads = args["rng-threads"].as<int>();
+    if (opt.rng_threads < 1) throw std::runtime_error("--rng-threads must be at least 1");
     const std::string stg_dt = args["stg-dt"].as<std::string>();
     if (stg_dt != "aliased" && stg_dt != "dtmin") throw std::runtime_error("--stg-dt must be 'aliased' or 'dtmin'");
     opt.stg_dt_aliased = stg_dt == "aliased";

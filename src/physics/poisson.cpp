@@ -5,6 +5,8 @@
 #include <span>
 #include <stdexcept>
 
+#include "core/cuda_utils.hpp"
+
 namespace elmm {
 
 namespace ps = poisson_solver;
@@ -37,6 +39,7 @@ PoissonSolver::~PoissonSolver() = default;
 void PoissonSolver::solve(real* phi, const real* rhs, cudaStream_t stream) {
   impl_->solver->ExecuteGPU(std::span<real>(phi, impl_->size), std::span<const real>(rhs, impl_->size),
                             impl_->ghosts, impl_->ghosts, stream);
+  CUDA_CHECK_LAUNCH();
 }
 
 }  // namespace elmm

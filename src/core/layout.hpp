@@ -1,5 +1,8 @@
 #pragma once
 
+#include <climits>
+#include <stdexcept>
+
 #include "core/precision.hpp"
 
 #ifdef __CUDACC__
@@ -34,10 +37,15 @@ struct Layout {
     L.ny = ny;
     L.nz = nz;
     L.g = g;
+    // Indices are 32-bit (cheaper in every kernel): the whole field, ghosts included, must
+    // stay below 2^31 elements (about 1280^3 cells).
+    const long size = (long(nx) + 2 * g) * (long(ny) + 2 * g) * (long(nz) + 2 * g);
+    if (size > long(INT_MAX))
+      throw std::runtime_error("grid too large: 32-bit indices need fewer than 2^31 cells including the ghost layers");
     L.sj = nx + 2 * g;
     L.sk = L.sj * (ny + 2 * g);
     L.offset = (g - 1) * (1 + L.sj + L.sk);
-    L.size = static_cast<long>(L.sk) * (nz + 2 * g);
+    L.size = size;
     return L;
   }
 

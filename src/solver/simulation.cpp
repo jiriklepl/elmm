@@ -4,9 +4,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
+#include <type_traits>
 
 #include "geometry/obstacles.hpp"
 #include "init/initial_conditions.hpp"
@@ -58,7 +59,10 @@ class StepProfiler {
   void print(double field_mb) const {
     double total = 0;
     for (const Row& r : rows_) total += r.ms;
-    if (steps_ == 0) return;
+    if (steps_ == 0) {
+      std::printf(" Kernel profile: no step sampled (every %dth step after the first %d is)\n", kBatch, kBatch);
+      return;
+    }
     std::printf(" Kernel profile: device time of %ld sampled steps (every %dth), one field = %.2f MB\n", steps_,
                 kBatch, field_mb);
     std::printf("   %-12s %10s %12s %12s %7s\n", "kernels", "per step", "us each", "us/step", "share");
@@ -91,7 +95,7 @@ class StepProfiler {
     CUDA_CHECK(cudaStreamUpdateCaptureDependencies(s, &node, 1, cudaStreamSetCaptureDependencies));
 #endif
   }
-  static constexpr int kMaxMarks = 32;
+  static constexpr int kMaxMarks = 64;  // a step records at most 38
   struct Row {
     const char* label;
     long launches;
@@ -109,6 +113,7 @@ Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) 
   if (opt_.end_time >= 0) cfg_.ts.end_time = opt_.end_time;
   if (int(cfg_.frames.size()) > kMaxFrameDomains) throw std::runtime_error("too many frame domains");
   opt_.batch = std::max(1, opt_.batch);
+  if (opt_.profile && !opt_.use_graphs) std::printf(" --profile records into the CUDA graphs; --no-graphs is ignored\n");
   if (opt_.profile) opt_.use_graphs = true;
 
   grid_ = HostGrid::make(cfg_);
@@ -193,7 +198,7 @@ Simulation::Simulation(const Config& c, const RunOptions& o) : cfg_(c), opt_(o) 
   pp_.scalar_wall = (gp_.wm_bottom || gp_.wm_top) && (n_scalars_ > 0 || profiles_);
 
   poisson_ = std::make_unique<PoissonSolver>(cfg_, gp_);
-  out_ = std::make_unique<OutputWriter>(cfg_, grid_, opt_.output_dir);
+  out_ = std::make_unique<OutputWriter>(cfg_, grid_, opt_.output_dir, opt_.write_outputs);
   {  // GroundTFlux / GroundMFlux: fluxes of the bottom wall points (before the area factor)
     real tf = 0, mf = 0;
     if (gp_.wm_bottom) {
@@ -707,6 +712,13 @@ void Simulation::setup_obstacles() {
         ft.push_back(w.tflux * w.area_factor);  // TemperatureExtra: flux * area_factor
         fq.push_back(w.mflux * w.area_factor);
       }
+      // ELMM quirk 23 (README): such a point turns the temperature into NaN in the first step
+      const long n_bad_area = std::count_if(os.scalar_wall.begin(), os.scalar_wall.end(),
+                                            [](const ScalarWallPoint& w) { return !std::isfinite(w.area_factor); });
+      if (n_bad_area > 0 && (cfg_.enable_buoyancy || cfg_.enable_moisture))
+        std::printf(" warning: %ld scalar wall points have an infinite area factor (walls at 45 degrees to the grid);"
+                    " as in ELMM, temperature and moisture become NaN there\n",
+                    n_bad_area);
       if (!ground_pr.empty())
         out_->set_ground_fluxes(sum_t / real(ground_pr.size()),
                                 cfg_.enable_moisture ? sum_q / real(ground_pr.size()) : real(0));
@@ -911,7 +923,7 @@ void Simulation::initialize() {
   const auto t0 = Clock::now();
   // ---- device step state ----
   StepState& s = st0_;
-  std::memset(&s, 0, sizeof s);
+  s = StepState{};
   s.time = cfg_.ts.start_time;
   s.end_time = cfg_.ts.end_time;
   s.dt = cfg_.ts.dt_min;
@@ -1172,19 +1184,24 @@ void Simulation::enqueue_scalar_sums(int sc_buffer, cudaStream_t s) {
 }
 
 void Simulation::build_graphs() {
+  struct GraphDeleter {
+    void operator()(cudaGraph_t g) const { cudaGraphDestroy(g); }
+  };
+  using Graph = std::unique_ptr<std::remove_pointer_t<cudaGraph_t>, GraphDeleter>;
   for (int parity = 0; parity < 2; ++parity) {
-    cudaGraph_t g;
     CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
+    cudaGraph_t captured = nullptr;
     try {
       if (prof_) prof_->begin(stream_);
       enqueue_step(parity, stream_);
     } catch (...) {
-      cudaStreamEndCapture(stream_, &g);
+      cudaStreamEndCapture(stream_, &captured);  // leaves the stream usable
+      const Graph discarded(captured);
       throw;
     }
-    CUDA_CHECK(cudaStreamEndCapture(stream_, &g));
-    CUDA_CHECK(cudaGraphInstantiate(&graph_[parity], g, 0));
-    CUDA_CHECK(cudaGraphDestroy(g));
+    CUDA_CHECK(cudaStreamEndCapture(stream_, &captured));
+    const Graph g(captured);
+    CUDA_CHECK(cudaGraphInstantiate(&graph_[parity], g.get(), 0));
   }
 }
 
@@ -1324,7 +1341,10 @@ void Simulation::run() {
     // by not launching beyond the step limit / the estimated end of the run.
     const StepState& s = st_host_[0];
     long n = std::min<long>(opt_.batch, s.max_steps - s.step);
-    if (s.step > 0 && s.dt > 0) n = std::min<long>(n, long((s.end_time - s.time) / double(s.dt)) + 2);
+    if (s.step > 0 && s.dt > 0) {
+      const double left = (s.end_time - s.time) / double(s.dt) + 2;
+      if (left < double(n)) n = long(left);
+    }
     if (prof_) n = std::min<long>(n, StepProfiler::kBatch);
     launch_batch(int(std::max<long>(n, 1)));
     drain(true);
