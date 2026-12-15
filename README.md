@@ -143,6 +143,8 @@ src/
     pressure_kernels.cu       divergence, projection, ghost filling (free slip, outflow, inlet)
     ibm_kernels.cu            immersed boundaries: forcing points, solid-cell viscosity, wall-model points
     inlet_kernels.cu          turbulent inlet: the turbulence generator on the device; boundary flux correction
+    step_clock.hpp            the step clock: ELMM's rules for the step length, the time after a step,
+                              the stop and the outputs due (host and device, tested on the host)
     step_kernels.cu           step begin/end bookkeeping, time averages, frames
     stats_kernels.cu          Reynolds and subgrid stresses, scalar statistics, scalar sums
     profile_kernels.cu        vertical profiles and the end-of-step wall model of the scalar points

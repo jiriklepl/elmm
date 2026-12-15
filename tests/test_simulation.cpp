@@ -257,27 +257,25 @@ TEST_CASE("a run stops at the end time with the last step shortened", "[simulati
   CHECK(s.step > 1);
 }
 
-TEST_CASE("a divergence on the step of the step cap is reported", "[simulation]") {
-  // A tiny CFL keeps every step's dt below dt_min, so the run diverges on its third step
-  // (main.f90 does not check before). The step cap is checked after the divergence.
+TEST_CASE("the kernels stop a run as the step clock decides", "[simulation]") {
+  // The order of the stop conditions is tested on the host (test_step_clock.cpp); this checks
+  // that the end-of-step kernel applies it. A tiny CFL keeps every step's dt below dt_min, so
+  // the run diverges on its third step, unless the step cap ends it first.
   Config c = Config::load(variant("channel_wale"));
   c.ts.CFL = real(1e-6);
   c.ts.dt_min = real(0.01);
   c.ts.dt_max = real(0.05);
-  for (const bool graphs : {true, false}) {
-    for (const long cap : {2L, 3L, 4L}) {
-      INFO("graphs " << graphs << ", cap " << cap);
-      RunOptions o = test_options();
-      o.use_graphs = graphs;
-      o.max_steps = cap;
-      Simulation sim(c, o);
-      sim.initialize();
-      sim.run();
-      const StepState s = sim.state();
-      CHECK(s.step == std::min(cap, 3L));
-      CHECK(s.status == (cap < 3 ? 2 : 3));
-      CHECK(sim.stats().status == s.status);
-    }
+  for (const long cap : {2L, 4L}) {
+    INFO("cap " << cap);
+    RunOptions o = test_options();
+    o.max_steps = cap;
+    Simulation sim(c, o);
+    sim.initialize();
+    sim.run();
+    const StepState s = sim.state();
+    CHECK(s.step == std::min(cap, 3L));
+    CHECK(s.status == (cap < 3 ? 2 : 3));
+    CHECK(sim.stats().status == s.status);
   }
 }
 

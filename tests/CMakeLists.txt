@@ -2,6 +2,7 @@ add_executable(elmm_tests
   test_parsers.cpp
   test_config.cpp
   test_rng.cpp
+  test_step_clock.cpp
   test_kernels.cu
   test_simulation.cpp
   test_outputs.cpp

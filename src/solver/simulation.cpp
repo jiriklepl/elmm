@@ -24,6 +24,7 @@
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
 #include "physics/state.hpp"
+#include "physics/step_clock.hpp"
 #include "solver/effective_config.hpp"
 
 namespace elmm {
@@ -772,8 +773,6 @@ void Simulation::initialize() {
   s.CFL = e_.ts.CFL;
   s.max_steps = e_.ts.max_steps;
   s.active = 1;
-  // main.f90 enters the time loop only if end_time > start_time and max steps >= 1
-  s.stop = (e_.ts.max_steps < 1 || e_.ts.end_time <= e_.ts.start_time) ? 1 : 0;
   s.averaging = cfg_.averaging() ? 1 : 0;
   s.avg_t1 = cfg_.timeavg1;
   s.avg_t2 = cfg_.timeavg2;
@@ -796,19 +795,13 @@ void Simulation::initialize() {
   // ---- outputs at the start time (OutTStep before the time loop) ----
   if (opt_.write_outputs) out_->init_time_series();
   const double t = s.time;
-  for (int f = 0; f < frames_.n; ++f) {
-    const auto& fr = cfg_.frames[f];
-    const double interval = fr.nframes > 1 ? (fr.end - fr.start) / double(fr.nframes - 1) : 0.0;
-    const bool due = fr.nframes > 1 && t >= fr.start && t <= fr.end + interval;  // never with one frame, as in ELMM
-    s.frame_trigger[f] = due ? 1 : 0;
-    if (due) {
-      s.frame_number[f] = 0;
-      cuda_check(cudaMemcpy(frame_times_[f].get(), &t, sizeof(double), cudaMemcpyHostToDevice));
-    }
-  }
+  step_clock::start(s, 1);  // InitialConditions' placeholder dt: only its sign matters for the outputs at t = start
+  for (int f = 0; f < frames_.n; ++f)
+    if (s.frame_trigger[f])
+      cuda_check(cudaMemcpy(frame_times_[f].get() + s.frame_number[f] % frames_.f[f].capacity, &t, sizeof(double),
+                            cudaMemcpyHostToDevice));
   TimeSeriesSample s0{.step = 0, .time = t, .time0 = t, .dt = 0, .ustar = 0, .ustar_pr = 0};
   cuda_check(cudaMemcpy(ts_.get(), &s0, sizeof s0, cudaMemcpyHostToDevice));
-  s.step_dt = 1;  // InitialConditions' placeholder dt: only its sign matters for the outputs at t = start
   upload_state();
   const Vel u = vel(0);
   if (profiles_) {
