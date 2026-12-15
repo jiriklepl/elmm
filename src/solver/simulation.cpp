@@ -581,7 +581,7 @@ real Simulation::initial_conditions() {
     inlet_ = std::make_unique<TurbulentInlet>(std::move(generator), e_.inlet_capacity);
     for (int c = 0; c < 3; ++c) gp_.inlet[c] = inlet_->plane(c);
     // the length of ELMM's time step variable when the first step calls the generator
-    st0_.dt = iv.stg_dt;
+    st0_.dt = iv.dt;
     upload_state();
   }
   if (sc_inlet_profile_[0].get()) sc_inlet_profile_[0].upload(iv.T_inlet.data(), iv.T_inlet.size());

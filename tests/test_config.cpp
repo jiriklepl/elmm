@@ -20,6 +20,7 @@
 #include "core/layout.hpp"
 #include "core/precision.hpp"
 #include "geometry/obstacles.hpp"
+#include "init/initial_conditions.hpp"
 #include "solver/effective_config.hpp"
 #include "solver/forcing.hpp"
 #include "test_util.hpp"
@@ -116,6 +117,28 @@ TEST_CASE("the effective configuration settles the wall model and its derived va
     CHECK_FALSE(e.obstacles.wall.empty());
     CHECK(e.ground_mean.tflux == 0);  // no scalars
     CHECK(e.ground_sum.tflux == 0);
+  }
+}
+
+TEST_CASE("the time step InitialConditions leaves", "[config]") {
+  // README quirk 3. With a turbulent initial field the generator's time step, from the
+  // aliasing of dt and time_stepping%dt (gfortran) or from dt_min without it; the time step
+  // variable then holds min(hypot(dx, dy) / U_scale, dummy value) or min(..., dt_min).
+  const EffectiveConfig e = EffectiveConfig::derive(
+      Config::load(std::string(ELMM_CASES_DIR) + "/../tests/cases/channel_wale"), RunOptions{});
+  const InitialFields aliased = make_initial_fields(e, 1, true);
+  const InitialFields copied = make_initial_fields(e, 1, false);
+  CHECK(aliased.dt == aliased.stg_dt);
+  CHECK(copied.stg_dt == e.ts.dt_min);
+  CHECK(copied.dt <= e.ts.dt_min);
+  CHECK(copied.dt > 0);
+  // without one, the dummy value: from U_min (1 in x) when no Uinlet is given, in both modes
+  const EffectiveConfig cbl = EffectiveConfig::derive(Config::load(std::string(ELMM_CASES_DIR) + "/cbl"), {});
+  REQUIRE(cbl.c.inlet_type != InletType::Turbulent);
+  for (const bool alias : {true, false}) {
+    const real dt = make_initial_fields(cbl, 1, alias).dt;
+    CHECK(dt > 0);
+    CHECK(dt == make_initial_fields(cbl, 1, !alias).dt);
   }
 }
 

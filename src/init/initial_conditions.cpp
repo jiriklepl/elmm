@@ -131,9 +131,10 @@ InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, boo
       dummy = std::min({std::fabs(p.dx / ts.U_min[0]), std::fabs(p.dy / ts.U_min[1]), std::fabs(p.dz / ts.U_min[2])});
     return dummy;
   };
-  // InitialConditions' dt is time_stepping%dt (dt_min until then). Without the aliasing it only
-  // changes a copy (see make_initial_fields' declaration).
-  iv.dt = dt_aliased ? dummy_dt(c.Uinlet) : ts.dt_min;
+  // time_stepping%dt after InitialConditions (README quirk 3): the dummy value, unless the
+  // turbulent branch below changes it. The dummy argument dt is intent(out): without the
+  // aliasing, its final value is copied back on return.
+  iv.dt = dummy_dt(c.Uinlet);
 
   if (c.inlet_type == InletType::Turbulent) {
     generator = std::make_unique<SyntheticTurbulenceGenerator>(c, g, rng_threads);
@@ -149,14 +150,18 @@ InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, boo
     if (ts.variable) U_scale = std::max({U_scale, ts.U_min[0], ts.U_min[1], ts.U_min[2]});
     const real dt = std::hypot(p.dx, p.dy) / U_scale;
     if (dt_aliased) {
-      // dt and time_stepping%dt are the same storage. gfortran keeps the new dt in a register
-      // while `dt = min(dt, time_stepping%dt)` reads the storage, which still holds the
-      // "initial dummy value" assigned at the top of InitialConditions. The module's Uinlet is
-      // -1 unless ic(Uinlet=...) is given.
+      // README quirk 3: dt and time_stepping%dt are the same storage. gfortran keeps the new
+      // dt in a register while `dt = min(dt, time_stepping%dt)` reads the storage, which still
+      // holds the "initial dummy value" assigned at the top of InitialConditions. The
+      // module's Uinlet is c.stg.Uinlet in this branch: -1 unless given with the generator.
       const real dummy = dummy_dt(c.stg.Uinlet);
       ts_dt = ts.variable ? std::min(dt, dummy) : dt;
       iv.dt = ts_dt;
-    }  // else ELMM's `dt = min(dt, time_stepping%dt)` changes only its local copy, which is not used
+    } else {
+      // `dt = min(dt, time_stepping%dt)` changes only the copy, against the unchanged dt_min;
+      // the generator goes on with dt_min, and the copy goes back to time_stepping%dt on return
+      iv.dt = ts.variable ? std::min(dt, ts.dt_min) : dt;
+    }
     iv.stg_dt = ts_dt;
 
     for (int i = 1; i <= p.nx; ++i) {
