@@ -249,6 +249,18 @@ TEST_CASE("invalid configurations are rejected with a message", "[config]") {
                           "type=noslip,\n  stg=1,\n)\n\nbc(\n  side=bottom");
            },
        .message = "the field 'stg' of bc()"},
+      {.what = "frame flags that are not an object",
+       .edit = [](const fs::path& d) { replace_text(d / "frames.conf", "flags = (Pr=1)", "flags = 1"); },
+       .message = "the field 'flags' of vtk_frame_domain()"},
+      {.what = "an initial turbulence generator that is not an object",
+       .edit =
+           [](const fs::path& d) {
+             replace_text(d / "boundconds.conf",
+                          "stg=(profile=\"constant\", u_star=0.377, Uinlet=[1,0,0], T_Lag=0.2, L_y=0.1, L_z=0.1, "
+                          "stress=[4.9,3.4,1.8,0,-1,0])",
+                          "stg=1");
+           },
+       .message = "the field 'stg' of ic()"},
       {.what = "a malformed number ELMM converts and does not use",
        .edit =
            [](const fs::path& d) { replace_text(d / "boundconds.conf", "T_Lag=0.2,", "T_Lag=0.2, inlet_plane_i=x,"); },

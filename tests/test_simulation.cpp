@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
@@ -96,17 +97,25 @@ TEST_CASE("the RK3 step gives the same fields with and without CUDA graphs", "[s
     const char* name;
     std::string dir;
     bool obstacles;
+    bool small = false;  // run it on 32 x 32 x 16 cells
   };
   const Family families[] = {
       {.name = "plain", .dir = variant("channel_wale"), .obstacles = false},
-      {.name = "scalars, explicit filter", .dir = std::string(ELMM_CASES_DIR) + "/cbl", .obstacles = false},
+      {.name = "scalars, explicit filter",
+       .dir = std::string(ELMM_CASES_DIR) + "/cbl",
+       .obstacles = false,
+       .small = true},
       {.name = "turbulent inlet, side walls", .dir = variant("inlet_walls"), .obstacles = false},
       {.name = "obstacles, inlet, scalars", .dir = variant("inlet_box_scalars"), .obstacles = true},
   };
   for (const Family& f : families) {
     INFO(f.name);
     if (f.obstacles && !elmm::test::kWithCgal) continue;
-    const Config c = Config::load(f.dir);
+    Config c = Config::load(f.dir);
+    if (f.small) {
+      c.nx = c.ny = 32;
+      c.nz = 16;
+    }
     RunOptions o = test_options();
     o.max_steps = 2;
     Simulation a(c, o);
@@ -118,7 +127,11 @@ TEST_CASE("the RK3 step gives the same fields with and without CUDA graphs", "[s
     b.run();
     REQUIRE(a.state().step == 2);
     for (int comp = 0; comp < 3; ++comp) CHECK(a.download_u(comp).v == b.download_u(comp).v);
-    if (c.enable_buoyancy) CHECK(a.download_scalar(0).v == b.download_scalar(0).v);
+    std::vector<int> kinds;  // temperature, moisture, passive scalars
+    if (c.enable_buoyancy) kinds.push_back(0);
+    if (c.enable_moisture) kinds.push_back(1);
+    for (int l = 0; l < c.num_scalars; ++l) kinds.push_back(2 + l);
+    for (const int kind : kinds) CHECK(a.download_scalar(kind).v == b.download_scalar(kind).v);
     if (!f.obstacles) CHECK(relative_divergence(a) < 1e-4);
   }
 }
