@@ -217,7 +217,7 @@ void Simulation::allocate() {
     sf_.spec[c].area_k = area_k_.get();
   }
 
-  // ---- imposed pressure gradient: the profiles of the axes that have one ----
+  // ---- imposed pressure gradient: the input profiles of the axes that have one ----
   {
     for (std::size_t a = 0; a < 2; ++a) {
       const std::vector<real>& prof = e_.pressure_gradient.profile[a];

@@ -33,7 +33,8 @@ int main(int argc, char** argv) {
       ("end-time", "override the end time", cxxopts::value<double>())
       ("rng-threads", "emulate the random streams of an ELMM run with this many OpenMP threads",
          cxxopts::value<int>()->default_value("1"))
-      ("stg-dt", "time step of the initial turbulence generator: 'aliased' (ELMM/gfortran) or 'dtmin'",
+      ("stg-dt", "time step of the initial turbulence generator and the one InitialConditions leaves: "
+                 "'aliased' (ELMM/gfortran) or 'dtmin' (README, ELMM quirk 3)",
          cxxopts::value<std::string>()->default_value("aliased"))
       ("no-graphs", "launch kernels individually instead of CUDA graphs")
       ("no-output", "do not write output files")

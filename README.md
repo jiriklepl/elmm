@@ -98,7 +98,7 @@ build/src/elmm-gpu -c cases/channel -o out/ --max-steps 100 -q
 | `-b, --batch N` | time steps per host synchronisation (default 64) |
 | `--max-steps N`, `--end-time T` | override `time_stepping.conf` |
 | `--rng-threads N` | reproduce the random initial field of an ELMM run with `OMP_NUM_THREADS=N` (default 1) |
-| `--stg-dt aliased\|dtmin` | time step of the initial turbulence generator (see [ELMM quirks](#elmm-quirks-reproduced-on-purpose)) |
+| `--stg-dt aliased\|dtmin` | the time step of the initial turbulence generator, and the one InitialConditions leaves (see [ELMM quirks](#elmm-quirks-reproduced-on-purpose), 3) |
 | `--no-graphs` | launch kernels individually instead of CUDA graphs (debugging) |
 | `--no-output`, `-q` | benchmarking: no files, no per-step lines |
 | `--profile` | print the device time of each kernel group per step (sampled every 8th step; the loop itself gets slower) |
@@ -121,7 +121,7 @@ The console prints the same `tstep:`/`dt:` lines, in batches. As in ELMM, the ru
 stops at the end time, then (from the third step on) when `dt` falls below `dt_min`
 ("Solution diverged. 1"), then at the step cap, and every `check_period` steps when
 the time loop has taken longer than `clock_time_limit`. The outputs are written in
-every case. The exit status is 2 after a divergence (ELMM exits with 0), 1 on an error,
+every case. The exit status is 2 after a diverged run (ELMM exits with 0), 1 on an error,
 and 0 otherwise.
 
 ## Source layout
@@ -296,7 +296,7 @@ bit.
 All comparisons are against the Fortran ELMM built from the same sources; see
 `tools/run_reference.sh`, `tools/compare_runs.py`, `tools/compare_vtk.py` and
 `tools/compare_stats.py`. `compare_runs.py` (used by the cluster jobs) passes a pair
-of runs only when both logs show a complete run (no divergence, `STOP` or runtime
+of runs only when both logs show a complete run (no diverged run, `STOP` or runtime
 error), the step counts agree, the same final VTK files exist on both sides with the
 same grid and arrays, every array is within the tolerance with its non-finite values
 in the same places, and `times.unf` agrees; the other time series must have the same
@@ -316,8 +316,8 @@ only the values it is asked to.
    ~5e-6, the `dt` sequence is identical, and Re_tau agrees to 2e-5.
 4. **Full run t = 0..50, statistics.** With the same random field as a 10-thread
    ELMM run (`--rng-threads 10`):
-   - the wall u* history agrees to < 0.01 % up to t = 30, after which chaotic
-     divergence sets in (0.4 % at t = 50);
+   - the wall u* history agrees to < 0.01 % up to t = 30, after which the two chaotic
+     flows drift apart (0.4 % at t = 50);
    - window means of u* agree to within 0.05 %;
    - the time-averaged U(z) profile agrees to 6e-4;
    - 2573 vs 2574 steps.
@@ -382,9 +382,17 @@ only the values it is asked to.
     flux correction, free-slip sides, another grid, the `horseshoe` obstacle, and with
     buoyancy, moisture and passive scalars around a box, 10 steps agree to ≤ 2.5e-10.
 13. `ctest` covers:
-   - the parsers and the channel configuration, and the rejection of malformed
-     numbers and files;
-   - RNG bit-exactness;
+   - the parsers, the readers' tracking of the fields and namelist entries they read,
+     and the channel configuration;
+   - the effective configuration: the command-line overrides, the time-step bounds of a
+     grid changed after loading, the ring capacities, the wall-model values of `cbl`
+     and `horseshoe`, and the time step InitialConditions leaves in both `--stg-dt`
+     models;
+   - the step clock on the host: the step length, the snap to the end time, the order
+     of the stop conditions, the averaging weight (also of the initial state), frames
+     and instantaneous profiles;
+   - RNG bit-exactness, and one step of the turbulence generator on the host against
+     one on the device;
    - ghost scatter vs gather;
    - the Poisson residual against the discrete Laplacian;
    - divergence after projection;
@@ -396,19 +404,23 @@ only the values it is asked to.
      mass flux correction; inlet with a box, buoyancy, moisture and passive scalars;
      `WALE`; `sigma_stability`; `Smagorinsky` with advective CD2 advection; no
      advection; free-slip walls in y;
-   - bit-identical results with and without CUDA graphs and with different batch
-     lengths; the stop at the end time; a run of zero steps; the kernel profile of the
-     case with the most kernel groups;
-   - the order of the stop conditions (a divergence on the step of the step cap, with
-     and without CUDA graphs) and the clock time limit;
+   - bit-identical fields with and without CUDA graphs over two steps of each family of
+     step modes (plain; scalars with the filter; inlet with side walls; obstacles with
+     inlet and scalars), with a divergence-free projected velocity, and with different
+     batch lengths; the stop at the end time; a run of zero steps; the kernel profile
+     of the case with the most kernel groups;
+   - one GPU run per stop status (end time, diverged run, step cap, clock time limit);
    - configurations that must be rejected, each with its message (unknown fields,
+     `output.conf` entries outside ELMM's namelist, fields that must be objects,
      numbers out of the working precision's range, grids beyond the launch limits,
      duplicate frame labels, empty forcing tables, inconsistent time-step bounds);
    - the per-axis resolution of the pressure-gradient tables;
+   - the output pipeline on its own on an 8³ grid: the planes of a frame arrive where
+     the writer reads them, an overflowing frame ring is reported, and a second run
+     into the same directory keeps none of the first run's time-series samples;
    - the output files of a short `cbl` run (final fields, averages, frames, time
-     series, profiles), parsed for their layout; that a second run into the same
-     directory keeps none of the first run's time-series samples; and that a write
-     error on closing a file stops the run;
+     series, profiles), parsed for their layout, and that a write error on closing a
+     file stops the run;
    - (`tools`, Python) the verdicts of `compare_runs.py` and the overrides of
      `make_case.py` on small synthetic files.
 
@@ -554,7 +566,8 @@ anything else. Numbers that ELMM converts but that have no effect here (such as
   - the same boundary conditions as temperature, also where the velocity is periodic.
 - **Initial conditions:** `ic(stg=(...))` with the constant, logarithmic or power-law
   profile, or `ic(inlet_type=zero|constant|shear|parabolic|geostrophic)`.
-- **Time stepping:** variable time steps (CFL), with `dt_min` ≤ `dt_max`;
+- **Time stepping:** variable time steps (CFL), with a nonzero `U_max` (ELMM requires it
+  also when `dt_min` is given) and `dt_min` ≤ `dt_max`;
   `clock_time_limit` (with a unit: s, m, h, d or w) and `check_period`.
 - **Other files:** `pressure_solution.conf` (`bottom_pressure`; `check_divergence`,
   `check_mass_flux`, `report_mass_flux` and `report_total_mass_flux`, which only print;
@@ -566,8 +579,9 @@ anything else. Numbers that ELMM converts but that have no effect here (such as
 - **Outputs:**
   - `out.vtk` (p, temperature, moisture, ptype, div, visc, u), `U/V/W.vtk`, time
     averages including `avg_UU_prime` (over a window of positive length: ELMM divides
-    by it), 2D `vtk_frame_domain` slices (p, passive scalars or their sum, temperature,
-    moisture, u; the label is part of the file names and must not contain `/`);
+    by it), 2D `vtk_frame_domain` slices (at most 8 domains; p, passive scalars or their
+    sum, temperature, moisture, u; the label is part of the file names and must not
+    contain `/`);
   - passive scalars: `scalars`, `scalars_avg`, `scalars_variance`,
     `avg_flux_scalar`, `scalsum_time`;
   - `times.unf`, `Retau.unf`, `tflux.unf`, `mflux.unf`;
@@ -600,12 +614,18 @@ reference, and are worth reporting upstream.
 2. **STG flux correction:** `turbinlet.f90` *adds* `(sum(Uin) - compat)/N`
    (`call add(g%Uin, p)`), which doubles the deviation of the inlet flux instead of
    removing it. This affects the initial field and every step of a turbulent inlet.
-3. **Initial STG time step:** `InitialConditions` receives `time_stepping%dt` as its
-   dummy `dt` and also passes `time_stepping%dt` to the generator. This aliasing is
-   non-conforming Fortran. With gfortran `dt = min(dt, time_stepping%dt)` then reads
-   the storage before the new `dt` is written to it, so the generator uses the smaller
-   of `hypot(dx,dy)/U_scale` and the "initial dummy value" `min(dx,dy,dz)/|Uinlet|`
-   (with `Uinlet = -1` when none is given). This is our default (`--stg-dt aliased`).
+3. **Initial time step of the turbulence generator:** `InitialConditions` receives
+   `time_stepping%dt` as its dummy `dt` and also passes `time_stepping%dt` to the
+   generator. This aliasing is non-conforming Fortran. With gfortran
+   `dt = min(dt, time_stepping%dt)` then reads the storage before the new `dt` is
+   written to it, so the generator uses the smaller of `hypot(dx,dy)/U_scale` and the
+   "initial dummy value" `min(dx,dy,dz)/|Uinlet|` (with `Uinlet = -1` when none is given;
+   else from `U_min`, else `dx`). This is our default (`--stg-dt aliased`). The value
+   `time_stepping%dt` holds afterwards is also the step length the outputs at the start
+   time see: it weighs the initial state into time averages whose window began before
+   the start time, and the turbulent inlet's first generator step uses it. With
+   `--stg-dt dtmin` the generator uses `dt_min` instead, as without the aliasing, and
+   `time_stepping%dt` receives the final value of the intent(out) argument on return.
 4. **`bound_Uin` with periodic z** copies planes `nz-1:nz` instead of `1:2` (ghosts
    only).
 5. **Frame flags** carry over between consecutive `vtk_frame_domain` objects.
@@ -709,8 +729,11 @@ Known differences:
   step on).
 - An averaging window of zero length at time zero (`timeavg1 = timeavg2 = 0` in
   `main.conf`): ELMM accumulates the initial state with the weight 0/0 and writes averages
-  that are NaN everywhere; elmm-gpu writes no averages. (A window of zero length at any
-  other time is rejected.)
+  that are NaN everywhere; elmm-gpu writes no averages. A window of zero length at a
+  positive time is rejected.
+- An averaging window that ends at or before time zero (`timeavg2 <= 0`, `timeavg1 <=
+  timeavg2`): ELMM averages, giving the initial state its weight when the window began
+  before the start time, and writes the averages at the end; elmm-gpu does not average.
 - When the step cap and a check of `clock_time_limit` fall on the same step, ELMM reports
   the clock time limit ("Maximum clock time exceeded.") and elmm-gpu the step cap; both
   stop after that step with the same outputs and exit status.

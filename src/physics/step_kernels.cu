@@ -1,6 +1,7 @@
-// Time-step control (main.f90 loop) and the per-step output accumulation
-// (outputs.f90 OutTStep) on the device. The time-step length itself is
-// computed in the fused stage-prologue kernel (step_device.cuh).
+// The kernels at the begin and the end of a step (they apply the step clock,
+// physics/step_clock.hpp) and the per-step output accumulation (outputs.f90 OutTStep) on
+// the device. The time-step length itself is computed in the fused stage-prologue kernel
+// (step_device.cuh).
 
 #include <algorithm>
 

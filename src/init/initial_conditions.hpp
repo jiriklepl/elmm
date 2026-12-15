@@ -33,10 +33,11 @@ struct InitialFields {
 //  - with buoyancy, the pressure starts hydrostatic (InitHydrostaticPressure).
 //
 // `rng_threads` emulates the random streams of an ELMM run with that many
-// OpenMP threads. `dt_aliased` selects the generator time step: ELMM passes
-// `time_stepping%dt` both as the dummy argument `dt` and as the actual STG time
-// step, so with visible aliasing the step is hypot(dx,dy)/U_scale; without it,
-// dt_min.
+// OpenMP threads. `dt_aliased` selects the model of the time step (README quirk 3): ELMM
+// passes `time_stepping%dt` both as the dummy argument `dt` and to the turbulence
+// generator. With gfortran's aliasing (true) the generator steps with
+// min(hypot(dx,dy)/U_scale, initial dummy value); without it (false) with dt_min. Both
+// give InitialFields::dt, the value time_stepping%dt holds afterwards.
 // With `keep`, the generator of a turbulent initial field is handed over in the state the
 // time loop continues from (the turbulent inlet boundary).
 InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, bool dt_aliased,

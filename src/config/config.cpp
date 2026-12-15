@@ -255,13 +255,14 @@ void read_les(Config& c, const std::string& file) {
             if (cm > 0 && sgs == 3) c.C_vreman = cm;
             if (cm > 0 && sgs == 5) c.C_mts = cm;
             if (cm > 0 && sgs == 6) c.C_wale = cm;
-            // sgs == 4: get_les stores it in C_sigma, which sigma_stability does not use (it keeps 1.04)
+            // sgs == 4: get_les stores it in C_sigma, which sigma_stability does not use (it keeps
+            // 1.04; README quirk 21)
           });
         } else if (name == "filter" || name == "wall_model") {
           // NOTE: ELMM (initial.f90, get_les) dispatches *both* filter() and
           // wall_model() objects to get_filter, so wall_model(type=default) enables
           // the explicit filter and the wall model type keeps its default. We
-          // reproduce this to stay bit-compatible with the reference.
+          // reproduce this to stay bit-compatible with the reference (README quirk 1).
           r.read("type", [&](auto& f) {
             const std::string t = downcase(f.value);
             if (t == "none") filter = 0;
@@ -357,7 +358,7 @@ void read_time_stepping(Config& c, const std::string& file) {
 
 void read_frames(Config& c, const std::string& file) {
   if (!conf::file_exists(file)) return;
-  FrameFlags flags;  // NOTE: like ELMM, flags carry over between consecutive domains
+  FrameFlags flags;  // like ELMM, flags carry over between consecutive domains (README quirk 5)
   int ivtk = 0;
   for (const TreeObject& o : conf::parse_tree_file(file)) {
     const std::string name = downcase(o.name);
@@ -419,7 +420,7 @@ void read_frames(Config& c, const std::string& file) {
       d.nframes = long((d.end - d.start) / interval) + 1;  // in the working precision, as ELMM
       d.end = d.start + interval * real(d.nframes - 1);
     }
-    // TFrameDomain InDomain: a plane outside the domain is not saved at all
+    // TFrameDomain InDomain: a plane outside the domain is not saved at all (README quirk 26)
     const real lo = d.direction == 1 ? c.x0 : (d.direction == 2 ? c.y0 : c.z0);
     const real hi = lo + (d.direction == 1 ? c.lx : (d.direction == 2 ? c.ly : c.lz));
     if (!(d.position >= lo && d.position <= hi)) {
@@ -546,7 +547,9 @@ void read_passive_scalars(Config& c, const std::string& file) {
   if (c.num_scalars > 99) unsupported("more than 99 passive scalars");
 }
 
-// area_sources.conf (get_area_sources): read only when there are scalars.
+// area_sources.conf (get_area_sources): read only when there are scalars. ELMM compares the
+// field names here without regard to case, unlike the other tree-structured files, so this
+// reader matches them itself instead of through a FieldReader.
 void read_area_sources(Config& c, const std::string& file) {
   if (c.num_scalars == 0 || !conf::file_exists(file)) return;
   for (const TreeObject& o : conf::parse_tree_file(file)) {
@@ -713,7 +716,7 @@ void read_profiles(Config& c, const std::string& file) {
   if (!conf::file_exists(file)) return;
   auto& p = c.profiles;
   // get_profiles: "end" is a number or the word "end". ELMM reads profiles.conf
-  // before time_stepping.conf, so "end" takes the still unset (zero) end time.
+  // before time_stepping.conf, so "end" takes the still unset (zero) end time (README quirk 9).
   const auto end_time = [&](FieldReader& r, real& end) {
     const auto* f = r.read("end");
     if (!f) throw std::runtime_error("profiles.conf: " + r.object().name + "() needs end=");
@@ -927,7 +930,7 @@ Config Config::load(const std::string& dir) {
       unsupported(std::string(what) +
                   " constant-flux condition on the northern side (ELMM's ghost-cell update "
                   "there depends on the previous ghost value)");
-    // ... and its zero-gradient mirror there loops over i = -1..ny+2 instead of nx+2
+    // ... and its zero-gradient mirror there loops over i = -1..ny+2 instead of nx+2 (README quirk 25)
     if (const int t = sc->btype[North]; c.nx != c.ny && (t < int(BcType::Periodic) || t > int(BcType::ConstFlux)))
       unsupported(std::string(what) +
                   " zero-gradient (mirror) condition on the northern side with nx /= ny (ELMM's "

@@ -134,7 +134,7 @@ ELMM_HD void advance(StepState& st) {
 // The initial state at the start time, output like the end of a step (OutTStep before the
 // time loop): the frames due then, and the weight of the state in the time averages, which
 // is not zero only when the averaging window began before the start time. `dt` is the time
-// step InitialConditions leaves (time_stepping%dt). main.f90 enters the time loop only if
+// step InitialConditions leaves in time_stepping%dt (README quirk 3). main.f90 enters the time loop only if
 // the end time lies after the start time and at least one step is allowed.
 ELMM_HD void start(StepState& st, real dt) {
   st.step_dt = dt;

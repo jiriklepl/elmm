@@ -105,7 +105,7 @@ class Simulation {
   DeviceBuffer<real> pr_grad_prof_[2];  // pressure-gradient profiles in x and y (per level)
 
   // ---- obstacles (immersed boundaries) and general wall-model points ----
-  bool general_walls_ = false;  // obstacles, or wall-model walls in x
+  bool general_walls_ = false;  // EffectiveConfig::general_walls
   ObstacleDev ob_{};
   std::vector<int> utype_[3];  // velocity point types (initial conditions)
   DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;

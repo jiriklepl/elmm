@@ -54,7 +54,7 @@ struct StepState {
   int prof_inst_trigger;      // the current step saves one
   long prof_inst_number;      // last saved profile number (nth - 1, -1 = none)
   real prof_inst_start, prof_inst_end, prof_inst_interval;
-  real step_dt;               // dt the profile windows see (the dummy dt at t = start for the initial call)
+  real step_dt;               // length of the step that just ended; at the start time, InitialConditions' dt
 };
 
 // One time-series sample per OutTStep call (t = start time is sample 0).

@@ -332,7 +332,10 @@ EffectiveConfig EffectiveConfig::derive(Config c, const RunOptions& o) {
   if (o.end_time >= 0) e.ts.end_time = real(o.end_time);
   derive_time_step_bounds(cfg, e.ts);
   e.batch = std::max(1, o.batch);
-  if (int(cfg.frames.size()) > kMaxFrameDomains) throw std::runtime_error("too many frame domains");
+  if (int(cfg.frames.size()) > kMaxFrameDomains)
+    throw std::runtime_error(std::format(
+        "Unsupported configuration: more than {} frame domains (see README.md, 'Supported configuration subset')",
+        kMaxFrameDomains));
 
   e.grid = HostGrid::make(cfg);
   GridParams& gp = e.grid.p;

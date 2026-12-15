@@ -44,7 +44,7 @@ class Rk3Step {
  public:
   // `gp`, `pp` and `poisson` are the solver's, read at every launch.
   Rk3Step(const EffectiveConfig& e, const GridParams& gp, const PhysicsParams& pp, PoissonSolver& poisson, Rk3Fields f);
-  // Called after each group of launches with its label (kernel profiling); may be empty.
+  // Called after each group of launches with its label (the kernel timings of --profile); may be empty.
   using Marker = std::function<void(const char*)>;
   // Enqueues the step from the velocity and scalars of buffer `parity` to those of the other
   // buffer on `s`, also during the capture of a CUDA graph.

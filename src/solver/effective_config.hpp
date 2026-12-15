@@ -23,7 +23,7 @@ struct RunOptions {
   std::string output_dir = "output/";
   int batch = 64;              // time steps per host synchronisation
   int rng_threads = 1;         // emulate ELMM's random streams of OMP_NUM_THREADS threads
-  bool stg_dt_aliased = true;  // time step used for the initial STG planes (see initial_conditions.cpp)
+  bool stg_dt_aliased = true;  // the model of the initial generator's time step (README quirk 3)
   long max_steps = -1;         // override time_stepping%max_number_of_time_steps
   double end_time = -1;        // override time_stepping%end_time
   bool use_graphs = true;      // capture whole time steps as CUDA graphs
@@ -56,7 +56,7 @@ struct EffectiveConfig {
   int scalar_ib_levels = 0;
 
   // Physics constants (no device pointers: the solver sets those) and the imposed pressure
-  // gradient, whose profiles the solver uploads.
+  // gradient, whose input profiles the solver uploads.
   PhysicsParams physics;
   PressureGradient pressure_gradient;
   real filter_width = 0;  // the subgrid filter width: (dx dy dz)^(1/3), doubled by the explicit filter
