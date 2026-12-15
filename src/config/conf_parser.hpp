@@ -47,12 +47,17 @@ struct TreeField {
   std::string name;
   std::string value;  // raw text for scalar / array values (arrays keep brackets)
   std::vector<TreeObject> nested;  // non-empty if the value is "( ... )"
+  mutable bool looked_up = false;  // set by TreeObject::find, to find the fields nothing reads
   [[nodiscard]] bool is_object() const { return !nested.empty(); }
 };
 struct TreeObject {
   std::string name;
   std::vector<TreeField> fields;
-  [[nodiscard]] const TreeField* find(const std::string& field) const;  // exact (case-sensitive), as ELMM
+  // Exact (case-sensitive) name, as ELMM; of repeated fields the last one counts, as in ELMM.
+  // Marks every field of that name as looked up.
+  [[nodiscard]] const TreeField* find(const std::string& field) const;
+  // Throws, naming the field, the object and `file`, if a field was never looked up with find().
+  void reject_unread_fields(const std::string& file) const;
 };
 
 std::vector<TreeObject> parse_tree_file(const std::string& path);

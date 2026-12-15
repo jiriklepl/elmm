@@ -129,9 +129,20 @@ bool GetFile::next_logical() { return parse_logical(next_token()); }
 
 // ---------------------------------------------------------------------------
 const TreeField* TreeObject::find(const std::string& field) const {
+  const TreeField* last = nullptr;
+  for (const auto& f : fields) {
+    if (f.name != field) continue;
+    f.looked_up = true;
+    last = &f;
+  }
+  return last;
+}
+
+void TreeObject::reject_unread_fields(const std::string& file) const {
+  // ELMM skips fields it does not know, so a misspelt name would silently keep its default
   for (const auto& f : fields)
-    if (f.name == field) return &f;
-  return nullptr;
+    if (!f.looked_up)
+      throw std::runtime_error("unknown or unsupported field '" + f.name + "' in " + name + "() in " + file);
 }
 
 namespace {

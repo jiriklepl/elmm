@@ -77,15 +77,17 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
     }
 
     st->step_dt = dt;
+    // main.f90: the end time first (a shortened last step is no divergence), then the
+    // divergence; the step cap is only checked before the next step
     if (t >= st->end_time) {
       st->stop = 1;
       st->status = 1;
-    } else if (st->step >= st->max_steps) {
-      st->stop = 1;
-      st->status = 2;
     } else if (st->step >= 3 && st->dt < st->dt_min) {
       st->stop = 1;
       st->status = 3;
+    } else if (st->step >= st->max_steps) {
+      st->stop = 1;
+      st->status = 2;
     }
   }
   // InstantaneousProfiles_TimeStep (in working precision): at most one per step

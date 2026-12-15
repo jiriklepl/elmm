@@ -18,6 +18,7 @@ add_library(elmm_core STATIC
   physics/inlet_kernels.cu
   physics/profile_kernels.cu
   geometry/obstacles.cpp
+  solver/forcing.cpp
   solver/simulation.cpp
 )
 target_include_directories(elmm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

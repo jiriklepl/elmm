@@ -117,7 +117,12 @@ scalar fluxes `scalflu/v/w.vtk` (total, advective and turbulent parts) and
 `scalsumtime.unf`. `avg_UU_prime` adds the resolved and subgrid stresses to `avg.vtk`
 and writes `U/V/Wrms.vtk` and `U/V/Wrms_sgs.vtk`.
 
-The console prints the same `tstep:`/`dt:` lines, in batches.
+The console prints the same `tstep:`/`dt:` lines, in batches. As in ELMM, the run
+stops at the end time, then (from the third step on) when `dt` falls below `dt_min`
+("Solution diverged. 1"), then at the step cap, and every `check_period` steps when
+the time loop has taken longer than `clock_time_limit`. The outputs are written in
+every case. The exit status is 2 after a divergence (ELMM exits with 0), 1 on an error,
+and 0 otherwise.
 
 ## Source layout
 
@@ -451,10 +456,15 @@ Ideas not yet implemented:
 ## Supported configuration subset
 
 Anything outside this list is rejected at start-up with a message naming the feature.
+So are fields of the tree-structured files (`time_stepping.conf`, `boundconds.conf`,
+`frames.conf`, ...) that nothing reads: ELMM skips them, so that a misspelt name would
+silently keep its default.
 
-- **Grid:** uniform (no grid files), at least 8 cells per direction and at most 16383
-  in z; with the 3 ghost layers on every side, fewer than 2^31 cells in all (the
-  kernels index with 32-bit integers), i.e. up to about 1280^3.
+- **Grid:** uniform (no grid files), at least 8 cells per direction, at most 262140
+  in y and 16383 in z (CUDA launches at most 65535 blocks along y and z); with the 3
+  ghost layers on every side, fewer than 2^31 cells in all (the kernels index with
+  32-bit integers), i.e. up to about 1280^3. Lengths and cell sizes must be normal
+  numbers in the working precision (single precision rejects e.g. 1e40 or 1e-44).
 - **Velocity boundary conditions:**
   - periodic, no-slip or free-slip walls on every pair of sides, in any combination
     except the two for which ELMM has no Poisson solver either (walls in x and z with
@@ -482,7 +492,13 @@ Anything outside this list is rejected at start-up with a message naming the fea
     are) need a positive viscosity, as ELMM checks at its first wall-model point;
   - explicit filter on or off;
   - mean pressure gradients (uniform, `pressure_gradient_profile.conf`, or from a
-    `geostrophic_wind_profile.conf`), Coriolis force.
+    `geostrophic_wind_profile.conf`; both tables may be given unless both have more
+    than one row, which ELMM cannot allocate), Coriolis force. As in ELMM, each axis
+    is resolved separately in the order `large_scale.conf`, pressure table, wind
+    table: a one-row table sets both uniform values, a longer one the profile of each
+    axis where it is not zero everywhere, and a profile takes precedence over the
+    uniform value. A table that is present must hold at least one row (ELMM stops on
+    an empty one); its rows end at the first line that does not hold three numbers.
 - **Temperature and moisture** (`thermal.conf`, `moisture.conf`, with
   `temp_profile.conf` / `moist_profile.conf`):
   - advection with the flux-limited kappa scheme, diffusion with the subgrid
@@ -501,7 +517,8 @@ Anything outside this list is rejected at start-up with a message naming the fea
   - the same boundary conditions as temperature, also where the velocity is periodic.
 - **Initial conditions:** `ic(stg=(...))` with the constant, logarithmic or power-law
   profile, or `ic(inlet_type=zero|constant|shear|parabolic|geostrophic)`.
-- **Time stepping:** variable time steps (CFL).
+- **Time stepping:** variable time steps (CFL), with `dt_min` ≤ `dt_max`;
+  `clock_time_limit` (with a unit: s, m, h, d or w) and `check_period`.
 - **Other files:** `pressure_solution.conf` (`bottom_pressure`, `check_divergence`,
   and `correct_mass_flux_west` / `correct_mass_flux_east`, which spread the net flux
   through the open sides over them before the Poisson solve; ignored on wall and

@@ -108,6 +108,10 @@ struct TimeSteppingConfig {
   std::array<real, 3> U_max{0, 0, 0}, U_min{0, 0, 0}, U_scaling{0, 0, 0};
   real dt_constant = 0, dt_min = 0, dt_max = 0;
   double start_time = 0, end_time = 0;
+  // wall-clock seconds allowed for the time steps (no limit if infinite), checked every
+  // check_period steps; the run then stops and writes its outputs (main.f90)
+  double clock_time_limit = std::numeric_limits<double>::infinity();
+  long check_period = 100;
 };
 
 struct FrameFlags {  // vtkframes.f90 TFrameFlags defaults

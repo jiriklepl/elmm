@@ -11,6 +11,7 @@
 
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
+#include "core/launch_limits.hpp"
 #include "core/layout.hpp"
 #include "core/precision.hpp"
 #include "physics/advection.cuh"
@@ -506,6 +507,8 @@ void launch_stage_prologue(const GridParams& gp, const PhysicsParams& pp, CVel u
   const bool any_wm = gp.wm_bottom || gp.wm_top || gp.wm_south || gp.wm_north;
   if (any_wm) roles |= kRoleWallModel;
   if ((gp.wm_bottom || gp.wm_top) && pp.scalar_wall) roles |= kRoleScalarWall;
+  // advection: 3 planes per level, viscosity: 1, wall model: 1 more block (core/launch_limits.hpp)
+  static_assert(3 + 1 == kProloguePlanesPerLevel);
   const int zb = (advection ? 3 * gp.nz : 0) + gp.nz + (any_wm ? 1 : 0);
   const dim3 b(32, 8, 1), g(div_up(gp.nx, b.x), div_up(gp.ny, b.y), zb);
   switch (pp.sgs) {

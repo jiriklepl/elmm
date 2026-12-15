@@ -33,7 +33,7 @@ struct RunStats {
   double time = 0;
   double wall_seconds = 0;    // time loop only
   double init_seconds = 0;
-  int status = 0;
+  int status = 0;  // StepState::status, or 4 when the clock time limit stopped the run
 };
 
 class StepProfiler;

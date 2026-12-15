@@ -1,7 +1,9 @@
 // End-to-end regression against the Fortran ELMM reference (single precision,
 // OMP_NUM_THREADS=1 so that its random initial conditions are reproducible).
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <filesystem>
@@ -253,6 +255,46 @@ TEST_CASE("a run stops at the end time with the last step shortened", "[simulati
   CHECK(s.status == 1);  // end time reached
   CHECK(s.time == Approx(0.02).epsilon(1e-12));
   CHECK(s.step > 1);
+}
+
+TEST_CASE("a divergence on the step of the step cap is reported", "[simulation]") {
+  // A tiny CFL keeps every step's dt below dt_min, so the run diverges on its third step
+  // (main.f90 does not check before). The step cap is checked after the divergence.
+  Config c = Config::load(variant("channel_wale"));
+  c.ts.CFL = real(1e-6);
+  c.ts.dt_min = real(0.01);
+  c.ts.dt_max = real(0.05);
+  for (const bool graphs : {true, false}) {
+    for (const long cap : {2L, 3L, 4L}) {
+      INFO("graphs " << graphs << ", cap " << cap);
+      RunOptions o = test_options();
+      o.use_graphs = graphs;
+      o.max_steps = cap;
+      Simulation sim(c, o);
+      sim.initialize();
+      sim.run();
+      const StepState s = sim.state();
+      CHECK(s.step == std::min(cap, 3L));
+      CHECK(s.status == (cap < 3 ? 2 : 3));
+      CHECK(sim.stats().status == s.status);
+    }
+  }
+}
+
+TEST_CASE("the clock time limit stops the run at a check", "[simulation]") {
+  Config c = Config::load(variant("channel_wale"));
+  c.ts.clock_time_limit = 0;  // exceeded at the first check
+  for (const long period : {1L, 3L}) {
+    INFO("check period " << period);
+    c.ts.check_period = period;
+    RunOptions o = test_options();
+    o.max_steps = 10;
+    Simulation sim(c, o);
+    sim.initialize();
+    sim.run();
+    CHECK(sim.state().step == period);
+    CHECK(sim.stats().status == 4);
+  }
 }
 
 TEST_CASE("zero steps leave the initial state", "[simulation]") {

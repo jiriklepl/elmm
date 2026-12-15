@@ -24,6 +24,7 @@
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
 #include "physics/state.hpp"
+#include "solver/forcing.hpp"
 
 namespace elmm {
 
@@ -178,8 +179,6 @@ Simulation::Simulation(Config c, RunOptions o) : cfg_(std::move(c)), opt_(std::m
   pp_.filter = cfg_.filtertype;
   pp_.advection = cfg_.advection_method;
   pp_.coriolis = cfg_.coriolis;
-  pp_.pr_grad_x = cfg_.pr_gradient_x;
-  pp_.pr_grad_y = cfg_.pr_gradient_y;
   // wall distance of the first U/V point: |zW(0) - zPr(1)| and |zW(Wnz+1) - zPr(Prnz)|
   pp_.wm_dist_uv_bottom = std::abs(grid_.zW(0) - grid_.zPr(1));
   pp_.wm_dist_uv_top = std::abs(grid_.zW(gp_.Wn[2] + 1) - grid_.zPr(gp_.nz));
@@ -427,42 +426,17 @@ void Simulation::allocate() {
     stress_.tke_width = real(0.1f) * (filter_ratio * std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3)));
   }
 
-  // ---- imposed pressure-gradient profiles (get_pressure_gradient, get_geostrophic_wind) ----
+  // ---- imposed pressure gradient (large_scale.conf and the two tables, per axis) ----
   {
-    const bool geo = !cfg_.geostrophic_profile.empty();
-    const auto& rows = geo ? cfg_.geostrophic_profile : cfg_.pr_gradient_profile;
-    if (rows.size() == 1) {
-      pp_.pr_grad_x = geo ? cfg_.coriolis * rows[0][2] : rows[0][1];
-      pp_.pr_grad_y = geo ? -cfg_.coriolis * rows[0][1] : rows[0][2];
-    } else if (rows.size() > 1) {
-      for (int a = 0; a < 2; ++a) {
-        std::vector<real> prof(std::size_t(gp_.nz));
-        bool any = false;
-        for (int k = 1; k <= gp_.nz; ++k) {
-          const real z = grid_.zPr(k);
-          // linear_interpolation_eval: constant outside the table
-          std::size_t i = 0;
-          const int col = geo ? 2 - a : 1 + a;  // geostrophic: dp/dx = f vg, dp/dy = -f ug
-          real v = 0;
-          if (z < rows.front()[0]) {
-            v = rows.front()[col];
-          } else if (z > rows.back()[0]) {
-            v = rows.back()[col];
-          } else {
-            while (i + 2 < rows.size() && z > rows[i + 1][0]) ++i;
-            if (rows[i + 1][0] == rows[i][0]) v = rows[i][col];  // a jump in the table (NaN in ELMM)
-            else
-              v = rows[i][col] + (z - rows[i][0]) * ((rows[i + 1][col] - rows[i][col]) / (rows[i + 1][0] - rows[i][0]));
-          }
-          if (geo) v = a == 0 ? cfg_.coriolis * v : -cfg_.coriolis * v;
-          prof[std::size_t(k - 1)] = v;
-          any |= v != 0;
-        }
-        if (!any) continue;
-        pr_grad_prof_[a].allocate(prof.size());
-        pr_grad_prof_[a].upload(prof.data(), prof.size());
-        (a == 0 ? pp_.pr_grad_profile_x : pp_.pr_grad_profile_y) = pr_grad_prof_[a].get();
-      }
+    const PressureGradient pg = resolve_pressure_gradient(cfg_, grid_);
+    pp_.pr_grad_x = pg.uniform[0];
+    pp_.pr_grad_y = pg.uniform[1];
+    for (std::size_t a = 0; a < 2; ++a) {
+      const std::vector<real>& prof = pg.profile[a];
+      if (prof.empty()) continue;
+      pr_grad_prof_[a].allocate(prof.size());
+      pr_grad_prof_[a].upload(prof.data(), prof.size());
+      (a == 0 ? pp_.pr_grad_profile_x : pp_.pr_grad_profile_y) = pr_grad_prof_[a].get();
     }
   }
 
@@ -1390,6 +1364,10 @@ void Simulation::run() {
   }
   stream_.sync();
   const auto t0 = Clock::now();
+  // main.f90: every check_period steps, stop when the time steps took longer than clock_time_limit
+  const bool clock_limit = std::isfinite(cfg_.ts.clock_time_limit);
+  const long period = cfg_.ts.check_period;
+  bool clock_stop = false;
   while (!st_host_[0].stop) {
     // Steps launched after the run has stopped are skipped on the device, but
     // their Poisson solves (library kernels) still execute; avoid most of them
@@ -1401,17 +1379,23 @@ void Simulation::run() {
       if (left < double(n)) n = long(left);
     }
     if (prof_) n = std::min<long>(n, StepProfiler::kBatch);
+    if (clock_limit) n = std::min(n, period - s.step % period);  // a batch ends at every check
     launch_batch(int(std::max<long>(n, 1)));
     drain(true);
     // the events hold the timestamps of the last step of the batch
     if (prof_) prof_->collect(s.step > StepProfiler::kBatch && !s.stop);
+    if (clock_limit && !s.stop && s.step % period == 0 && seconds_since(t0) > cfg_.ts.clock_time_limit) {
+      clock_stop = true;
+      break;
+    }
   }
   stats_.wall_seconds = seconds_since(t0);
   stats_.steps = st_host_[0].step;
   stats_.time = st_host_[0].time;
-  stats_.status = st_host_[0].status;
+  stats_.status = clock_stop ? 4 : st_host_[0].status;
   if (stats_.status == 1) std::printf(" Time limit reached.\n");
   if (stats_.status == 3) std::printf(" Solution diverged. 1\n");
+  if (stats_.status == 4) std::printf(" Maximum clock time exceeded.\n");
 }
 
 HostField Simulation::download(const DeviceBuffer<real>& b) const {

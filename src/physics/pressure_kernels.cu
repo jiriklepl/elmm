@@ -3,6 +3,7 @@
 
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
+#include "core/launch_limits.hpp"
 #include "core/layout.hpp"
 #include "core/precision.hpp"
 #include "physics/kernels.hpp"
@@ -12,7 +13,7 @@ namespace elmm {
 
 namespace {
 
-constexpr dim3 kBlock3(32, 4, 2);
+constexpr dim3 kBlock3(32, kPressureBlockY, 2);  // its y extent bounds ny (core/launch_limits.hpp)
 dim3 grid3(int nx, int ny, int nz) {
   return {static_cast<unsigned>(div_up(nx, kBlock3.x)), static_cast<unsigned>(div_up(ny, kBlock3.y)),
           static_cast<unsigned>(div_up(nz, kBlock3.z))};

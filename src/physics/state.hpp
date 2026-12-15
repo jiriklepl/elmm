@@ -20,7 +20,7 @@ struct StepState {
   long max_steps;
   int active;       // 1 while the current step is being computed (latched at step begin)
   int stop;         // set once the run should end
-  int status;       // 0 running, 1 end time reached, 2 step limit, 3 diverged
+  int status;       // 0 running, 1 end time reached, 2 step limit, 3 diverged (4: clock time limit, host only)
 
   // ---- reduction scratch ----
   real cfl_max;              // max over cells of sum |u|/dx (values are >= 0)
