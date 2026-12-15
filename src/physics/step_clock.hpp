@@ -123,12 +123,13 @@ ELMM_HD void advance(StepState& st) {
 }
 
 // The initial state at the start time, output like the end of a step (OutTStep before the
-// time loop): the frames due then. main.f90 enters the time loop only if the end time lies
-// after the start time and at least one step is allowed. `dummy_dt` stands for the time
-// step InitialConditions leaves; the outputs at the start time only need it to be positive.
-ELMM_HD void start(StepState& st, real dummy_dt) {
-  st.step_dt = dummy_dt;
-  st.avg_weight = 0;
+// time loop): the frames due then, and the weight of the state in the time averages, which
+// is not zero only when the averaging window began before the start time. `dt` is the time
+// step InitialConditions leaves (time_stepping%dt). main.f90 enters the time loop only if
+// the end time lies after the start time and at least one step is allowed.
+ELMM_HD void start(StepState& st, real dt) {
+  st.step_dt = dt;
+  st.avg_weight = st.averaging ? averaging_weight(st.time, dt, st.avg_t1, st.avg_t2) : real(0);
   decide_frames(st);
   if (st.max_steps < 1 || st.end_time <= st.time) st.stop = 1;
 }

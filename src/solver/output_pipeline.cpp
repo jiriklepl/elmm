@@ -228,8 +228,8 @@ void OutputPipeline::start(const StepState& s) {
 // OutTStep: with profiles, ComputeViscsWM on the end-of-step velocity (README quirk 8);
 // the scalar ghost cells, which the profiles and the scalar statistics read (ELMM's are up
 // to date at both points: InitialConditions ends with Bound*, every stage of ScalarRK3 too);
-// the time advance and the time-series sample; the time averages and statistics (from the
-// first step on); frames; profiles.
+// the time advance and the time-series sample; the time averages and statistics; frames;
+// profiles.
 void OutputPipeline::enqueue_end_of_step(const StepSolution& sol, bool initial, StepState* st, cudaStream_t s) {
   const std::size_t ns = e_.scalar_kind.size();
   const auto scalar = [&](int kind) -> real* {
@@ -246,7 +246,7 @@ void OutputPipeline::enqueue_end_of_step(const StepSolution& sol, bool initial, 
       if (e_.scalar_kind[c] >= 2) passive.push_back(sol.scalars.in[c]);
     launch_scalar_sums(gp_, passive, scalsum_partial_.get(), scalsum_ring_.get(), ts_cap_, st, s);
   }
-  if (e_.averaging && !initial) {
+  if (e_.averaging) {  // at the start time too, with the weight the step clock gave the initial state
     const real* sc[2] = {nullptr, nullptr};
     real* sca[2] = {nullptr, nullptr};
     for (std::size_t c = 0; c < ns; ++c) {

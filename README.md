@@ -698,9 +698,18 @@ lower row's value exactly at that height, where ELMM's slope is infinite and its
 NaN. An area source that contains no cell centre is reported (it releases nothing, as in
 ELMM).
 
-Known differences: `out.vtk` written after a run of zero steps contains the wall-cell
-viscosity of ELMM's initial `ComputeViscsWM` only when profiles are enabled (it matches
-from the first step on).
+Known differences:
+
+- `out.vtk` written after a run of zero steps contains the wall-cell viscosity of ELMM's
+  initial `ComputeViscsWM` only when profiles are enabled (it matches from the first
+  step on).
+- An averaging window of zero length at time zero (`timeavg1 = timeavg2 = 0` in
+  `main.conf`): ELMM accumulates the initial state with the weight 0/0 and writes averages
+  that are NaN everywhere; elmm-gpu writes no averages. (A window of zero length at any
+  other time is rejected.)
+- When the step cap and a check of `clock_time_limit` fall on the same step, ELMM reports
+  the clock time limit ("Maximum clock time exceeded.") and elmm-gpu the step cap; both
+  stop after that step with the same outputs and exit status.
 
 One quirk is *not* reproduced: without a `les.conf`, `get_les` returns before applying
 its defaults, so the model selectors stay at -1. ELMM then creates wall-model points

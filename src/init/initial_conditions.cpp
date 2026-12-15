@@ -121,6 +121,19 @@ InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, boo
   iv.W.assign(std::size_t(L.size), real(0));
   std::vector<rng::Xoroshiro128Plus> streams;
   std::unique_ptr<SyntheticTurbulenceGenerator> generator;
+  // the "initial dummy value" assigned to dt at the top of InitialConditions, from the module's
+  // Uinlet, else from U_min, else dxmin
+  const auto dummy_dt = [&](real uin) {
+    real dummy = p.dx;
+    const real umin = std::max({std::fabs(ts.U_min[0]), std::fabs(ts.U_min[1]), std::fabs(ts.U_min[2])});
+    if (std::fabs(uin) > 0) dummy = std::min({std::fabs(p.dx / uin), std::fabs(p.dy / uin), std::fabs(p.dz / uin)});
+    else if (umin > 0)
+      dummy = std::min({std::fabs(p.dx / ts.U_min[0]), std::fabs(p.dy / ts.U_min[1]), std::fabs(p.dz / ts.U_min[2])});
+    return dummy;
+  };
+  // InitialConditions' dt is time_stepping%dt (dt_min until then). Without the aliasing it only
+  // changes a copy (see make_initial_fields' declaration).
+  iv.dt = dt_aliased ? dummy_dt(c.Uinlet) : ts.dt_min;
 
   if (c.inlet_type == InletType::Turbulent) {
     generator = std::make_unique<SyntheticTurbulenceGenerator>(c, g, rng_threads);
@@ -138,14 +151,11 @@ InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, boo
     if (dt_aliased) {
       // dt and time_stepping%dt are the same storage. gfortran keeps the new dt in a register
       // while `dt = min(dt, time_stepping%dt)` reads the storage, which still holds the
-      // "initial dummy value" assigned at the top of InitialConditions.
-      real dummy = p.dx;
-      const real umin = std::max({std::fabs(ts.U_min[0]), std::fabs(ts.U_min[1]), std::fabs(ts.U_min[2])});
-      const real uin = c.stg.Uinlet;  // the module's Uinlet: -1 unless ic(Uinlet=...) is given
-      if (std::fabs(uin) > 0) dummy = std::min({std::fabs(p.dx / uin), std::fabs(p.dy / uin), std::fabs(p.dz / uin)});
-      else if (umin > 0)
-        dummy = std::min({std::fabs(p.dx / ts.U_min[0]), std::fabs(p.dy / ts.U_min[1]), std::fabs(p.dz / ts.U_min[2])});
+      // "initial dummy value" assigned at the top of InitialConditions. The module's Uinlet is
+      // -1 unless ic(Uinlet=...) is given.
+      const real dummy = dummy_dt(c.stg.Uinlet);
       ts_dt = ts.variable ? std::min(dt, dummy) : dt;
+      iv.dt = ts_dt;
     }  // else ELMM's `dt = min(dt, time_stepping%dt)` changes only its local copy, which is not used
     iv.stg_dt = ts_dt;
 

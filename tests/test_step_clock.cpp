@@ -147,6 +147,19 @@ TEST_CASE("step clock: the initial state", "[clock]") {
   step_clock::start(s, 1);
   CHECK(s.stop == 0);
   CHECK(s.step_dt == 1);
+  // OutTStep before the loop weighs the initial state with InitialConditions' dt: nothing
+  // when the averaging window starts at or after the start time
+  s.averaging = 1;
+  s.avg_t1 = 0;
+  s.avg_t2 = 4;
+  step_clock::start(s, real(0.5));
+  CHECK(s.avg_weight == 0);
+  StepState late = running(2, 10, 5);  // a window that began before the start time
+  late.averaging = 1;
+  late.avg_t1 = 1;
+  late.avg_t2 = 5;
+  step_clock::start(late, real(0.5));
+  CHECK(late.avg_weight == Approx(0.5 / 4));  // min(dt, t - t1, t2 - (t - dt), t2 - t1) / (t2 - t1)
   StepState none = running(0, 10, 0);  // no step allowed
   step_clock::start(none, 1);
   CHECK(none.stop == 1);

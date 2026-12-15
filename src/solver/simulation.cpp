@@ -597,10 +597,10 @@ void Simulation::initialize() {
   outputs_->schedule(s);
   upload_state();
 
-  initial_conditions();
+  const real dt0 = initial_conditions();
 
   // ---- outputs at the start time (OutTStep before the time loop) ----
-  step_clock::start(s, 1);  // InitialConditions' placeholder dt: only its sign matters for the outputs at t = start
+  step_clock::start(s, dt0);
   outputs_->start(s);
   upload_state();
   outputs_->enqueue_end_of_step(solution(vel(0), 0), true, st_.get(), stream_.get());
@@ -614,7 +614,7 @@ void Simulation::initialize() {
   stats_.init_seconds = seconds_since(t0);
 }
 
-void Simulation::initial_conditions() {
+real Simulation::initial_conditions() {
   const bool inlet = cfg_.btype[West] == BcType::TurbulentInlet;
   InitialFields iv = make_initial_fields(e_, opt_.rng_threads, opt_.stg_dt_aliased, inlet ? &stg_ : nullptr);
   const auto n = std::size_t(gp_.L.size);
@@ -667,6 +667,7 @@ void Simulation::initial_conditions() {
   if (profiles_) launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, true, st, stream_.get());
   if (ob_.enabled) launch_wall_points(gp_, pp_, u, ob_, st, stream_.get());  // ComputeUVWFluxesWM
   stream_.sync();
+  return iv.dt;
 }
 
 void Simulation::enqueue_step(int parity, cudaStream_t s) {

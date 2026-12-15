@@ -69,7 +69,7 @@ class Simulation {
   // what the outputs read: velocity `u` and the scalars of buffer `sc_buffer`
   [[nodiscard]] StepSolution solution(CVel u, int sc_buffer) const;
   void allocate();
-  void initial_conditions();
+  real initial_conditions();  // returns the time step InitialConditions leaves
   void enqueue_step(int parity, cudaStream_t s);
   void build_graphs();
   void launch_batch(int n);
