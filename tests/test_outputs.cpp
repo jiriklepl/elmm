@@ -154,6 +154,40 @@ TEST_CASE("a short cbl run writes complete output files", "[outputs]") {
   fs::remove_all(dir);
 }
 
+TEST_CASE("a second run into the same directory keeps none of the first run's samples", "[outputs]") {
+  // all four combinations of store%tstar and store%mstar, with buoyancy, moisture and the wall model
+  Config base = Config::load(std::string(ELMM_CASES_DIR) + "/cbl");
+  base.nx = base.ny = 16;  // the files only depend on the number of steps
+  base.nz = 16;
+  REQUIRE((base.enable_moisture && base.wallmodeltype > 0));
+  for (const int tstar : {0, 1}) {
+    for (const int mstar : {0, 1}) {
+      INFO("tstar " << tstar << ", mstar " << mstar);
+      Config c = base;
+      c.out.tstar = tstar;
+      c.out.mstar = mstar;
+      RunOptions o;
+      o.quiet = true;
+      o.max_steps = 1;
+      const fs::path dir = elmm::test::unique_temp_path("series");
+      o.output_dir = dir.string();
+      for (int run = 0; run < 2; ++run) {
+        Simulation sim(c, o);
+        sim.initialize();
+        sim.run();
+        sim.finalize();
+      }
+      const std::size_t samples = 2;  // the initial one and one step
+      CHECK(fs::file_size(dir / "times.unf") == samples * sizeof(real));
+      CHECK(fs::exists(dir / "tflux.unf") == (tstar == 1));
+      if (tstar) CHECK(fs::file_size(dir / "tflux.unf") == 2 * samples * sizeof(real));
+      CHECK(fs::exists(dir / "mflux.unf") == (mstar == 1));
+      if (mstar) CHECK(fs::file_size(dir / "mflux.unf") == 2 * samples * sizeof(real));
+      fs::remove_all(dir);
+    }
+  }
+}
+
 TEST_CASE("a write that fails when the file is closed is reported", "[outputs]") {
   // /dev/full accepts the buffered writes and fails when they are flushed, on closing
   if (!fs::exists("/dev/full")) SKIP("no /dev/full");

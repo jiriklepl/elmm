@@ -581,7 +581,11 @@ reference, and are worth reporting upstream.
    viscosity the profiles see) come from the end-of-step velocity.
 9. **`profiles.conf` `end=end`** is resolved before `time_stepping.conf` is read, so
    it takes the unset (zero) end time and disables that profile window.
-10. **`mflux.unf`** is created when `store%tstar` is set (not `store%mstar`).
+10. **`mflux.unf`** is created when `store%tstar` is set (not `store%mstar`), also without
+    moisture, but written when `store%mstar` is set, by appending to the file that must
+    exist (`status="old"`). With `store%mstar` alone ELMM therefore stops at its first
+    write into a fresh output directory and appends to an earlier run's file in a reused
+    one. elmm-gpu creates the file then; the empty file without moisture is reproduced.
 11. **Frozen scalar diffusivity:** `ComputeTDiff` runs only with buoyancy. Without
     `thermal.conf`, passive scalars diffuse for the whole run with the subgrid
     diffusivity computed from the initial velocity field.
