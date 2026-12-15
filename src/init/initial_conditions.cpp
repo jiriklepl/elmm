@@ -152,8 +152,7 @@ InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, boo
     if (dt_aliased) {
       // README quirk 3: dt and time_stepping%dt are the same storage. gfortran keeps the new
       // dt in a register while `dt = min(dt, time_stepping%dt)` reads the storage, which still
-      // holds the "initial dummy value" assigned at the top of InitialConditions. The
-      // module's Uinlet is c.stg.Uinlet in this branch: -1 unless given with the generator.
+      // holds the "initial dummy value" assigned at the top of InitialConditions.
       const real dummy = dummy_dt(c.stg.Uinlet);
       ts_dt = ts.variable ? std::min(dt, dummy) : dt;
       iv.dt = ts_dt;

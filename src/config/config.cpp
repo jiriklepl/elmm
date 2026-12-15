@@ -96,7 +96,15 @@ BcType bc_type_from(const std::string& s0) {
   throw std::runtime_error("unknown boundary condition type '" + s0 + "'");
 }
 
-void read_stg(const TreeObject& o, StgConfig& g, int side, const std::string& file) {
+// ELMM's module variables Uinlet and Uinlet_vec, which get_ic and get_stg_properties set in the
+// order of the objects in boundconds.conf. The turbulence generator and InitialConditions'
+// dummy time step use the final value (README quirk 3).
+struct ModuleUinlet {
+  real value = -1;
+  std::array<real, 3> vec{0, 0, 0};
+};
+
+void read_stg(const TreeObject& o, StgConfig& g, int side, ModuleUinlet& uinlet, const std::string& file) {
   g.enabled = true;
   conf::read_fields(o, file, [&](FieldReader& r) {
     std::string profile = "constant";
@@ -139,11 +147,16 @@ void read_stg(const TreeObject& o, StgConfig& g, int side, const std::string& fi
     r.read("Uinlet", [&](auto& f) { u_vec = read_vec3(f.value); });
     const real un = std::sqrt(u_vec[0] * u_vec[0] + u_vec[1] * u_vec[1] + u_vec[2] * u_vec[2]);
     if (un > 0) {
-      g.Uinlet_vec = u_vec;
-      g.Uinlet = un;
+      // get_stg_properties stops on a second definition (ic() and its stg=(...), or two stg=(...))
+      if (uinlet.value > 0) throw std::runtime_error("multiple definitions of Uinlet in " + file + " (ELMM stops)");
+      uinlet.vec = u_vec;
+      uinlet.value = un;
       if (side <= 0)
         side = std::abs(u_vec[0]) >= std::abs(u_vec[1]) ? (u_vec[0] >= 0 ? West + 1 : East + 1)
                                                         : (u_vec[1] >= 0 ? South + 1 : North + 1);
+    } else if (uinlet.value < 0 && g.profile == 1) {
+      throw std::runtime_error("stg: the constant profile needs Uinlet, in stg=(...) or ic(...), in " + file +
+                               " (ELMM stops)");
     }
     // side uses ELMM numbering 1..6 here (0 = unknown -> +x)
     g.direction = (side == 3 || side == 4) ? 2 : 1;
@@ -161,6 +174,7 @@ void read_stg(const TreeObject& o, StgConfig& g, int side, const std::string& fi
 
 void read_boundconds(Config& c, const std::string& file) {
   for (auto& b : c.btype) b = BcType::None;
+  ModuleUinlet uinlet;
   for (const TreeObject& o : conf::parse_tree_file(file)) {
     conf::read_fields(o, file, [&](FieldReader& r) {
       const std::string name = downcase(o.name);
@@ -183,7 +197,7 @@ void read_boundconds(Config& c, const std::string& file) {
         if (const auto* stg = object_field(r, "stg", file); stg && t == BcType::TurbulentInlet) {
           if (sides.size() > 1)
             throw std::runtime_error("multiple sides selected for the turbulent inlet boundary condition in " + file);
-          read_stg(*stg, c.stg, sides[0] + 1, file);  // get_stg_properties
+          read_stg(*stg, c.stg, sides[0] + 1, uinlet, file);  // get_stg_properties
         }
         if (r.read("u")) unsupported("bc(u=...)");
       } else if (name == "ic") {
@@ -195,11 +209,10 @@ void read_boundconds(Config& c, const std::string& file) {
           for (int s = West; s <= North; ++s)
             if (side == 0 && c.btype[s] == BcType::TurbulentInlet) side = s + 1;
           if (side == 0 && un > 0) {
-            c.stg.Uinlet_vec = u_conf;
-            c.stg.Uinlet = un;
             side = std::abs(u_conf[0]) >= std::abs(u_conf[1]) ? 1 : 3;
+            if (uinlet.value < 0) uinlet = {.value = un, .vec = u_conf};
           }
-          read_stg(*stg, c.stg, side, file);
+          read_stg(*stg, c.stg, side, uinlet, file);
           c.inlet_type = InletType::Turbulent;
           r.ignore("inlet_type");  // get_ic: ignored with stg=(...)
         } else {
@@ -214,7 +227,7 @@ void read_boundconds(Config& c, const std::string& file) {
           else if (type == "turbulent") unsupported("ic(inlet_type=turbulent) without stg=(...)");
           else if (type == "from_file") unsupported("ic(inlet_type=from_file)");
           else throw std::runtime_error(std::string("unknown inlet_type '").append(type).append("' in ").append(file));
-          if (c.Uinlet < 0) c.Uinlet = un;
+          if (uinlet.value < 0) uinlet = {.value = un, .vec = u_conf};
         }
       } else {
         unsupported("object '" + o.name + "' in boundconds.conf");
@@ -223,6 +236,10 @@ void read_boundconds(Config& c, const std::string& file) {
   }
   for (int s = 0; s < 6; ++s)
     if (c.btype[s] == BcType::None) throw std::runtime_error("boundary condition missing for a side in " + file);
+  // the inlet profiles and the generator read the final value
+  c.Uinlet = uinlet.value;
+  c.stg.Uinlet = uinlet.value;
+  c.stg.Uinlet_vec = uinlet.vec;
 }
 
 void read_les(Config& c, const std::string& file) {

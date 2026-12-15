@@ -508,7 +508,8 @@ So are fields of the tree-structured files (`time_stepping.conf`, `boundconds.co
 `frames.conf`, ...) that nothing reads: ELMM skips them, so that a misspelt name would
 silently keep its default. As in ELMM, `output.conf` may only hold members of `store`
 and `display`, and `stg=` and `flags=` must be objects, `name=(...)`; ELMM stops on
-anything else. Numbers that ELMM converts but that have no effect here (such as
+anything else, and on `Uinlet` defined twice (an `ic()` and its `stg=(...)`) or missing
+for a generator with the constant profile. Numbers that ELMM converts but that have no effect here (such as
 `inlet_plane_i` of the turbulence generator) must still be valid numbers.
 
 - **Grid:** uniform (no grid files), at least 8 cells per direction, at most 262140
@@ -622,9 +623,12 @@ reference, and are worth reporting upstream.
    generator. This aliasing is non-conforming Fortran. With gfortran
    `dt = min(dt, time_stepping%dt)` then reads the storage before the new `dt` is
    written to it, so the generator uses the smaller of `hypot(dx,dy)/U_scale` and the
-   "initial dummy value" `min(dx,dy,dz)/|Uinlet|`. The module's `Uinlet` is -1 without an
-   `ic()`, and with the generator unless given there; an `ic()` without `Uinlet` sets it
-   to 0, and then the dummy value comes from `U_min`, else it is `dx`. This is our default (`--stg-dt aliased`). The value
+   "initial dummy value" `min(dx,dy,dz)/|Uinlet|`, or from `U_min` when `Uinlet` is not
+   positive, else `dx`. ELMM has one module variable `Uinlet`, set in the order of the
+   objects in `boundconds.conf`: by an `ic()` without `stg=(...)` (its `|Uinlet|`, 0 if it
+   gives none), by an `ic()` with it (its own `Uinlet`, unless a turbulent-inlet `bc()`
+   comes first), or by a generator's `stg=(...)`; it stays -1 when nothing sets it, and
+   the generator's mean profile turns with its direction. This is our default (`--stg-dt aliased`). The value
    `time_stepping%dt` holds afterwards is also the step length the outputs at the start
    time see: it weighs the initial state into time averages whose window began before
    the start time, and the turbulent inlet's first generator step uses it. With

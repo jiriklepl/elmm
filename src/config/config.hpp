@@ -178,7 +178,9 @@ struct Config {
   std::array<real, 6> z0_side{0, 0, 0, 0, 0, 0};
   StgConfig stg;
   InletType inlet_type = InletType::Zero;  // initial velocity profile (ic(...)); zero-initialised in ELMM without ic()
-  real Uinlet = -1;  // |Uinlet| of ic(Uinlet=[...]); < 0 if not given
+  // ELMM's module Uinlet: |Uinlet| of ic() or of a generator's stg=(...), whichever sets it first in
+  // boundconds.conf (get_ic, get_stg_properties); < 0 if none does (StgConfig holds the same value)
+  real Uinlet = -1;
   real windangle = 0;  // cmd.conf, degrees
 
   // thermal.conf, moisture.conf

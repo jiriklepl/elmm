@@ -284,6 +284,16 @@ TEST_CASE("invalid configurations are rejected with a message", "[config]") {
                           "stg=1");
            },
        .message = "the field 'stg' of ic()"},
+      {.what = "Uinlet in ic() and in its stg=(...)",
+       .edit =
+           [](const fs::path& d) {
+             replace_text(d / "boundconds.conf", "ic(inlet_type=turbulent,",
+                          "ic(inlet_type=turbulent, Uinlet=[1,0,0],");
+           },
+       .message = "multiple definitions of Uinlet"},
+      {.what = "a constant generator profile without Uinlet",
+       .edit = [](const fs::path& d) { replace_text(d / "boundconds.conf", ", Uinlet=[1,0,0]", ""); },
+       .message = "the constant profile needs Uinlet"},
       {.what = "a malformed number ELMM converts and does not use",
        .edit =
            [](const fs::path& d) { replace_text(d / "boundconds.conf", "T_Lag=0.2,", "T_Lag=0.2, inlet_plane_i=x,"); },
@@ -369,6 +379,23 @@ fs::path wale_copy(const char* tag) {
   return dir;
 }
 }  // namespace
+
+TEST_CASE("Uinlet is ELMM's one module variable, set in the order of boundconds.conf", "[config]") {
+  // a generator in bc() without Uinlet, then an ic() without stg=(...): the ic() sets it
+  // (get_ic), and the generator uses it for the direction of its mean profile
+  const fs::path dir = elmm::test::unique_temp_path("module_uinlet");
+  fs::remove_all(dir);
+  fs::copy(std::string(ELMM_CASES_DIR) + "/../tests/cases/inlet_walls", dir, fs::copy_options::recursive);
+  replace_text(dir / "boundconds.conf", "profile=\"constant\", u_star=0.377, stress_gradeint=-0.0155, Uinlet=[1,0,0],",
+               "profile=\"log\", u_star=0.377, z0=0.01,");
+  std::ofstream(dir / "boundconds.conf", std::ios::app) << "\nic(\n  inlet_type=constant,\n  Uinlet=[1,0.2,0],\n)\n";
+  const Config c = Config::load(dir.string());
+  CHECK(c.inlet_type == InletType::Turbulent);  // the turbulent inlet decides
+  CHECK(c.stg.Uinlet == Approx(std::sqrt(1.04)));
+  CHECK(c.stg.Uinlet_vec[1] == Approx(0.2));
+  CHECK(c.Uinlet == c.stg.Uinlet);
+  fs::remove_all(dir);
+}
 
 TEST_CASE("the y extent is limited by the launch shape", "[config]") {
   static_assert(kMaxNy == 262140);  // 65535 blocks of 4 threads in y
