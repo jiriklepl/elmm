@@ -15,6 +15,7 @@
 #include "physics/state.hpp"
 #include "solver/effective_config.hpp"
 #include "solver/output_pipeline.hpp"
+#include "solver/turbulent_inlet.hpp"
 
 namespace elmm {
 
@@ -115,11 +116,8 @@ class Simulation {
   DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;
   DeviceBuffer<real> ob_ib_val_;
   // ---- turbulent inlet (west) with an outflow (east) ----
-  std::unique_ptr<SyntheticTurbulenceGenerator> stg_;  // host: random streams of the generator
-  InletDev inlet_;
-  DeviceBuffer<real> inlet_random_, inlet_filter_, inlet_avg_, inlet_tt_, inlet_psi_, inlet_uin_, inlet_partial_;
-  std::vector<real> inlet_host_;
-  void setup_inlet(real first_dt);
+  std::unique_ptr<TurbulentInlet> inlet_;  // or nullptr
+  [[nodiscard]] real* inlet_partial() const { return inlet_ ? inlet_->partial() : nullptr; }
   DeviceBuffer<unsigned char> ob_ib_faces_;
   DeviceBuffer<signed char> ob_adv_type_[3];
   DeviceBuffer<WallPointDev> ob_wall_;

@@ -356,6 +356,8 @@ struct InletDev {
   real* uin = nullptr;           // 3 * ny * nz: Uin, Vin, Win (GridParams::inlet points here)
   real* partial = nullptr;       // inlet_partial_size(ny, nz) block sums
   real compat = 0, t_lag = 1;
+  // the set of normals of step q
+  [[nodiscard]] ELMM_HD long slot(long q) const { return q % ring; }
 };
 int inlet_partial_size(int ny, int nz);
 // One generator step (step_xc) with the length of the previous time step (st->dt before the

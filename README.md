@@ -160,6 +160,8 @@ src/
                               batch (time series, scalar sums, frames, instantaneous profiles), draining
                               them, and the files; one end-of-step sequence for the initial state and steps
   solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching
+  solver/turbulent_inlet.*    the turbulent inlet on the device: the generator's state, the normals of a
+                              batch drawn on the host with ELMM's random streams
 tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regressions);
                               tests/cases: small variants of the examples for the features they do not use
 cases/                        the four ELMM examples (DIPLOS and horseshoe converted to the current format)

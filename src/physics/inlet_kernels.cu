@@ -33,7 +33,7 @@ __global__ void stg_step_kernel(InletDev in, const StepState* st) {
   if (inside) {
     const int rw = in.ny + 2 * in.big_ny, rh = in.nz + 2 * in.big_nz, bw = 2 * in.big_ny + 1;
     const long nr = long(rw) * rh, np = long(in.ny) * in.nz;
-    const real* __restrict__ R = in.random + (st->step % in.ring) * 3 * nr;
+    const real* __restrict__ R = in.random + in.slot(st->step) * 3 * nr;
     real sum[3] = {0, 0, 0};
     // Psi(j,k) = sum(bfilt * R(j-Ny:j+Ny, k-Nz:k+Nz)); R starts at (1-Ny, 1-Nz)
     for (int kk = 0; kk < 2 * in.big_nz + 1; ++kk) {

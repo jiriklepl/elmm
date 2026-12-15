@@ -27,6 +27,7 @@
 #include "physics/step_clock.hpp"
 #include "solver/effective_config.hpp"
 #include "solver/output_pipeline.hpp"
+#include "solver/turbulent_inlet.hpp"
 
 namespace elmm {
 
@@ -616,9 +617,16 @@ void Simulation::initialize() {
 
 real Simulation::initial_conditions() {
   const bool inlet = cfg_.btype[West] == BcType::TurbulentInlet;
-  InitialFields iv = make_initial_fields(e_, opt_.rng_threads, opt_.stg_dt_aliased, inlet ? &stg_ : nullptr);
+  std::unique_ptr<SyntheticTurbulenceGenerator> generator;
+  InitialFields iv = make_initial_fields(e_, opt_.rng_threads, opt_.stg_dt_aliased, inlet ? &generator : nullptr);
   const auto n = std::size_t(gp_.L.size);
-  if (inlet) setup_inlet(iv.stg_dt);
+  if (inlet) {
+    inlet_ = std::make_unique<TurbulentInlet>(std::move(generator), opt_.batch);
+    for (int c = 0; c < 3; ++c) gp_.inlet[c] = inlet_->plane(c);
+    // the length of ELMM's time step variable when the first step calls the generator
+    st0_.dt = iv.stg_dt;
+    upload_state();
+  }
   if (sc_inlet_profile_[0].get()) sc_inlet_profile_[0].upload(iv.T_inlet.data(), iv.T_inlet.size());
   if (sc_inlet_profile_[1].get()) sc_inlet_profile_[1].upload(iv.Q_inlet.data(), iv.Q_inlet.size());
   if (!cfg_.obstacles.empty()) {  // InitialConditions sets the inlet profile only where Utype <= 0, zero elsewhere
@@ -653,8 +661,8 @@ real Simulation::initial_conditions() {
   // Velocity ghosts are *not* refreshed afterwards (as in ELMM, where the
   // following SubgridModel / ComputeUVWFluxesWM see the pre-projection ghosts).
   launch_fill_velocity_ghosts(gp_, u, stream_.get());  // with the mean inlet velocity
-  launch_boundary_flux_correction(gp_, u, inlet_partial_.get(), cfg_.correct_mass_flux[West],
-                                  cfg_.correct_mass_flux[East], st, stream_.get());
+  launch_boundary_flux_correction(gp_, u, inlet_partial(), cfg_.correct_mass_flux[West], cfg_.correct_mass_flux[East],
+                                  st, stream_.get());
   launch_divergence(gp_, u, rhs_.get(), 0, st, stream_.get());
   poisson_->solve(phi_.get(), rhs_.get(), stream_.get());
   launch_projection(gp_, u, pr_.get(), phi_.get(), 0, false, st, stream_.get());
@@ -681,7 +689,7 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
   int sc_in = parity;  // scalar ping-pong buffers swap with the velocity
   launch_begin_step(st, s);
   // step_xc before TimeStepLength: the inlet planes of this step, from the previous step's length
-  launch_inlet_step(inlet_, st, s);
+  if (inlet_) launch_inlet_step(inlet_->device(), st, s);
   mark("begin_step");
   for (int stage = 1; stage <= 3; ++stage) {
     const ScalarFields sf = scalars(sc_in);
@@ -724,13 +732,13 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
       mark("scalars");
     }
     // BoundUVW(U2): the forcing-point stencils may read any ghost layer; the inlet's ghost cells
-    if (ob_.enabled || inlet_.enabled) launch_replicate_ghosts(gp_, out, st, s);
+    if (ob_.enabled || inlet_) launch_replicate_ghosts(gp_, out, st, s);
     if (ob_.enabled) {
       launch_ib_apply(gp_, out, ob_, true, st, s);  // IBMomentum(U2), BoundUVW(U2)
-      if (inlet_.enabled) launch_replicate_ghosts(gp_, out, st, s);
+      if (inlet_) launch_replicate_ghosts(gp_, out, st, s);
       mark("ib_apply");
     }
-    launch_boundary_flux_correction(gp_, out, inlet_partial_.get(), cfg_.correct_mass_flux[West],
+    launch_boundary_flux_correction(gp_, out, inlet_partial(), cfg_.correct_mass_flux[West],
                                     cfg_.correct_mass_flux[East], st, s);
     // PressureCorrection (with IBMassSources)
     launch_divergence(gp_, out, rhs_.get(), stage, st, s, ob_.enabled ? ob_.ib_faces : nullptr);
@@ -797,57 +805,9 @@ void Simulation::build_graphs() {
   }
 }
 
-// The device generator of the turbulent inlet: its state after the initial conditions, the
-// inlet planes reset to the mean profile (Uin_reset), and the length of ELMM's time step
-// variable when the first step calls the generator.
-void Simulation::setup_inlet(real first_dt) {
-  const SyntheticTurbulenceGenerator::State g = stg_->state();
-  const std::size_t np = std::size_t(g.ny) * g.nz, nr = stg_->random_size();
-  inlet_.enabled = true;
-  inlet_.ny = g.ny;
-  inlet_.nz = g.nz;
-  inlet_.big_ny = g.big_ny;
-  inlet_.big_nz = g.big_nz;
-  inlet_.nu_y = g.nu_y;
-  inlet_.nu_z = g.nu_z;
-  inlet_.compat = g.compat;
-  inlet_.t_lag = g.t_lag;
-  inlet_.ring = std::max(opt_.batch, 1);
-  inlet_random_.allocate(std::size_t(inlet_.ring) * 3 * nr);
-  inlet_partial_.allocate(std::size_t(inlet_partial_size(g.ny, g.nz)));
-  inlet_filter_.allocate(g.filter.size());
-  inlet_filter_.upload(g.filter.data(), g.filter.size());
-  inlet_avg_.allocate(3 * np);
-  inlet_avg_.upload(g.avg.data(), 3 * np);
-  inlet_tt_.allocate(g.tt.size());
-  inlet_tt_.upload(g.tt.data(), g.tt.size());
-  inlet_psi_.allocate(3 * np);
-  inlet_psi_.upload(g.psi.data(), 3 * np);
-  inlet_uin_.allocate(3 * np);
-  inlet_uin_.upload(g.avg.data(), 3 * np);
-  inlet_.random = inlet_random_.get();
-  inlet_.filter = inlet_filter_.get();
-  inlet_.avg = inlet_avg_.get();
-  inlet_.tt = inlet_tt_.get();
-  inlet_.psi = inlet_psi_.get();
-  inlet_.uin = inlet_uin_.get();
-  inlet_.partial = inlet_partial_.get();
-  for (int c = 0; c < 3; ++c) gp_.inlet[c] = inlet_uin_.get() + std::size_t(c) * np;
-  inlet_host_.resize(3 * nr);
-  st0_.dt = first_dt;
-  upload_state();
-}
-
 void Simulation::launch_batch(int n) {
   long step = st_host_[0].step;  // buffer parity = completed steps (mod 2)
-  if (inlet_.enabled) {  // the normals of these steps, drawn in ELMM's order
-    const std::size_t set = inlet_host_.size();
-    for (long q = step; q < step + n; ++q) {
-      stg_->next_random(inlet_host_.data());
-      cuda_check(cudaMemcpy(inlet_random_.get() + std::size_t(q % inlet_.ring) * set, inlet_host_.data(),
-                            set * sizeof(real), cudaMemcpyHostToDevice));
-    }
-  }
+  if (inlet_) inlet_->draw(step, n);  // the normals of these steps, in ELMM's order
   for (int b = 0; b < n; ++b, ++step) {
     const int parity = int(step % 2);
     if (opt_.use_graphs) cuda_check(cudaGraphLaunch(graph_[parity], stream_.get()));

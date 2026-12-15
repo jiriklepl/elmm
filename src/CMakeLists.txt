@@ -22,6 +22,7 @@ add_library(elmm_core STATIC
   solver/forcing.cpp
   solver/output_pipeline.cpp
   solver/simulation.cpp
+  solver/turbulent_inlet.cpp
 )
 target_include_directories(elmm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(elmm_core PUBLIC elmm_flags CUDA::cudart PRIVATE poisson-solver)

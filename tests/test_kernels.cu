@@ -10,6 +10,7 @@
 #include <random>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "config/config.hpp"
@@ -17,9 +18,13 @@
 #include "core/grid.hpp"
 #include "core/layout.hpp"
 #include "core/precision.hpp"
+#include "init/initial_conditions.hpp"
+#include "init/stg.hpp"
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
 #include "physics/state.hpp"
+#include "solver/effective_config.hpp"
+#include "solver/turbulent_inlet.hpp"
 
 namespace elmm {
 
@@ -242,6 +247,52 @@ TEST_CASE("projection makes the velocity discretely divergence free", "[kernels]
   const double after = max_div();
   INFO("max divergence before " << before << ", after " << after);
   CHECK(after < 1e-4 * before);
+}
+
+TEST_CASE("one step of the turbulence generator agrees on the host and the device", "[kernels][inlet]") {
+  // the generator as the initial conditions leave it: stepped once by step() on the host and
+  // once by the inlet kernels (one set of normals, drawn by the host)
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/../tests/cases/inlet_walls");
+  const EffectiveConfig e = EffectiveConfig::derive(c, RunOptions{});
+  std::unique_ptr<SyntheticTurbulenceGenerator> gen;
+  (void)make_initial_fields(e, 1, true, &gen);
+  REQUIRE(gen);
+  SyntheticTurbulenceGenerator host = *gen;
+  TurbulentInlet inlet(std::move(gen), 1);
+  const real dt = real(0.05);
+  inlet.draw(0, 1);
+  StepState s{};
+  s.active = 1;
+  s.dt = dt;
+  DeviceBuffer<StepState> st(1);
+  st.upload(&s, 1);
+  launch_inlet_step(inlet.device(), st.get(), nullptr);
+  cuda_check(cudaDeviceSynchronize());
+  host.step(dt);
+
+  const InletDev& d = inlet.device();
+  const auto np = std::size_t(d.ny) * std::size_t(d.nz);
+  const Array2* planes[3] = {&host.uin(), &host.vin(), &host.win()};
+  // the points of each component inside the domain: bound_inlet sets the wall faces of V and
+  // W on the host, which the device leaves to the ghost-cell kernels
+  const GridParams& gp = e.grid.p;
+  const int* extent[3] = {gp.Un, gp.Vn, gp.Wn};
+  // the device contracts multiplications and additions into FMAs, the host does not
+  const double tol = sizeof(real) == sizeof(float) ? 1e-5 : 1e-12;
+  for (int comp = 0; comp < 3; ++comp) {
+    std::vector<real> dev(np);
+    cuda_check(cudaMemcpy(dev.data(), inlet.plane(comp), np * sizeof(real), cudaMemcpyDeviceToHost));
+    double scale = 0, err = 0;
+    for (int k = 1; k <= extent[comp][2]; ++k)
+      for (int j = 1; j <= extent[comp][1]; ++j) {
+        const double h = (*planes[comp])(j, k), g = dev[std::size_t(j - 1) + std::size_t(k - 1) * std::size_t(d.ny)];
+        scale = std::max(scale, std::abs(h));
+        err = std::max(err, std::abs(h - g));
+      }
+    INFO("component " << comp << ": max |host - device| " << err << " of " << scale);
+    CHECK(scale > 0);
+    CHECK(err <= tol * scale);
+  }
 }
 
 }  // namespace elmm
