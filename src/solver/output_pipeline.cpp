@@ -3,7 +3,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
@@ -52,15 +51,13 @@ OutputPipeline::OutputPipeline(const EffectiveConfig& e, const RunOptions& o, co
     for (auto& b : avg_) alloc(b);
     alloc(pr_avg_);
     for (std::size_t c = 0; c < ns; ++c) {
-      const int kind = e_.scalar_kind[c];
-      const bool avg = kind == 0 ? c_.out.avg_temperature : kind == 1 ? c_.out.avg_moisture : c_.out.scalars_avg;
-      if (avg) alloc(sc_avg_[c]);
-      if (kind >= 2 && c_.out.scalars_variance) alloc(sc_var_[c]);
-      if (kind >= 2 && c_.out.avg_flux_scalar)
+      if (e_.scalar_average[c]) alloc(sc_avg_[c]);
+      if (e_.scalar_variance[c]) alloc(sc_var_[c]);
+      if (e_.scalar_fluxes[c])
         for (std::size_t a = 0; a < 3; ++a) alloc(sc_fl_[3 * c + a]);
     }
     // avg_UU_prime: <uu>, <vv>, <ww>, <uv>, <uw>, <vw> and their subgrid parts, subgrid TKE
-    if (c_.out.avg_UU_prime > 0) {
+    if (e_.stresses) {
       stress_buf_.resize(13);
       for (auto& b : stress_buf_) alloc(b);
       real** dst[13] = {&stress_.uu,     &stress_.vv,     &stress_.ww,     &stress_.uv,     &stress_.uw,
@@ -75,7 +72,7 @@ OutputPipeline::OutputPipeline(const EffectiveConfig& e, const RunOptions& o, co
   ts_cap_ = e_.series_capacity;
   ts_.allocate(std::size_t(ts_cap_));
   ts_host_.allocate(std::size_t(ts_cap_));
-  if (c_.out.scalsum_time && c_.num_scalars > 0) {
+  if (e_.scalar_sums) {
     const auto nsum = std::size_t(c_.num_scalars);
     scalsum_partial_.allocate(nsum * kScalarSumBlocks);
     scalsum_ring_.allocate(nsum * std::size_t(ts_cap_));
@@ -112,33 +109,19 @@ OutputPipeline::OutputPipeline(const EffectiveConfig& e, const RunOptions& o, co
 
   // ---- vertical profiles (AllocateOutputs): the averaging windows and the instantaneous profiles ----
   if (!e_.profiles) return;
-  const auto& pc = c_.profiles;
-  const real t0 = e_.ts.start_time, t1 = e_.ts.end_time;
-  const real avg_end = std::min(pc.average_end, t1), run_end = std::min(pc.running_end, t1);
-  const real inst_end = std::min(pc.instant_end, t1);
-  const real avg_start = std::max(pc.average_start, t0), run_start = std::max(pc.running_start, t0);
-  const real inst_start = std::max(pc.instant_start, t0);
   std::vector<double> ws, we;
   const std::string dir = o_.output_dir + (o_.output_dir.empty() || o_.output_dir.back() == '/' ? "" : "/");
-  if (avg_end > avg_start) {
-    prof_windows_.push_back({.dir = dir + "average_profiles/", .end = avg_end});
-    ws.push_back(avg_start);
-    we.push_back(avg_end);
+  for (const auto& w : e_.profile_windows) {
+    const std::string name = w.running == 0 ? "average_profiles/"
+                                            : "average_profiles-" + std::to_string(w.running) + "/";
+    prof_windows_.push_back({.dir = dir + name, .end = w.end});
+    ws.push_back(w.start);
+    we.push_back(w.end);
   }
-  if (run_end > run_start && pc.running_interval > 0) {
-    const long nw = long(std::ceil((run_end - run_start) / pc.running_interval));
-    for (long k = 1; k <= nw; ++k) {
-      const real a = run_start + real(k - 1) * pc.running_interval, b = run_start + real(k) * pc.running_interval;
-      prof_windows_.push_back({.dir = dir + "average_profiles-" + std::to_string(k) + "/", .end = b});
-      ws.push_back(a);
-      we.push_back(b);
-    }
-  }
-  const bool inst = inst_end > inst_start;
-  if (inst) prof_inst_dir_ = dir + "instant_profiles/";
+  if (e_.instant_profiles.enabled) prof_inst_dir_ = dir + "instant_profiles/";
   if (o_.write_outputs) {
     for (const auto& w : prof_windows_) std::filesystem::create_directories(w.dir);
-    if (inst) std::filesystem::create_directories(prof_inst_dir_);
+    if (e_.instant_profiles.enabled) std::filesystem::create_directories(prof_inst_dir_);
   }
 
   ProfileBuffers& pb = pb_;
@@ -188,10 +171,6 @@ OutputPipeline::OutputPipeline(const EffectiveConfig& e, const RunOptions& o, co
   pb.inst_capacity = e_.profile_capacity;
   prof_ring_.allocate(np * std::size_t(pb.inst_capacity));
   pb.inst_ring = prof_ring_.get();
-  prof_inst_.enabled = inst;
-  prof_inst_.start = inst_start;
-  prof_inst_.end = inst_end;
-  prof_inst_.interval = pc.instant_interval;
 }
 
 OutputPipeline::~OutputPipeline() = default;
@@ -207,11 +186,11 @@ void OutputPipeline::schedule(StepState& s) const {
     s.frame_end[f] = c_.frames[std::size_t(f)].end;
     s.frame_n[f] = c_.frames[std::size_t(f)].nframes;
   }
-  s.prof_inst = prof_inst_.enabled ? 1 : 0;
+  s.prof_inst = e_.instant_profiles.enabled ? 1 : 0;
   s.prof_inst_number = -1;
-  s.prof_inst_start = prof_inst_.start;
-  s.prof_inst_end = prof_inst_.end;
-  s.prof_inst_interval = prof_inst_.interval;
+  s.prof_inst_start = e_.instant_profiles.start;
+  s.prof_inst_end = e_.instant_profiles.end;
+  s.prof_inst_interval = e_.instant_profiles.interval;
 }
 
 void OutputPipeline::start(const StepState& s) {
@@ -233,9 +212,8 @@ void OutputPipeline::start(const StepState& s) {
 void OutputPipeline::enqueue_end_of_step(const StepSolution& sol, bool initial, StepState* st, cudaStream_t s) {
   const std::size_t ns = e_.scalar_kind.size();
   const auto scalar = [&](int kind) -> real* {
-    for (std::size_t c = 0; c < ns; ++c)
-      if (e_.scalar_kind[c] == kind) return sol.scalars.in[c];
-    return nullptr;
+    const int q = e_.scalar_index(kind);
+    return q < 0 ? nullptr : sol.scalars.in[std::size_t(q)];
   };
   if (e_.profiles) launch_scalar_wall_points(gp_, pp_, sol.u, sol.nu, sol.wm, false, st, s);
   if (ns > 0 && (e_.profiles || e_.scalar_stats)) launch_scalar_bounds(gp_, sol.scalars, st, s);
@@ -370,21 +348,22 @@ void OutputPipeline::drain_profiles(const StepState& s, bool final) {
   }
 }
 
-HostField OutputPipeline::download(const real* p) const {
+HostField download_field(const real* device, const Layout& L) {
   HostField h;
-  h.L = &gp_.L;
-  h.v.resize(std::size_t(gp_.L.size));
-  cuda_check(cudaMemcpy(h.v.data(), p, h.v.size() * sizeof(real), cudaMemcpyDeviceToHost));
+  h.L = &L;
+  h.v.resize(std::size_t(L.size));
+  cuda_check(cudaMemcpy(h.v.data(), device, h.v.size() * sizeof(real), cudaMemcpyDeviceToHost));
   return h;
 }
+
+HostField OutputPipeline::download(const real* p) const { return download_field(p, gp_.L); }
 
 void OutputPipeline::finish(const StepSolution& final, const StepState& s) {
   if (!o_.write_outputs) return;
   const std::size_t ns = e_.scalar_kind.size();
   const auto scalar = [&](int kind) -> const real* {
-    for (std::size_t c = 0; c < ns; ++c)
-      if (e_.scalar_kind[c] == kind) return final.scalars.in[c];
-    return nullptr;
+    const int q = e_.scalar_index(kind);
+    return q < 0 ? nullptr : final.scalars.in[std::size_t(q)];
   };
   const HostField U = download(final.u.u), V = download(final.u.v), W = download(final.u.w);
   HostField P = download(final.pr);  // shifted by the reference pressure below
@@ -410,6 +389,8 @@ void OutputPipeline::finish(const StepSolution& final, const StepState& s) {
   out_.append_scalar_sums(scalsum_series_);
   scalsum_series_.clear();
   const real t = s.time;
+  // OutputAvg, OutputScalarStats and OutputAvgFluxes write only after the window began
+  // (time > timeavg1; also at a run that ends at timeavg1, ELMM writes no averages)
   if (e_.averaging && t > c_.timeavg1) {
     HostField Ua = download(avg_[0].get()), Va = download(avg_[1].get()), Wa = download(avg_[2].get()),
               Pa = download(pr_avg_.get());

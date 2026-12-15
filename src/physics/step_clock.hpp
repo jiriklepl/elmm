@@ -53,14 +53,14 @@ ELMM_HD real time_after(real t0, real dt, real end_time) {
 }
 
 // main.f90: what stops the run after step number `step`, of length dt, that ended at time t.
-// The end time comes first (a shortened last step is no divergence), then a divergence,
-// counted from the third step on, then the step cap, which ELMM checks before the next
-// step. Returns StepState::status: 0 none, 1 end time, 2 step cap, 3 diverged.
-ELMM_HD int stop_status(real t, real end_time, long step, real dt, real dt_min, long max_steps) {
-  if (t >= end_time) return 1;
-  if (step >= 3 && dt < dt_min) return 3;
-  if (step >= max_steps) return 2;
-  return 0;
+// The end time comes first (a shortened last step does not make a diverged run), then a
+// diverged run, which ELMM counts from the third step on, then the step cap, which ELMM checks
+// before the next step.
+ELMM_HD StopStatus stop_status(real t, real end_time, long step, real dt, real dt_min, long max_steps) {
+  if (t >= end_time) return kEndTime;
+  if (step >= 3 && dt < dt_min) return kDiverged;
+  if (step >= max_steps) return kStepCap;
+  return kRunning;
 }
 
 // outputs.f90 OutTStep: the weight in the time averages of the state at time t after a step
@@ -84,6 +84,15 @@ ELMM_HD bool profile_due(const StepState& st, real t, real dt) {
   const long nth = st.prof_inst_number + 2;
   const real due = st.prof_inst_start + real(nth - 1) * st.prof_inst_interval;
   return t - dt < due && t >= due && t <= st.prof_inst_end;
+}
+
+// vertical_profiles.f90 TimeAveragedProfiles_TimeStep: whether the state at time t after a
+// step of length dt falls into the profile window [start, end] (also when it only touches
+// it), and its weight there.
+ELMM_HD bool profile_window_weight(real t, real dt, real start, real end, real& weight) {
+  if (!(t >= start && t - dt <= end)) return false;
+  weight = min_of(min_of(dt, t - start), min_of(end - (t - dt), end - start)) / (end - start);
+  return true;
 }
 
 // The frames due at the current time: sets frame_trigger, and advances frame_number of
@@ -115,8 +124,8 @@ ELMM_HD void advance(StepState& st) {
   st.avg_weight = st.averaging ? averaging_weight(t, dt, st.avg_t1, st.avg_t2) : real(0);
   decide_frames(st);
   st.step_dt = dt;
-  const int status = stop_status(t, st.end_time, st.step, dt, st.dt_min, st.max_steps);
-  if (status != 0) {
+  const StopStatus status = stop_status(t, st.end_time, st.step, dt, st.dt_min, st.max_steps);
+  if (status != kRunning) {
     st.stop = 1;
     st.status = status;
   }

@@ -16,6 +16,7 @@
 #include "physics/reduce.cuh"
 #include "physics/state.hpp"
 #include "physics/stencil.cuh"
+#include "physics/step_clock.hpp"
 #include "physics/wall_functions.cuh"
 
 namespace elmm {
@@ -237,9 +238,8 @@ __global__ void profile_accumulate_kernel(ProfileBuffers pb, const StepState* st
   const int n = kNumProfileQuantities * pb.nlev;
   const real t = real(st->time), dt = real(st->step_dt);
   for (int w = blockIdx.y; w < pb.n_windows; w += gridDim.y) {
-    const real start = real(pb.win_start[w]), end = real(pb.win_end[w]);
-    if (!(t >= start && t - dt <= end)) continue;
-    const real weight = fmin(fmin(dt, t - start), fmin(end - (t - dt), end - start)) / (end - start);
+    real weight = 0;
+    if (!step_clock::profile_window_weight(t, dt, real(pb.win_start[w]), real(pb.win_end[w]), weight)) continue;
     real* acc = pb.win + long(w) * n;
     for (int q = blockIdx.x * blockDim.x + threadIdx.x; q < n; q += gridDim.x * blockDim.x)
       acc[q] = acc[q] + pb.cur[q] * weight;

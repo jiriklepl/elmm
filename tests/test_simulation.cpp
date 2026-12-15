@@ -15,6 +15,7 @@
 #include "core/precision.hpp"
 #include "io/outputs.hpp"
 #include "physics/state.hpp"
+#include "solver/effective_config.hpp"
 #include "solver/simulation.hpp"
 #include "test_util.hpp"
 
@@ -59,7 +60,7 @@ TEST_CASE("channel: initial conditions and first steps match ELMM", "[simulation
   sim.run();
   const StepState s = sim.state();
   CHECK(s.step == 10);
-  CHECK(s.status == 2);  // step limit
+  CHECK(s.status == kStepCap);
   // ELMM: time after 10 steps 0.04975683, u* = 6.876404e-02
   CHECK(s.time == Approx(0.04975683).epsilon(1e-6));
   REQUIRE(sim.series().size() == 11);
@@ -296,7 +297,7 @@ TEST_CASE("a run stops at the end time with the last step shortened", "[simulati
   sim.initialize();
   sim.run();
   const StepState s = sim.state();
-  CHECK(s.status == 1);  // end time reached
+  CHECK(s.status == kEndTime);
   CHECK(s.time == real(0.02));  // the end time, in the working precision
   CHECK(s.step > 1);
 }
@@ -304,7 +305,7 @@ TEST_CASE("a run stops at the end time with the last step shortened", "[simulati
 TEST_CASE("the kernels stop a run as the step clock decides", "[simulation]") {
   // The order of the stop conditions is tested on the host (test_step_clock.cpp); this checks
   // that the end-of-step kernel applies it. A tiny CFL keeps every step's dt below dt_min, so
-  // the run diverges on its third step, unless the step cap ends it first.
+  // the run counts as diverged from its third step, unless the step cap ends it first.
   Config c = Config::load(variant("channel_wale"));
   c.ts.CFL = real(1e-6);
   c.ts.dt_min = real(0.01);
@@ -318,7 +319,7 @@ TEST_CASE("the kernels stop a run as the step clock decides", "[simulation]") {
     sim.run();
     const StepState s = sim.state();
     CHECK(s.step == std::min(cap, 3L));
-    CHECK(s.status == (cap < 3 ? 2 : 3));
+    CHECK(s.status == (cap < 3 ? kStepCap : kDiverged));
     CHECK(sim.stats().status == s.status);
   }
 }
@@ -335,7 +336,7 @@ TEST_CASE("the clock time limit stops the run at a check", "[simulation]") {
     sim.initialize();
     sim.run();
     CHECK(sim.state().step == period);
-    CHECK(sim.stats().status == 4);
+    CHECK(sim.stats().status == kClockLimit);
   }
 }
 

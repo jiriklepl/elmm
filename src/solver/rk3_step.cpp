@@ -2,9 +2,7 @@
 
 #include <cuda_runtime.h>
 
-#include <cstddef>
 #include <utility>
-#include <vector>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
@@ -15,15 +13,6 @@
 #include "solver/effective_config.hpp"
 
 namespace elmm {
-
-namespace {
-// the index of the scalar of `kind` among the transported ones, or -1
-int scalar_index(const std::vector<int>& kinds, int kind) {
-  for (std::size_t c = 0; c < kinds.size(); ++c)
-    if (kinds[c] == kind) return int(c);
-  return -1;
-}
-}  // namespace
 
 Rk3Step::Rk3Step(const EffectiveConfig& e, const GridParams& gp, const PhysicsParams& pp, PoissonSolver& poisson,
                  Rk3Fields f)
@@ -36,8 +25,8 @@ Rk3Step::Rk3Step(const EffectiveConfig& e, const GridParams& gp, const PhysicsPa
       filter_(pp_.filter != 0),
       scalars_(!e.scalar_kind.empty()),
       tdiff_dynamic_(e.tdiff_dynamic),
-      temperature_(scalar_index(e.scalar_kind, 0)),
-      moisture_(scalar_index(e.scalar_kind, 1)),
+      temperature_(e.scalar_index(0)),
+      moisture_(e.scalar_index(1)),
       solids_(f_.n_solids > 0 && (temperature_ >= 0 || moisture_ >= 0)),
       correct_west_(e.c.correct_mass_flux[West]),
       correct_east_(e.c.correct_mass_flux[East]),

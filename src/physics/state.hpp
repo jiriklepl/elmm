@@ -6,6 +6,15 @@ namespace elmm {
 
 constexpr int kMaxFrameDomains = 8;
 
+// Why a run stopped (StepState::status, RunStats::status).
+enum StopStatus : int {
+  kRunning = 0,
+  kEndTime = 1,     // the end time was reached
+  kStepCap = 2,     // the step cap was reached
+  kDiverged = 3,    // a diverged run: dt below dt_min from the third step on
+  kClockLimit = 4,  // clock_time_limit (decided on the host)
+};
+
 // Scalar simulation state that lives in device memory, so that whole time steps
 // (including the CFL-based time-step length and all output decisions) can run
 // as CUDA graphs without any host round trip. The host reads it back only
@@ -21,7 +30,7 @@ struct StepState {
   long max_steps;
   int active;       // 1 while the current step is being computed (latched at step begin)
   int stop;         // set once the run should end
-  int status;       // 0 running, 1 end time reached, 2 step limit, 3 diverged (4: clock time limit, host only)
+  int status;       // StopStatus (kClockLimit is decided on the host only)
 
   // ---- reduction scratch ----
   real cfl_max;              // max over cells of sum |u|/dx (values are >= 0)

@@ -110,8 +110,6 @@ class NamelistReader {
   void read(const std::string& key, const F& f) {
     if (const std::string* v = read(key)) f(*v);
   }
-  // Accepts the key without using it (the caller says why ELMM's value has no effect here).
-  void ignore(const std::string& key) { (void)read(key); }
   // The keys that were neither read nor ignored, in alphabetical order.
   [[nodiscard]] std::vector<std::string> unread() const;
 

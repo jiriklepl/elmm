@@ -16,6 +16,7 @@
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
+#include "core/layout.hpp"
 #include "core/precision.hpp"
 #include "io/outputs.hpp"
 #include "physics/kernels.hpp"
@@ -120,10 +121,9 @@ class OutputPipeline {
   std::vector<ProfileWindow> prof_windows_;
   std::string prof_inst_dir_;
   long prof_inst_written_ = -1;
-  struct {
-    bool enabled = false;
-    real start = 0, end = 0, interval = 0;
-  } prof_inst_;
 };
+
+// A copy of the device field `device` in the Layout L.
+HostField download_field(const real* device, const Layout& L);
 
 }  // namespace elmm

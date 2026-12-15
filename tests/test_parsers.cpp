@@ -85,7 +85,7 @@ TEST_CASE("a namelist reader lists the keys it neither read nor ignored", "[pars
   NamelistReader nml({{"store%u", "1"}, {"store%v", "0"}, {"display%ustar", "1"}, {"store%w", "2"}});
   CHECK(*nml.read("store%u") == "1");
   CHECK(nml.read("store%absent") == nullptr);
-  nml.ignore("display%ustar");
+  CHECK(*nml.read("display%ustar") == "1");
   int w = 0;
   nml.read("store%w", [&](const std::string& v) { w = int(parse_int(v)); });
   CHECK(w == 2);

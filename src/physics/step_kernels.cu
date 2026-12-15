@@ -3,7 +3,6 @@
 // computed in the fused stage-prologue kernel (step_device.cuh).
 
 #include <algorithm>
-#include <cmath>
 
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"

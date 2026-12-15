@@ -65,17 +65,17 @@ TEST_CASE("step clock: the order of the stop conditions (main.f90)", "[clock]") 
     long step;
     real dt;
     long max_steps;
-    int status;
+    StopStatus status;
   };
   // dt_min = 0.01, end time 10
   const Row rows[] = {
-      {.t = 5, .step = 2, .dt = real(0.001), .max_steps = 100, .status = 0},  // no divergence before step 3
-      {.t = 5, .step = 3, .dt = real(0.001), .max_steps = 100, .status = 3},  // diverged
-      {.t = 10, .step = 3, .dt = real(0.001), .max_steps = 100, .status = 1},  // a shortened last step
-      {.t = 5, .step = 3, .dt = real(0.001), .max_steps = 3, .status = 3},  // divergence on the step of the cap
-      {.t = 5, .step = 2, .dt = real(0.001), .max_steps = 2, .status = 2},  // the cap
-      {.t = 10, .step = 5, .dt = real(0.05), .max_steps = 5, .status = 1},  // end time on the step of the cap
-      {.t = 5, .step = 4, .dt = real(0.05), .max_steps = 5, .status = 0},
+      {.t = 5, .step = 2, .dt = real(0.001), .max_steps = 100, .status = kRunning},  // no diverged run before step 3
+      {.t = 5, .step = 3, .dt = real(0.001), .max_steps = 100, .status = kDiverged},
+      {.t = 10, .step = 3, .dt = real(0.001), .max_steps = 100, .status = kEndTime},  // a shortened last step
+      {.t = 5, .step = 3, .dt = real(0.001), .max_steps = 3, .status = kDiverged},  // diverged on the step of the cap
+      {.t = 5, .step = 2, .dt = real(0.001), .max_steps = 2, .status = kStepCap},  // the cap
+      {.t = 10, .step = 5, .dt = real(0.05), .max_steps = 5, .status = kEndTime},  // end time on the step of the cap
+      {.t = 5, .step = 4, .dt = real(0.05), .max_steps = 5, .status = kRunning},
   };
   for (const Row& r : rows) {
     INFO("t " << r.t << ", step " << r.step << ", dt " << r.dt << ", cap " << r.max_steps);
@@ -89,18 +89,18 @@ TEST_CASE("step clock: the order of the stop conditions (main.f90)", "[clock]") 
   CHECK(s.step == 5);
   CHECK(s.time == 10);
   CHECK(s.stop == 1);
-  CHECK(s.status == 1);
+  CHECK(s.status == kEndTime);
 }
 
 TEST_CASE("step clock: the averaging weight clips the step to the window", "[clock]") {
   // window [2, 4]: weights are fractions of its length
-  CHECK(step_clock::averaging_weight(1.5, 0.5, 2, 4) == 0);                  // before
-  CHECK(step_clock::averaging_weight(2.0, 0.5, 2, 4) == 0);                  // ends at its start
-  CHECK(step_clock::averaging_weight(2.25, 0.5, 2, 4) == Approx(0.125));     // straddles its start
-  CHECK(step_clock::averaging_weight(3.0, 0.5, 2, 4) == Approx(0.25));       // inside
-  CHECK(step_clock::averaging_weight(4.25, 0.5, 2, 4) == Approx(0.125));     // straddles its end
-  CHECK(step_clock::averaging_weight(4.75, 0.5, 2, 4) == 0);                 // after
-  CHECK(step_clock::averaging_weight(5.0, 4.0, 2, 4) == Approx(1));          // longer than the window
+  CHECK(step_clock::averaging_weight(1.5, 0.5, 2, 4) == 0);  // before
+  CHECK(step_clock::averaging_weight(2.0, 0.5, 2, 4) == 0);  // ends at its start
+  CHECK(step_clock::averaging_weight(2.25, 0.5, 2, 4) == Approx(0.125));  // straddles its start
+  CHECK(step_clock::averaging_weight(3.0, 0.5, 2, 4) == Approx(0.25));  // inside
+  CHECK(step_clock::averaging_weight(4.25, 0.5, 2, 4) == Approx(0.125));  // straddles its end
+  CHECK(step_clock::averaging_weight(4.75, 0.5, 2, 4) == 0);  // after
+  CHECK(step_clock::averaging_weight(5.0, 4.0, 2, 4) == Approx(1));  // longer than the window
 }
 
 TEST_CASE("step clock: frames", "[clock]") {

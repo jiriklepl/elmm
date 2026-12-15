@@ -1,14 +1,12 @@
 #pragma once
 
 #include <memory>
-#include <string>
 #include <vector>
 
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
 #include "core/precision.hpp"
-#include "init/stg.hpp"
 #include "io/outputs.hpp"
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
@@ -25,7 +23,7 @@ struct RunStats {
   double time = 0;
   double wall_seconds = 0;    // time loop only
   double init_seconds = 0;
-  int status = 0;  // StepState::status, or 4 when the clock time limit stopped the run
+  int status = 0;  // StopStatus
 };
 
 class StepProfiler;
@@ -109,7 +107,6 @@ class Simulation {
   // ---- obstacles (immersed boundaries) and general wall-model points ----
   bool general_walls_ = false;  // obstacles, or wall-model walls in x
   ObstacleDev ob_{};
-  std::vector<int> prtype_;  // cell types (Prtype) for the ptype outputs, empty without obstacles
   std::vector<int> utype_[3];  // velocity point types (initial conditions)
   DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;
   DeviceBuffer<real> ob_ib_val_;

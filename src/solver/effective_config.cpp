@@ -8,9 +8,11 @@
 #include <format>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "core/layout.hpp"
 #include "core/precision.hpp"
 #include "geometry/obstacles.hpp"
 #include "physics/kernels.hpp"
@@ -40,13 +42,12 @@ void derive_time_step_bounds(const Config& c, TimeSteppingConfig& t) {
 }
 
 // SGS constants and the other physics parameters that do not depend on the scalars.
-PhysicsParams physics_params(const Config& c, const HostGrid& grid) {
+PhysicsParams physics_params(const Config& c, const HostGrid& grid, real width) {
   const GridParams& gp = grid.p;
   PhysicsParams pp;
   pp.nu_mol = c.molecular_viscosity;
   pp.sgs = int(c.sgs);
-  const real filter_ratio = c.filtertype == 1 ? real(2) : real(1);  // filters.f90 filter_ratios
-  const real width = filter_ratio * std::pow(gp.dx * gp.dy * gp.dz, real(1) / real(3));
+  const real filter_ratio = c.filtertype == 1 ? real(2) : real(1);
   switch (c.sgs) {
     case SgsModel::Sigma: pp.sgs_C = (c.C_sigma * width) * (c.C_sigma * width); break;
     case SgsModel::Smagorinsky: pp.sgs_C = (width * c.C_smagorinsky) * (width * c.C_smagorinsky); break;
@@ -144,7 +145,6 @@ void scalar_specs(EffectiveConfig& e) {
         ss.d[0] = zPr(1) - zPr(0);  // dzW(0)
         ss.d[1] = zPr(1) - zPr(-1);
         ss.d[2] = zPr(1) - zPr(-2);
-        if (ss.type == int(BcType::ConstFlux)) ss.d[0] = zPr(1) - zPr(0);
       } else {
         ss.d[0] = zPr(nz + 2) - zPr(nz + 1);  // dzW(nz+1)
         ss.d[1] = zPr(nz + 2) - zPr(nz);
@@ -223,6 +223,104 @@ int frames_per_batch(const FrameDomainConfig& fr, const TimeSteppingConfig& ts, 
   return int(cap);
 }
 
+// ImBoundaries' ScalFlIBPoints in dependency levels. ELMM updates them in list order, in
+// place: a stencil point that is itself such a point must be read after its update if it
+// comes earlier in the list, before it if later. These constraints only point to higher list
+// positions, so levels in list order reproduce the loop.
+void assign_scalar_ib_levels(EffectiveConfig& e) {
+  const Layout& L = e.grid.p.L;
+  const std::vector<InterpStencil>& pts = e.obstacles.scalfl;
+  const std::size_t ns = pts.size();
+  std::vector<int> pos(std::size_t(L.size), -1);
+  std::vector<int>& level = e.scalar_ib_level;
+  level.assign(ns, 0);
+  for (std::size_t q = 0; q < ns; ++q) pos[std::size_t(L(pts[q].i, pts[q].j, pts[q].k))] = int(q);
+  for (std::size_t q = 0; q < ns; ++q) {
+    const InterpStencil& p = pts[q];
+    for (int m = 0; m < p.n; ++m) {  // reads the updated value of an earlier point
+      const int r = pos[std::size_t(L(p.pi[m], p.pj[m], p.pk[m]))];
+      if (r >= 0 && std::cmp_less(r, q)) level[q] = std::max(level[q], level[std::size_t(r)] + 1);
+    }
+    for (int m = 0; m < p.n; ++m) {  // reads the old value of a later point
+      const int r = pos[std::size_t(L(p.pi[m], p.pj[m], p.pk[m]))];
+      if (r >= 0 && std::cmp_greater(r, q)) level[std::size_t(r)] = std::max(level[std::size_t(r)], level[q] + 1);
+    }
+  }
+  e.scalar_ib_levels = ns ? *std::ranges::max_element(level) + 1 : 0;
+  if (e.scalar_ib_levels > kMaxScalarIbLevels)
+    throw std::runtime_error(std::format(
+        "Unsupported configuration: the viscosity of the solid cells next to the obstacles depends on more than {} "
+        "levels of their neighbours (see README.md, 'Supported configuration subset')",
+        kMaxScalarIbLevels));
+}
+
+// InitAreaSources: the first fluid cell above the floor in each column whose centre lies in
+// the circle; the total release is spread over their volume.
+void derive_area_sources(EffectiveConfig& e) {
+  const Config& c = e.c;
+  const GridParams& gp = e.grid.p;
+  const std::size_t ncol = std::size_t(gp.nx) * std::size_t(gp.ny);
+  e.area_source.assign(e.scalar_kind.size(), {});
+  if (c.area_sources.empty()) return;
+  // level of the source cell of each column: the first fluid cell from below; none (0) if
+  // the top cell of the column is solid
+  std::vector<int>& first_k = e.area_source_level;
+  first_k.assign(ncol, 1);
+  const std::vector<int>& prtype = e.obstacles.Prtype;
+  if (!prtype.empty())
+    for (int j = 1; j <= gp.ny; ++j)
+      for (int i = 1; i <= gp.nx; ++i) {
+        int k = 0;
+        if (prtype[std::size_t(gp.L(i, j, gp.nz))] <= 0)
+          for (k = 1; k <= gp.nz && prtype[std::size_t(gp.L(i, j, k))] > 0; ++k) {}
+        first_k[std::size_t(i - 1) + std::size_t(j - 1) * std::size_t(gp.nx)] = k;
+      }
+  for (std::size_t s = 0; s < c.area_sources.size(); ++s) {
+    const AreaSourceConfig& a = c.area_sources[s];
+    const auto q = std::size_t(e.scalar_index(2 + a.scalar - 1));
+    std::vector<int> cells;
+    real total_volume = 0;
+    for (int j = 1; j <= gp.ny; ++j)
+      for (int i = 1; i <= gp.nx; ++i) {
+        const real x = e.grid.xPr(i), y = e.grid.yPr(j);
+        if ((a.xc - x) * (a.xc - x) + (a.yc - y) * (a.yc - y) <= a.r * a.r) {
+          if (first_k[std::size_t(i - 1) + std::size_t(j - 1) * std::size_t(gp.nx)] == 0) continue;
+          total_volume = total_volume + gp.dx * gp.dy * gp.dz;
+          cells.push_back((i - 1) + (j - 1) * gp.nx);
+        }
+      }
+    if (cells.empty()) e.empty_area_sources.push_back(int(s));
+    const real f = total_volume > 0 ? a.flux / total_volume : a.flux;
+    std::vector<real>& map = e.area_source[q];
+    if (map.empty()) map.assign(ncol, real(0));
+    for (const int t : cells) map[std::size_t(t)] += f;  // overlapping sources: summed before adding
+  }
+}
+
+// AllocateOutputs: the averaging windows of the profiles and the schedule of the
+// instantaneous profiles, clipped to the run.
+void profile_schedule(EffectiveConfig& e) {
+  if (!e.profiles) return;
+  const ProfilesConfig& pc = e.c.profiles;
+  const real t0 = e.ts.start_time, t1 = e.ts.end_time;
+  const real avg_end = std::min(pc.average_end, t1), run_end = std::min(pc.running_end, t1);
+  const real inst_end = std::min(pc.instant_end, t1);
+  const real avg_start = std::max(pc.average_start, t0), run_start = std::max(pc.running_start, t0);
+  const real inst_start = std::max(pc.instant_start, t0);
+  if (avg_end > avg_start) e.profile_windows.push_back({.start = avg_start, .end = avg_end, .running = 0});
+  if (run_end > run_start && pc.running_interval > 0) {
+    const long n = long(std::ceil((run_end - run_start) / pc.running_interval));
+    for (long k = 1; k <= n; ++k)
+      e.profile_windows.push_back({.start = run_start + real(k - 1) * pc.running_interval,
+                                   .end = run_start + real(k) * pc.running_interval,
+                                   .running = int(k)});
+  }
+  e.instant_profiles.enabled = inst_end > inst_start;
+  e.instant_profiles.start = inst_start;
+  e.instant_profiles.end = inst_end;
+  e.instant_profiles.interval = pc.instant_interval;
+}
+
 }  // namespace
 
 EffectiveConfig EffectiveConfig::derive(Config c, const RunOptions& o) {
@@ -247,6 +345,7 @@ EffectiveConfig EffectiveConfig::derive(Config c, const RunOptions& o) {
     const auto t0 = std::chrono::steady_clock::now();
     e.obstacles = build_obstacles(cfg, e.grid);
     e.obstacle_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    assign_scalar_ib_levels(e);
   }
   if (cfg.btype[West] == BcType::TurbulentInlet && !e.obstacles.Utype.empty()) {
     // PrePoisson zeroes the boundary velocities inside solid bodies there; not ported
@@ -259,8 +358,12 @@ EffectiveConfig EffectiveConfig::derive(Config c, const RunOptions& o) {
               "plane (see README.md, 'Supported configuration subset')");
   }
 
-  e.physics = physics_params(cfg, e.grid);
+  // filters.f90 filter_ratios: the explicit filter doubles the width (README quirk 1: wall_model()
+  // switches it on)
+  e.filter_width = (cfg.filtertype == 1 ? real(2) : real(1)) * std::pow(gp.dx * gp.dy * gp.dz, real(1) / real(3));
+  e.physics = physics_params(cfg, e.grid, e.filter_width);
   scalar_specs(e);
+  derive_area_sources(e);
   e.physics.n_scalars = int(e.scalar_kind.size());
   e.tdiff_dynamic = cfg.enable_buoyancy;  // README quirk 11
   e.profiles = cfg.profiles.enabled;
@@ -272,14 +375,23 @@ EffectiveConfig EffectiveConfig::derive(Config c, const RunOptions& o) {
   e.averaging = cfg.averaging();
   e.scalar_stats = e.averaging && cfg.num_scalars > 0 &&
                    (cfg.out.scalars_avg || cfg.out.scalars_variance || cfg.out.avg_flux_scalar);
-  const real filter_ratio = cfg.filtertype == 1 ? real(2) : real(1);
+  e.stresses = e.averaging && cfg.out.avg_UU_prime > 0;
+  e.scalar_sums = cfg.out.scalsum_time && cfg.num_scalars > 0;
+  for (const int kind : e.scalar_kind) {
+    const bool avg = kind == 0 ? cfg.out.avg_temperature : kind == 1 ? cfg.out.avg_moisture : cfg.out.scalars_avg;
+    e.scalar_average.push_back(e.averaging && avg);
+    e.scalar_variance.push_back(e.averaging && kind >= 2 && cfg.out.scalars_variance);
+    e.scalar_fluxes.push_back(e.averaging && kind >= 2 && cfg.out.avg_flux_scalar);
+  }
+  profile_schedule(e);
   // Ck = 0.1 is a single-precision literal in AddSubgridStresses and StressProfiles (README quirk 15)
-  e.tke_width = real(0.1f) * (filter_ratio * std::pow(gp.dx * gp.dy * gp.dz, real(1) / real(3)));
+  e.tke_width = real(0.1f) * e.filter_width;
   e.ground_mean = mean_ground_fluxes(e);
   e.ground_sum = summed_ground_fluxes(e);
   e.series_capacity = e.batch + 2;
   e.profile_capacity = e.batch + 2;
   for (const FrameDomainConfig& fr : cfg.frames) e.frame_capacity.push_back(frames_per_batch(fr, e.ts, e.batch));
+  e.inlet_capacity = e.batch;
   return e;
 }
 

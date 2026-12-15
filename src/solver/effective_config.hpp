@@ -6,6 +6,7 @@
 // what it describes; the initial conditions and the outputs read it instead of the raw
 // Config, so that each derived value has one definition.
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -48,11 +49,17 @@ struct EffectiveConfig {
   bool general_walls = false;
   ObstacleSetup obstacles;  // with general walls; empty otherwise
   double obstacle_seconds = 0;
+  // The scalar immersed-boundary points (obstacles.scalfl) in dependency levels: ELMM updates
+  // their viscosity in list order, in place, so a point that reads another one after its
+  // update runs in a later level. A level per point; at most kMaxScalarIbLevels levels.
+  std::vector<int> scalar_ib_level;
+  int scalar_ib_levels = 0;
 
   // Physics constants (no device pointers: the solver sets those) and the imposed pressure
   // gradient, whose profiles the solver uploads.
   PhysicsParams physics;
   PressureGradient pressure_gradient;
+  real filter_width = 0;  // the subgrid filter width: (dx dy dz)^(1/3), doubled by the explicit filter
 
   // Transported scalars: temperature (kind 0) and moisture (1) when enabled, then passive
   // scalar l (kind 2 + l). Their boundary specs have no device pointers.
@@ -62,12 +69,39 @@ struct EffectiveConfig {
   // initial profile per level (TempIn, MoistIn) as their side value.
   std::vector<bool> scalar_inlet_profile;
   bool tdiff_dynamic = false;  // ComputeTDiff runs every stage (with buoyancy); frozen otherwise
+  // Area sources (InitAreaSources), per scalar: the release per unit volume of each column's
+  // source cell (nx * ny), or empty; the level of that cell, the first fluid cell from below
+  // (0: the top cell of the column is solid); the area sources that contain no cell centre.
+  std::vector<std::vector<real>> area_source;
+  std::vector<int> area_source_level;
+  std::vector<int> empty_area_sources;  // indices into c.area_sources
+  // the index among the transported scalars of the scalar of `kind`, or -1
+  [[nodiscard]] int scalar_index(int kind) const {
+    for (std::size_t q = 0; q < scalar_kind.size(); ++q)
+      if (scalar_kind[q] == kind) return int(q);
+    return -1;
+  }
 
   // Outputs
   bool averaging = false;     // time averages over the averaging window
   bool scalar_stats = false;  // passive-scalar statistics (they read the ghost cells at the step end)
-  bool profiles = false;      // vertical profiles (profiles.conf)
-  real tke_width = 0;         // Ck * filter width (AddSubgridStresses, StressProfiles)
+  bool stresses = false;      // avg_UU_prime: second moments and subgrid stresses
+  bool scalar_sums = false;   // scalsum_time: volume integrals of the passive scalars
+  // per scalar: time average, variance (passive), mean fluxes (passive)
+  std::vector<bool> scalar_average, scalar_variance, scalar_fluxes;
+  bool profiles = false;  // vertical profiles (profiles.conf)
+  // Profile windows clipped to the run (AllocateOutputs): average_profiles (`running` 0), then
+  // running_average_profiles number `running`; and the schedule of the instantaneous profiles.
+  struct ProfileWindow {
+    real start = 0, end = 0;
+    int running = 0;
+  };
+  std::vector<ProfileWindow> profile_windows;
+  struct {
+    bool enabled = false;
+    real start = 0, end = 0, interval = 0;
+  } instant_profiles;
+  real tke_width = 0;  // Ck * filter width (AddSubgridStresses, StressProfiles)
   GroundFluxes ground_mean;   // mean flux of the bottom wall points (tflux.unf, mflux.unf)
   GroundFluxes ground_sum;    // the same summed in ELMM's order over the bottom U/V points (profiles)
   // Capacities of the rings the device fills during a batch: time-series samples and
@@ -75,6 +109,7 @@ struct EffectiveConfig {
   int series_capacity = 0;
   int profile_capacity = 0;
   std::vector<int> frame_capacity;
+  int inlet_capacity = 0;  // steps of normal deviates of the turbulent inlet (one batch)
 
   // Applies `o` to `c`, works out the derived values and checks what only they reveal.
   // Throws on a configuration outside the supported subset.

@@ -164,6 +164,9 @@ struct WallRec {
   int mask;
   int pt[6];
 };
+// dependency levels of the scalar immersed-boundary points (EffectiveConfig::scalar_ib_level)
+constexpr int kMaxScalarIbLevels = 8;
+
 struct ObstacleDev {
   bool enabled = false;
   const IBPointDev* ib = nullptr;  // forcing points of U, V, W, then the nulled interior points
@@ -171,7 +174,7 @@ struct ObstacleDev {
   real* ib_val = nullptr;  // scratch: the gathered values of the forcing points
   const IBPointDev* scalfl = nullptr;  // viscosity of solid cells next to the fluid, by dependency level
   int n_scalfl_levels = 0;
-  int scalfl_off[9] = {};
+  int scalfl_off[kMaxScalarIbLevels + 1] = {};
   const unsigned char* ib_faces =
       nullptr;  // per cell, mass sources: bits 0..5 = U(i-1), U(i), V(j-1), V(j), W(k-1), W(k)
   const WallPointDev* wall = nullptr;       // all wall-model points (replace the plane-based ones)

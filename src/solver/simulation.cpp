@@ -5,10 +5,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <filesystem>
 #include <memory>
 #include <stdexcept>
-#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -20,7 +18,6 @@
 #include "init/initial_conditions.hpp"
 #include "init/stg.hpp"
 #include "io/outputs.hpp"
-#include "io/profiles.hpp"
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
 #include "physics/state.hpp"
@@ -130,7 +127,6 @@ class StepProfiler {
 Simulation::Simulation(const Config& c, const RunOptions& o) : Simulation(EffectiveConfig::derive(c, o), o) {}
 
 Simulation::Simulation(EffectiveConfig e, RunOptions o) : e_(std::move(e)), opt_(std::move(o)) {
-  opt_.batch = e_.batch;
   if (opt_.profile && !opt_.use_graphs)
     std::printf(" --profile records into the CUDA graphs; --no-graphs is ignored\n");
   if (opt_.profile) opt_.use_graphs = true;
@@ -202,53 +198,23 @@ void Simulation::allocate() {
   }
   if (n_scalars_ > 0) alloc(tdiff_);
 
-  // ---- area sources (InitAreaSources): the first fluid cell above the floor in each
-  // column whose centre lies in the circle; the total release is spread over their volume ----
-  {
-    std::vector<std::vector<real>> maps(ns);
-    // level of the source cell of each column: the first fluid cell from below; none (0) if
-    // the top cell of the column is solid
-    std::vector<int> first_k(std::size_t(gp_.nx) * gp_.ny, 1);
-    if (!prtype_.empty())
-      for (int j = 1; j <= gp_.ny; ++j)
-        for (int i = 1; i <= gp_.nx; ++i) {
-          int k = 0;
-          if (prtype_[std::size_t(gp_.L(i, j, gp_.nz))] <= 0)
-            for (k = 1; k <= gp_.nz && prtype_[std::size_t(gp_.L(i, j, k))] > 0; ++k) {}
-          first_k[std::size_t(i - 1) + std::size_t(j - 1) * std::size_t(gp_.nx)] = k;
-        }
-    for (const AreaSourceConfig& a : cfg_.area_sources) {
-      const auto it = std::ranges::find(scalar_kind_, 2 + a.scalar - 1);
-      const std::size_t c = std::size_t(it - scalar_kind_.begin());
-      std::vector<int> cells;
-      real total_volume = 0;
-      for (int j = 1; j <= gp_.ny; ++j)
-        for (int i = 1; i <= gp_.nx; ++i) {
-          const real x = grid_.xPr(i), y = grid_.yPr(j);
-          if ((a.xc - x) * (a.xc - x) + (a.yc - y) * (a.yc - y) <= a.r * a.r) {
-            if (first_k[std::size_t(i - 1) + std::size_t(j - 1) * std::size_t(gp_.nx)] == 0) continue;
-            total_volume = total_volume + gp_.dx * gp_.dy * gp_.dz;
-            cells.push_back((i - 1) + (j - 1) * gp_.nx);
-          }
-        }
-      if (cells.empty())
-        std::printf(" note: an area source of scalar %d contains no cell centre (radius %g); it releases nothing\n",
-                    a.scalar, double(a.r));
-      const real f = total_volume > 0 ? a.flux / total_volume : a.flux;
-      if (maps[c].empty()) maps[c].assign(std::size_t(gp_.nx) * gp_.ny, real(0));
-      for (const int t : cells) maps[c][std::size_t(t)] += f;  // overlapping sources: summed before adding
-    }
-    if (!cfg_.area_sources.empty()) {
-      area_k_.allocate(first_k.size());
-      area_k_.upload(first_k.data(), first_k.size());
-    }
-    for (std::size_t c = 0; c < ns; ++c) {
-      if (maps[c].empty()) continue;
-      area_src_[c].allocate(maps[c].size());
-      area_src_[c].upload(maps[c].data(), maps[c].size());
-      sf_.spec[c].area_source = area_src_[c].get();
-      sf_.spec[c].area_k = area_k_.get();
-    }
+  // ---- area sources: the release per unit volume of each column's source cell ----
+  for (const int s : e_.empty_area_sources) {
+    const AreaSourceConfig& a = cfg_.area_sources[std::size_t(s)];
+    std::printf(" note: an area source of scalar %d contains no cell centre (radius %g); it releases nothing\n",
+                a.scalar, double(a.r));
+  }
+  if (!e_.area_source_level.empty()) {
+    area_k_.allocate(e_.area_source_level.size());
+    area_k_.upload(e_.area_source_level.data(), e_.area_source_level.size());
+  }
+  for (std::size_t c = 0; c < ns; ++c) {
+    const std::vector<real>& map = e_.area_source[c];
+    if (map.empty()) continue;
+    area_src_[c].allocate(map.size());
+    area_src_[c].upload(map.data(), map.size());
+    sf_.spec[c].area_source = area_src_[c].get();
+    sf_.spec[c].area_k = area_k_.get();
   }
 
   // ---- imposed pressure gradient: the profiles of the axes that have one ----
@@ -293,7 +259,6 @@ void Simulation::setup_obstacles() {
   const auto t0 = Clock::now();
   const ObstacleSetup& os = e_.obstacles;
   const Layout& L = gp_.L;
-  prtype_ = os.Prtype;
   utype_[0] = os.Utype;
   utype_[1] = os.Vtype;
   utype_[2] = os.Wtype;
@@ -327,36 +292,15 @@ void Simulation::setup_obstacles() {
     ob_.ib_val = ob_ib_val_.get();
   }
 
-  // Viscosity of the scalar IB points: ELMM updates them in list order, in place. A
-  // stencil point that is itself such a point must be read after its update if it
-  // comes earlier in the list, before it if later. These constraints only point
-  // to higher list positions, so dependency levels in list order reproduce the loop.
+  // Viscosity of the scalar IB points, by dependency level (EffectiveConfig::scalar_ib_level)
   {
-    const std::size_t ns = os.scalfl.size();
-    std::vector<int> pos(std::size_t(L.size), -1), level(ns, 0);
-    std::vector<IBPointDev> pts(ns);
-    for (std::size_t q = 0; q < ns; ++q) {
-      pts[q] = conv(os.scalfl[q], -1);
-      pos[std::size_t(pts[q].id)] = int(q);
-    }
-    for (std::size_t q = 0; q < ns; ++q) {
-      for (int m = 0; m < pts[q].n; ++m) {  // reads the updated value of an earlier point
-        const int r = pos[std::size_t(pts[q].src[m])];
-        if (r >= 0 && std::cmp_less(r, q)) level[q] = std::max(level[q], level[std::size_t(r)] + 1);
-      }
-      for (int m = 0; m < pts[q].n; ++m) {  // reads the old value of a later point
-        const int r = pos[std::size_t(pts[q].src[m])];
-        if (r >= 0 && std::cmp_greater(r, q)) level[std::size_t(r)] = std::max(level[std::size_t(r)], level[q] + 1);
-      }
-    }
-    const int nlev = ns ? *std::ranges::max_element(level) + 1 : 0;
-    if (nlev > 8) throw std::runtime_error("obstacles: too many dependency levels of the scalar IB points");
+    const int nlev = e_.scalar_ib_levels;
     std::vector<IBPointDev> sorted;
     ob_.n_scalfl_levels = nlev;
     for (int l = 0; l < nlev; ++l) {
       ob_.scalfl_off[l] = int(sorted.size());
-      for (std::size_t q = 0; q < ns; ++q)
-        if (level[q] == l) sorted.push_back(pts[q]);
+      for (std::size_t q = 0; q < os.scalfl.size(); ++q)
+        if (e_.scalar_ib_level[q] == l) sorted.push_back(conv(os.scalfl[q], -1));
     }
     ob_.scalfl_off[nlev] = int(sorted.size());
     if (!sorted.empty()) {
@@ -634,7 +578,7 @@ real Simulation::initial_conditions() {
   InitialFields iv = make_initial_fields(e_, opt_.rng_threads, opt_.stg_dt_aliased, inlet ? &generator : nullptr);
   const auto n = std::size_t(gp_.L.size);
   if (inlet) {
-    inlet_ = std::make_unique<TurbulentInlet>(std::move(generator), opt_.batch);
+    inlet_ = std::make_unique<TurbulentInlet>(std::move(generator), e_.inlet_capacity);
     for (int c = 0; c < 3; ++c) gp_.inlet[c] = inlet_->plane(c);
     // the length of ELMM's time step variable when the first step calls the generator
     st0_.dt = iv.stg_dt;
@@ -766,7 +710,7 @@ void Simulation::run() {
     // their Poisson solves (library kernels) still execute; avoid most of them
     // by not launching beyond the step limit / the estimated end of the run.
     const StepState& s = st_host_[0];
-    long n = std::min<long>(opt_.batch, s.max_steps - s.step);
+    long n = std::min<long>(e_.batch, s.max_steps - s.step);
     if (s.step > 0 && s.dt > 0) {
       const double left = (s.end_time - s.time) / double(s.dt) + 2;
       if (left < double(n)) n = long(left);
@@ -785,26 +729,20 @@ void Simulation::run() {
   stats_.wall_seconds = seconds_since(t0);
   stats_.steps = st_host_[0].step;
   stats_.time = st_host_[0].time;
-  stats_.status = clock_stop ? 4 : st_host_[0].status;
-  if (stats_.status == 1) std::printf(" Time limit reached.\n");
-  if (stats_.status == 3) std::printf(" Solution diverged. 1\n");
-  if (stats_.status == 4) std::printf(" Maximum clock time exceeded.\n");
+  stats_.status = clock_stop ? kClockLimit : st_host_[0].status;
+  if (stats_.status == kEndTime) std::printf(" Time limit reached.\n");
+  if (stats_.status == kDiverged) std::printf(" Solution diverged. 1\n");
+  if (stats_.status == kClockLimit) std::printf(" Maximum clock time exceeded.\n");
 }
 
-HostField Simulation::download(const DeviceBuffer<real>& b) const {
-  HostField h;
-  h.L = &gp_.L;
-  h.v.resize(std::size_t(gp_.L.size));
-  b.download(h.v.data(), h.v.size());
-  return h;
-}
+HostField Simulation::download(const DeviceBuffer<real>& b) const { return download_field(b.get(), gp_.L); }
 
 HostField Simulation::download_u(int comp) const { return download(u_[st_host_[0].step % 2][comp]); }
 
 HostField Simulation::download_scalar(int kind) const {
-  for (int c = 0; c < n_scalars_; ++c)
-    if (scalar_kind_[std::size_t(c)] == kind) return download(sc_[st_host_[0].step % 2][std::size_t(c)]);
-  throw std::runtime_error("download_scalar: scalar not enabled");
+  const int q = e_.scalar_index(kind);
+  if (q < 0) throw std::runtime_error("download_scalar: scalar not enabled");
+  return download(sc_[st_host_[0].step % 2][std::size_t(q)]);
 }
 
 void Simulation::finalize() {

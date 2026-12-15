@@ -15,7 +15,9 @@
 
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
+#include "core/grid.hpp"
 #include "geometry/obstacles.hpp"
+#include "physics/state.hpp"
 #include "solver/effective_config.hpp"
 #include "solver/simulation.hpp"
 
@@ -81,17 +83,19 @@ int main(int argc, char** argv) {
     opt.quiet = args.contains("quiet");
 
     std::printf(" Reading parameters...\n");
-    elmm::EffectiveConfig cfg = elmm::EffectiveConfig::derive(elmm::Config::load(case_dir), opt);
-    cfg.print_summary();
-
+    elmm::Config cfg = elmm::Config::load(case_dir);
     if (args.contains("dump-obstacles")) {
-      // also without obstacles or general walls: the wall-model points of the domain walls
-      const elmm::ObstacleSetup ob = cfg.general_walls ? cfg.obstacles : elmm::build_obstacles(cfg.c, cfg.grid);
-      elmm::dump_obstacles(ob, args["dump-obstacles"].as<std::string>());
+      // a debugging aid, also for cases the solver rejects: the obstacle set-up of the parsed
+      // case, with the wall-model points of the domain walls
+      cfg.print_summary();
+      elmm::dump_obstacles(elmm::build_obstacles(cfg, elmm::HostGrid::make(cfg)),
+                           args["dump-obstacles"].as<std::string>());
       return 0;
     }
+    elmm::EffectiveConfig effective = elmm::EffectiveConfig::derive(std::move(cfg), opt);
+    effective.print_summary();
 
-    elmm::Simulation sim(std::move(cfg), opt);
+    elmm::Simulation sim(std::move(effective), opt);
     std::printf(" Setting up initial conditions...\n");
     sim.initialize();
     std::printf(" Computing...\n");
@@ -103,7 +107,7 @@ int main(int argc, char** argv) {
     std::printf(" Total wall clock time for time steps: %.6f s (%ld steps, %.1f us/step)\n", s.wall_seconds, s.steps,
                 s.steps ? 1e6 * s.wall_seconds / double(s.steps) : 0.0);
     sim.print_profile();
-    return s.status == 3 ? 2 : 0;
+    return s.status == elmm::kDiverged ? 2 : 0;
   } catch (const std::exception& e) {
     std::fprintf(stderr, "Error: %s\n", e.what());
     return 1;
