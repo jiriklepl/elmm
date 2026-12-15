@@ -132,20 +132,16 @@ Simulation::Simulation(EffectiveConfig e, RunOptions o) : e_(std::move(e)), opt_
   if (opt_.profile) opt_.use_graphs = true;
 
   gp_ = grid_.p;
-  general_walls_ = e_.general_walls;
   pp_ = e_.physics;
-  scalar_kind_ = e_.scalar_kind;
-  n_scalars_ = int(scalar_kind_.size());
   sf_ = ScalarFields{};
-  sf_.n = n_scalars_;
+  sf_.n = n_scalars();
   sf_.spec = e_.scalar_spec;
-  for (std::size_t c = 0; std::cmp_less(c, n_scalars_); ++c)
+  for (std::size_t c = 0; std::cmp_less(c, n_scalars()); ++c)
     if (e_.scalar_inlet_profile[c]) {
-      DeviceBuffer<real>& b = sc_inlet_profile_[scalar_kind_[c]];
+      DeviceBuffer<real>& b = sc_inlet_profile_[e_.scalar_kind[c]];
       b.allocate(std::size_t(gp_.nz));  // filled with the initial conditions
       sf_.spec[c].inlet_profile = b.get();
     }
-  profiles_ = e_.profiles;
 
   poisson_ = std::make_unique<PoissonSolver>(cfg_, gp_);
   allocate();
@@ -157,7 +153,7 @@ ScalarFields Simulation::scalars(int in_buffer) const {
   f.in.clear();
   f.out.clear();
   f.tend.clear();
-  for (std::size_t c = 0; std::cmp_less(c, n_scalars_); ++c) {
+  for (std::size_t c = 0; std::cmp_less(c, n_scalars()); ++c) {
     f.in.push_back(sc_[in_buffer][c].get());
     f.out.push_back(sc_[1 - in_buffer][c].get());
     f.tend.push_back(sc_tend_[c].get());
@@ -172,7 +168,7 @@ Simulation::~Simulation() {
 }
 
 void Simulation::allocate() {
-  if (general_walls_) setup_obstacles();  // also provides the cell types for the area sources
+  if (e_.general_walls) setup_obstacles();
   const auto n = std::size_t(gp_.L.size);
   const auto alloc = [&](DeviceBuffer<real>& b) {
     b.allocate(n);
@@ -189,14 +185,14 @@ void Simulation::allocate() {
   alloc(phi_);
   alloc(rhs_);
   alloc(nu_);
-  const auto ns = std::size_t(n_scalars_);
+  const auto ns = std::size_t(n_scalars());
   for (const auto& v : {&sc_[0], &sc_[1], &sc_tend_, &area_src_}) v->resize(ns);
   for (std::size_t c = 0; c < ns; ++c) {
     alloc(sc_[0][c]);
     alloc(sc_[1][c]);
     alloc(sc_tend_[c]);
   }
-  if (n_scalars_ > 0) alloc(tdiff_);
+  if (n_scalars() > 0) alloc(tdiff_);
 
   // ---- area sources: the release per unit volume of each column's source cell ----
   for (const int s : e_.empty_area_sources) {
@@ -259,9 +255,6 @@ void Simulation::setup_obstacles() {
   const auto t0 = Clock::now();
   const ObstacleSetup& os = e_.obstacles;
   const Layout& L = gp_.L;
-  utype_[0] = os.Utype;
-  utype_[1] = os.Vtype;
-  utype_[2] = os.Wtype;
   const auto conv = [&](const InterpStencil& st, int comp) {
     IBPointDev p{};
     p.id = L(st.i, st.j, st.k);
@@ -294,7 +287,7 @@ void Simulation::setup_obstacles() {
 
   // Viscosity of the scalar IB points, by dependency level (EffectiveConfig::scalar_ib_level)
   {
-    const int nlev = e_.scalar_ib_levels;
+    const int nlev = e_.n_scalar_ib_levels;
     std::vector<IBPointDev> sorted;
     ob_.n_scalfl_levels = nlev;
     for (int l = 0; l < nlev; ++l) {
@@ -404,7 +397,7 @@ void Simulation::setup_obstacles() {
     // The scalar wall points (cells) follow the velocity points: their u* serves the
     // surface outputs (GroundUstar), their fluxes and divergence the scalar update.
     std::vector<int> ground_pr;
-    if (n_scalars_ > 0) {
+    if (n_scalars() > 0) {
       std::vector<int> cell_wall(std::size_t(L.size), -1);
       std::vector<real> ft, fq;
       for (std::size_t q = 0; q < os.scalar_wall.size(); ++q) {
@@ -444,8 +437,8 @@ void Simulation::setup_obstacles() {
         sc_wall_mflux_.allocate(fq.size());
         sc_wall_mflux_.upload(fq.data(), fq.size());
       }
-      for (int c = 0; c < n_scalars_; ++c) {
-        const int kind = scalar_kind_[std::size_t(c)];
+      for (int c = 0; c < n_scalars(); ++c) {
+        const int kind = e_.scalar_kind[std::size_t(c)];
         sf_.spec[std::size_t(c)].wall_flux = kind == 0 ? sc_wall_tflux_.get()
                                                        : (kind == 1 ? sc_wall_mflux_.get() : nullptr);
       }
@@ -497,9 +490,9 @@ void Simulation::setup_obstacles() {
   }
   // point types for the near-obstacle form of CD4div (only needed with solid bodies)
   for (int c = 0; c < 3 && !cfg_.obstacles.empty(); ++c) {
-    std::vector<signed char> t(utype_[c].size());
+    std::vector<signed char> t(utype(c).size());
     for (std::size_t q = 0; q < t.size(); ++q)
-      t[q] = static_cast<signed char>(utype_[c][q] > 0 ? 1 : (utype_[c][q] < 0 ? -1 : 0));
+      t[q] = static_cast<signed char>(utype(c)[q] > 0 ? 1 : (utype(c)[q] < 0 ? -1 : 0));
     ob_adv_type_[c].allocate(t.size());
     ob_adv_type_[c].upload(t.data(), t.size());
     pp_.adv_type[c] = ob_adv_type_[c].get();
@@ -580,7 +573,7 @@ real Simulation::initial_conditions() {
   if (inlet) {
     inlet_ = std::make_unique<TurbulentInlet>(std::move(generator), e_.inlet_capacity);
     for (int c = 0; c < 3; ++c) gp_.inlet[c] = inlet_->plane(c);
-    // the length of ELMM's time step variable when the first step calls the generator
+    // the length of ELMM's time step variable when the first step calls the generator (README quirk 3)
     st0_.dt = iv.dt;
     upload_state();
   }
@@ -594,15 +587,15 @@ real Simulation::initial_conditions() {
         for (int j = 1; j <= cn[c][1]; ++j)
           for (int i = 1; i <= cn[c][0]; ++i) {
             const auto id = std::size_t(gp_.L(i, j, k));
-            if (utype_[c][id] > 0) (*f[c])[id] = 0;
+            if (utype(c)[id] > 0) (*f[c])[id] = 0;
           }
   }
   u_[0][0].upload(iv.U.data(), n);
   u_[0][1].upload(iv.V.data(), n);
   u_[0][2].upload(iv.W.data(), n);
-  for (std::size_t c = 0; std::cmp_less(c, n_scalars_); ++c) {  // passive scalars start at zero
-    if (scalar_kind_[c] >= 2) continue;
-    const auto& f = scalar_kind_[c] == 0 ? iv.T : iv.Q;
+  for (std::size_t c = 0; std::cmp_less(c, n_scalars()); ++c) {  // passive scalars start at zero
+    if (e_.scalar_kind[c] >= 2) continue;
+    const auto& f = e_.scalar_kind[c] == 0 ? iv.T : iv.Q;
     sc_[0][c].upload(f.data(), n);
   }
   if (!iv.Pr.empty()) {
@@ -610,7 +603,7 @@ real Simulation::initial_conditions() {
     std::printf(" top_pressure: %.15g\n", iv.top_pressure);
   }
   launch_fill_scalar(nu_.get(), gp_.L.size, pp_.nu_mol, stream_.get());
-  if (n_scalars_ > 0) launch_fill_scalar(tdiff_.get(), gp_.L.size, pp_.diff_mol, stream_.get());
+  if (n_scalars() > 0) launch_fill_scalar(tdiff_.get(), gp_.L.size, pp_.diff_mol, stream_.get());
 
   const Vel u = vel(0);
   StepState* st = st_.get();
@@ -626,10 +619,10 @@ real Simulation::initial_conditions() {
   // SubgridModel, the subgrid diffusivity, ComputeViscsWM and ComputeUVWFluxesWM
   PhysicsParams pp0 = pp_;
   pp0.pr_sgs = real(0.6f);  // InitialConditions uses constPr_sgs for every model
-  if (profiles_) pp0.scalar_wall = 0;  // done below, with the wall viscosity the profiles see
-  launch_stage_prologue(gp_, pp0, u, tmp3(adv_), nu_.get(), n_scalars_ ? tdiff_.get() : nullptr, wm_, false, false, st,
+  if (e_.profiles) pp0.scalar_wall = 0;  // done below, with the wall viscosity the profiles see
+  launch_stage_prologue(gp_, pp0, u, tmp3(adv_), nu_.get(), n_scalars() ? tdiff_.get() : nullptr, wm_, false, false, st,
                         stream_.get());
-  if (profiles_) launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, true, st, stream_.get());
+  if (e_.profiles) launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, true, st, stream_.get());
   if (ob_.enabled) launch_wall_points(gp_, pp_, u, ob_, st, stream_.get());  // ComputeUVWFluxesWM
   stream_.sync();
   return iv.dt;

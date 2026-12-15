@@ -162,7 +162,6 @@ InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, boo
       // the generator goes on with dt_min, and the copy goes back to time_stepping%dt on return
       iv.dt = ts.variable ? std::min(dt, ts.dt_min) : dt;
     }
-    iv.stg_dt = ts_dt;
 
     for (int i = 1; i <= p.nx; ++i) {
       stg.step(ts_dt);

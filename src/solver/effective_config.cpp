@@ -42,12 +42,11 @@ void derive_time_step_bounds(const Config& c, TimeSteppingConfig& t) {
 }
 
 // SGS constants and the other physics parameters that do not depend on the scalars.
-PhysicsParams physics_params(const Config& c, const HostGrid& grid, real width) {
+PhysicsParams physics_params(const Config& c, const HostGrid& grid, real filter_ratio, real width) {
   const GridParams& gp = grid.p;
   PhysicsParams pp;
   pp.nu_mol = c.molecular_viscosity;
   pp.sgs = int(c.sgs);
-  const real filter_ratio = c.filtertype == 1 ? real(2) : real(1);
   switch (c.sgs) {
     case SgsModel::Sigma: pp.sgs_C = (c.C_sigma * width) * (c.C_sigma * width); break;
     case SgsModel::Smagorinsky: pp.sgs_C = (width * c.C_smagorinsky) * (width * c.C_smagorinsky); break;
@@ -212,7 +211,8 @@ GroundFluxes summed_ground_fluxes(const EffectiveConfig& e) {
 // Most frames one batch can produce: one per step, and no more than the frame times
 // crossed while time advances by batch * dt_max.
 int frames_per_batch(const FrameDomainConfig& fr, const TimeSteppingConfig& ts, int batch) {
-  // A run that starts after the first frame times catches up with one frame per step.
+  // A run that starts after the first frame times catches up with one frame per step
+  // (TFrameBase_Save, README quirk 26).
   long cap = batch + 1;
   if (fr.nframes > 1 && fr.end > fr.start && ts.dt_max > 0) {
     const double interval = (fr.end - fr.start) / double(fr.nframes - 1);
@@ -223,8 +223,8 @@ int frames_per_batch(const FrameDomainConfig& fr, const TimeSteppingConfig& ts, 
   return int(cap);
 }
 
-// ImBoundaries' ScalFlIBPoints in dependency levels. ELMM updates them in list order, in
-// place: a stencil point that is itself such a point must be read after its update if it
+// ImBoundaries' ScalFlIBPoints in dependency levels (README quirk 19). ELMM updates them in
+// list order, in place: a stencil point that is itself such a point must be read after its update if it
 // comes earlier in the list, before it if later. These constraints only point to higher list
 // positions, so levels in list order reproduce the loop.
 void assign_scalar_ib_levels(EffectiveConfig& e) {
@@ -246,8 +246,8 @@ void assign_scalar_ib_levels(EffectiveConfig& e) {
       if (r >= 0 && std::cmp_greater(r, q)) level[std::size_t(r)] = std::max(level[std::size_t(r)], level[q] + 1);
     }
   }
-  e.scalar_ib_levels = ns ? *std::ranges::max_element(level) + 1 : 0;
-  if (e.scalar_ib_levels > kMaxScalarIbLevels)
+  e.n_scalar_ib_levels = ns ? *std::ranges::max_element(level) + 1 : 0;
+  if (e.n_scalar_ib_levels > kMaxScalarIbLevels)
     throw std::runtime_error(std::format(
         "Unsupported configuration: the viscosity of the solid cells next to the obstacles depends on more than {} "
         "levels of their neighbours (see README.md, 'Supported configuration subset')",
@@ -363,8 +363,9 @@ EffectiveConfig EffectiveConfig::derive(Config c, const RunOptions& o) {
 
   // filters.f90 filter_ratios: the explicit filter doubles the width (README quirk 1: wall_model()
   // switches it on)
-  e.filter_width = (cfg.filtertype == 1 ? real(2) : real(1)) * std::pow(gp.dx * gp.dy * gp.dz, real(1) / real(3));
-  e.physics = physics_params(cfg, e.grid, e.filter_width);
+  const real filter_ratio = cfg.filtertype == 1 ? real(2) : real(1);
+  e.filter_width = filter_ratio * std::pow(gp.dx * gp.dy * gp.dz, real(1) / real(3));
+  e.physics = physics_params(cfg, e.grid, filter_ratio, e.filter_width);
   scalar_specs(e);
   derive_area_sources(e);
   e.physics.n_scalars = int(e.scalar_kind.size());

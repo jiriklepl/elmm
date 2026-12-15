@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_message.hpp>
@@ -121,25 +122,24 @@ TEST_CASE("the effective configuration settles the wall model and its derived va
 }
 
 TEST_CASE("the time step InitialConditions leaves", "[config]") {
-  // README quirk 3. With a turbulent initial field the generator's time step, from the
-  // aliasing of dt and time_stepping%dt (gfortran) or from dt_min without it; the time step
-  // variable then holds min(hypot(dx, dy) / U_scale, dummy value) or min(..., dt_min).
+  // README quirk 3. With a turbulent initial field: min(hypot(dx, dy) / U_scale, the initial
+  // dummy value) with gfortran's aliasing, min(hypot(dx, dy) / U_scale, dt_min) without it.
   const EffectiveConfig e = EffectiveConfig::derive(
-      Config::load(std::string(ELMM_CASES_DIR) + "/../tests/cases/channel_wale"), RunOptions{});
-  const InitialFields aliased = make_initial_fields(e, 1, true);
-  const InitialFields copied = make_initial_fields(e, 1, false);
-  CHECK(aliased.dt == aliased.stg_dt);
-  CHECK(copied.stg_dt == e.ts.dt_min);
-  CHECK(copied.dt <= e.ts.dt_min);
-  CHECK(copied.dt > 0);
-  // without one, the dummy value: from U_min (1 in x) when no Uinlet is given, in both modes
+      Config::load(std::string(ELMM_CASES_DIR) + "/../tests/cases/channel_wale"), {});
+  const GridParams& p = e.grid.p;
+  REQUIRE(e.c.stg.Uinlet == 1);  // the generator's Uinlet = [1, 0, 0]
+  const real dummy = std::min({p.dx, p.dy, p.dz});
+  const real aliased = make_initial_fields(e, 1, true).dt, copied = make_initial_fields(e, 1, false).dt;
+  CHECK(aliased <= dummy);
+  CHECK(copied <= e.ts.dt_min);
+  if (aliased < dummy) CHECK(copied == std::min(aliased, e.ts.dt_min));  // both hypot(dx, dy) / U_scale
+  // Without one, the dummy value in both models: cbl's ic(Uinlet=[4, 0, 0]) gives min(dx, dy, dz) / 4
   const EffectiveConfig cbl = EffectiveConfig::derive(Config::load(std::string(ELMM_CASES_DIR) + "/cbl"), {});
   REQUIRE(cbl.c.inlet_type != InletType::Turbulent);
-  for (const bool alias : {true, false}) {
-    const real dt = make_initial_fields(cbl, 1, alias).dt;
-    CHECK(dt > 0);
-    CHECK(dt == make_initial_fields(cbl, 1, !alias).dt);
-  }
+  REQUIRE(cbl.c.Uinlet == 4);
+  const GridParams& q = cbl.grid.p;
+  const real expected = std::min({q.dx / real(4), q.dy / real(4), q.dz / real(4)});
+  for (const bool alias : {true, false}) CHECK(make_initial_fields(cbl, 1, alias).dt == expected);
 }
 
 TEST_CASE("staggered grid sizes and coordinates", "[config]") {

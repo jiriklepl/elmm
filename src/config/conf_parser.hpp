@@ -110,7 +110,7 @@ class NamelistReader {
   void read(const std::string& key, const F& f) {
     if (const std::string* v = read(key)) f(*v);
   }
-  // The keys that were neither read nor ignored, in alphabetical order.
+  // The keys that were not read, in alphabetical order.
   [[nodiscard]] std::vector<std::string> unread() const;
 
  private:

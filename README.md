@@ -154,8 +154,10 @@ src/
                               immersed-boundary stencils and wall-model points (obstacles.cpp)
   io/                         byte-compatible legacy-VTK writer, ELMM output files, profile files
   solver/effective_config.*   the effective configuration: command-line overrides and the values ELMM
-                              derives (time-step bounds, wall-model mode, SGS constants, scalar sides,
-                              ground fluxes, ring capacities), worked out once on the host
+                              derives (time-step bounds, wall-model mode, the obstacle set-up and its
+                              dependency levels, SGS constants, scalar sides, area sources, ground
+                              fluxes, output switches and schedule, ring capacities), worked out once
+                              on the host
   solver/output_pipeline.*    the output pipeline: accumulation buffers, the rings the device fills during a
                               batch (time series, scalar sums, frames, instantaneous profiles), draining
                               them, and the files; one end-of-step sequence for the initial state and steps
@@ -304,7 +306,7 @@ records and NaN, and their values are informational. Frames and profiles are not
 part of its verdict. `make_case.py` copies a case into a new directory and changes
 only the values it is asked to.
 
-1. **Initial conditions, single precision.** The STG/RNG port reproduces ELMM's
+1. **Initial conditions, single precision.** The port of the turbulence generator and its RNG reproduces ELMM's
    random initial field exactly: the normal deviates are bit-identical, and a test
    checks this. After the initial projection (FFTW vs VkFFT) all fields agree to
    ~1e-6 relative, and so does the wall friction velocity.
@@ -407,7 +409,7 @@ only the values it is asked to.
    - bit-identical fields with and without CUDA graphs over two steps of each family of
      step modes (plain; scalars with the filter; inlet with side walls; obstacles with
      inlet and scalars), with a divergence-free projected velocity, and with different
-     batch lengths; the stop at the end time; a run of zero steps; the kernel profile
+     batch lengths; the stop at the end time; a run of zero steps; the kernel timings (`--profile`)
      of the case with the most kernel groups;
    - one GPU run per stop status (end time, diverged run, step cap, clock time limit);
    - configurations that must be rejected, each with its message (unknown fields,
@@ -528,7 +530,8 @@ anything else. Numbers that ELMM converts but that have no effect here (such as
   mass sources and the wall model on the solid surfaces (smooth: ELMM ignores
   roughness given there), also with temperature, moisture and passive scalars. Not
   together with profiles or the explicit filter, and not touching the inlet or
-  outflow plane.
+  outflow plane. The viscosity stencils of the solid cells may depend on each other in
+  at most 8 levels (quirk 19).
 - **Numerics:**
   - advection `advection_method` 0 (none), 2 (CD2, skew-symmetric), 4 (`CD4div`),
     5 (CD2 divergence form), 6 (CD2 advective form);
@@ -611,7 +614,7 @@ reference, and are worth reporting upstream.
    (`initial.f90`, `get_les`). `wall_model(type=default)` therefore enables the
    explicit filter (`filtertype=1`, which also doubles the sigma filter width), while
    the wall model is enabled anyway by default.
-2. **STG flux correction:** `turbinlet.f90` *adds* `(sum(Uin) - compat)/N`
+2. **Flux correction of the turbulence generator:** `turbinlet.f90` *adds* `(sum(Uin) - compat)/N`
    (`call add(g%Uin, p)`), which doubles the deviation of the inlet flux instead of
    removing it. This affects the initial field and every step of a turbulent inlet.
 3. **Initial time step of the turbulence generator:** `InitialConditions` receives
@@ -619,8 +622,9 @@ reference, and are worth reporting upstream.
    generator. This aliasing is non-conforming Fortran. With gfortran
    `dt = min(dt, time_stepping%dt)` then reads the storage before the new `dt` is
    written to it, so the generator uses the smaller of `hypot(dx,dy)/U_scale` and the
-   "initial dummy value" `min(dx,dy,dz)/|Uinlet|` (with `Uinlet = -1` when none is given;
-   else from `U_min`, else `dx`). This is our default (`--stg-dt aliased`). The value
+   "initial dummy value" `min(dx,dy,dz)/|Uinlet|`. The module's `Uinlet` is -1 without an
+   `ic()`, and with the generator unless given there; an `ic()` without `Uinlet` sets it
+   to 0, and then the dummy value comes from `U_min`, else it is `dx`. This is our default (`--stg-dt aliased`). The value
    `time_stepping%dt` holds afterwards is also the step length the outputs at the start
    time see: it weighs the initial state into time averages whose window began before
    the start time, and the turbulent inlet's first generator step uses it. With
@@ -674,7 +678,8 @@ reference, and are worth reporting upstream.
     y walls, whose wall stress is zero.
 19. **Solid-cell viscosity:** the interpolated viscosities of solid cells next to the
     fluid are updated in place, one after another, and a few stencils read other such
-    cells. elmm-gpu reproduces the order with dependency levels.
+    cells. elmm-gpu reproduces the order with dependency levels (at most 8; more are
+    rejected at start-up).
 20. **CD4 advection next to obstacles** switches to a 2nd-order form at fluid points
     next to a solid and is zero at solid points (not a quirk, but easy to miss).
 21. **`sigma_stability`:** the stability correction is dead code (it tests whether a

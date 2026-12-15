@@ -925,7 +925,7 @@ Config Config::load(const std::string& dir) {
     for (int s = West; s <= North; ++s)
       if (sc->btype[s] < 0 || sc->btype[s] > int(BcType::ConstFlux))
         unsupported(std::string(what) + " boundary type " + std::to_string(sc->btype[s]) + " in x or y");
-    // CommonBase updates the northern constant-flux ghost cell from its own old value
+    // CommonBase updates the northern constant-flux ghost cell from its own old value (README quirk 13)
     if (sc->btype[North] == int(BcType::ConstFlux))
       unsupported(std::string(what) +
                   " constant-flux condition on the northern side (ELMM's ghost-cell update "

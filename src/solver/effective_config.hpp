@@ -23,13 +23,15 @@ struct RunOptions {
   std::string output_dir = "output/";
   int batch = 64;              // time steps per host synchronisation
   int rng_threads = 1;         // emulate ELMM's random streams of OMP_NUM_THREADS threads
-  bool stg_dt_aliased = true;  // the model of the initial generator's time step (README quirk 3)
+  // the model of the initial generator's time step and of the time step InitialConditions
+  // leaves (README quirk 3)
+  bool stg_dt_aliased = true;
   long max_steps = -1;         // override time_stepping%max_number_of_time_steps
   double end_time = -1;        // override time_stepping%end_time
   bool use_graphs = true;      // capture whole time steps as CUDA graphs
   bool quiet = false;          // suppress per-step console lines
   bool write_outputs = true;
-  bool profile = false;  // time each kernel of every step on the device (slower; see StepProfiler)
+  bool profile = false;  // time the kernel groups of a sampled step on the device (slower; see StepProfiler)
 };
 
 // Surface fluxes of the bottom wall points (GroundTFlux, GroundMFlux).
@@ -51,9 +53,10 @@ struct EffectiveConfig {
   double obstacle_seconds = 0;
   // The scalar immersed-boundary points (obstacles.scalfl) in dependency levels: ELMM updates
   // their viscosity in list order, in place, so a point that reads another one after its
-  // update runs in a later level. A level per point; at most kMaxScalarIbLevels levels.
+  // update runs in a later level (README quirk 19). A level per point; at most
+  // kMaxScalarIbLevels levels.
   std::vector<int> scalar_ib_level;
-  int scalar_ib_levels = 0;
+  int n_scalar_ib_levels = 0;
 
   // Physics constants (no device pointers: the solver sets those) and the imposed pressure
   // gradient, whose input profiles the solver uploads.

@@ -103,6 +103,19 @@ TEST_CASE("step clock: the averaging weight clips the step to the window", "[clo
   CHECK(step_clock::averaging_weight(5.0, 4.0, 2, 4) == Approx(1));  // longer than the window
 }
 
+TEST_CASE("step clock: the profile windows also take a step that ends on their start", "[clock]") {
+  // TimeAveragedProfiles_TimeStep: [t - dt, t] clipped to the window [start, end]
+  real w = -1;
+  CHECK_FALSE(step_clock::profile_window_weight(real(1.5), real(0.5), 2, 4, w));  // before
+  CHECK(step_clock::profile_window_weight(real(2), real(0.5), 2, 4, w));  // ends on its start
+  CHECK(w == 0);
+  CHECK(step_clock::profile_window_weight(real(3), real(0.5), 2, 4, w));
+  CHECK(w == Approx(0.25));
+  CHECK(step_clock::profile_window_weight(real(4.5), real(0.5), 2, 4, w));  // starts on its end
+  CHECK(w == 0);
+  CHECK_FALSE(step_clock::profile_window_weight(real(4.75), real(0.5), 2, 4, w));  // after
+}
+
 TEST_CASE("step clock: frames", "[clock]") {
   SECTION("a frame time every 0.5, saved at the first step end at or after it") {
     StepState s = running(0, 10);

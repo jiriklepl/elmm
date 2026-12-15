@@ -81,7 +81,7 @@ TEST_CASE("a field reader rejects the fields it neither read nor ignored", "[par
   }
 }
 
-TEST_CASE("a namelist reader lists the keys it neither read nor ignored", "[parser]") {
+TEST_CASE("a namelist reader lists the keys it did not read", "[parser]") {
   NamelistReader nml({{"store%u", "1"}, {"store%v", "0"}, {"display%ustar", "1"}, {"store%w", "2"}});
   CHECK(*nml.read("store%u") == "1");
   CHECK(nml.read("store%absent") == nullptr);

@@ -95,19 +95,20 @@ class Simulation {
 
   // ---- scalars: temperature, moisture (when enabled), then the passive scalars ----
   // kind: 0 temperature, 1 moisture, 2 + l passive scalar l (0-based)
-  int n_scalars_ = 0;
-  std::vector<int> scalar_kind_;
+  [[nodiscard]] int n_scalars() const { return int(e_.scalar_kind.size()); }
   std::vector<DeviceBuffer<real>> sc_[2];     // ping-pong per scalar
   std::vector<DeviceBuffer<real>> sc_tend_;   // tendency kept between stages
   std::vector<DeviceBuffer<real>> area_src_;  // area-source tendencies per scalar (or unallocated)
   DeviceBuffer<real> tdiff_;          // turbulent diffusivity
   ScalarFields sf_{};                 // sides, diffusivity; field pointers set per stage
-  DeviceBuffer<real> pr_grad_prof_[2];  // pressure-gradient profiles in x and y (per level)
+  DeviceBuffer<real> pr_grad_prof_[2];  // input profiles of the pressure gradient in x and y (per level)
 
   // ---- obstacles (immersed boundaries) and general wall-model points ----
-  bool general_walls_ = false;  // EffectiveConfig::general_walls
   ObstacleDev ob_{};
-  std::vector<int> utype_[3];  // velocity point types (initial conditions)
+  // the point types of velocity component c (obstacles), empty without general walls
+  [[nodiscard]] const std::vector<int>& utype(int c) const {
+    return c == 0 ? e_.obstacles.Utype : (c == 1 ? e_.obstacles.Vtype : e_.obstacles.Wtype);
+  }
   DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;
   DeviceBuffer<real> ob_ib_val_;
   // ---- turbulent inlet (west) with an outflow (east) ----
@@ -126,8 +127,6 @@ class Simulation {
   int n_solids_ = 0;
   DeviceBuffer<WallRec> ob_wall_rec_;
   void setup_obstacles();
-
-  bool profiles_ = false;  // vertical profiles: the initial conditions update the scalar wall points
 
   // ---- device step state ----
   DeviceBuffer<StepState> st_;
