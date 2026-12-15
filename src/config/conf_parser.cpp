@@ -130,19 +130,40 @@ bool GetFile::next_logical() { return parse_logical(next_token()); }
 // ---------------------------------------------------------------------------
 const TreeField* TreeObject::find(const std::string& field) const {
   const TreeField* last = nullptr;
-  for (const auto& f : fields) {
-    if (f.name != field) continue;
-    f.looked_up = true;
-    last = &f;
+  for (const auto& f : fields)
+    if (f.name == field) last = &f;
+  return last;
+}
+
+const TreeField* FieldReader::read(const std::string& name) {
+  const TreeField* last = nullptr;
+  for (std::size_t i = 0; i < o_.fields.size(); ++i) {
+    if (o_.fields[i].name != name) continue;
+    read_[i] = true;
+    last = &o_.fields[i];
   }
   return last;
 }
 
-void TreeObject::reject_unread_fields(const std::string& file) const {
-  // ELMM skips fields it does not know, so a misspelt name would silently keep its default
-  for (const auto& f : fields)
-    if (!f.looked_up)
-      throw std::runtime_error("unknown or unsupported field '" + f.name + "' in " + name + "() in " + file);
+void FieldReader::reject_unread(const std::string& file) const {
+  for (std::size_t i = 0; i < o_.fields.size(); ++i)
+    if (!read_[i])
+      throw std::runtime_error("unknown or unsupported field '" + o_.fields[i].name + "' in " + o_.name + "() in " +
+                               file);
+}
+
+const std::string* NamelistReader::read(const std::string& key) {
+  const auto it = kv_.find(key);
+  if (it == kv_.end()) return nullptr;
+  read_.insert(key);
+  return &it->second;
+}
+
+std::vector<std::string> NamelistReader::unread() const {
+  std::vector<std::string> keys;
+  for (const auto& [k, v] : kv_)
+    if (!read_.contains(k)) keys.push_back(k);
+  return keys;
 }
 
 namespace {

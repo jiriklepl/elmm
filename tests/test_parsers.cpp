@@ -1,6 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <vector>
 
 #include "config/conf_parser.hpp"
@@ -35,6 +38,58 @@ TEST_CASE("tree objects: nesting, arrays, comments", "[parser]") {
   CHECK(objs[2].find("label")->value == "z");
   CHECK(objs[2].find("flags")->nested.front().find("Pr")->value == "1");
   CHECK(objs[2].find("Position") == nullptr);  // field names are case sensitive, as in ELMM
+}
+
+TEST_CASE("a field reader rejects the fields it neither read nor ignored", "[parser]") {
+  using Catch::Matchers::ContainsSubstring;
+  const auto objs = parse_tree_string("obj(a = 1, b = 2, c = 3, a = 4)\nouter(flags = (x = 1, y = 2))");
+  const TreeObject& o = objs[0];
+  SECTION("every field read or ignored") {
+    CHECK_NOTHROW(read_fields(o, "f.conf", [](FieldReader& r) {
+      CHECK(r.read("a")->value == "4");  // of repeated fields the last one counts, as in ELMM
+      r.read("b", [](const TreeField& f) { CHECK(f.value == "2"); });
+      r.ignore("c");
+    }));
+  }
+  SECTION("a presence check does not count as reading") {
+    CHECK_THROWS_WITH(read_fields(o, "f.conf",
+                                  [](FieldReader& r) {
+                                    CHECK(r.has("c"));
+                                    CHECK_FALSE(r.has("d"));
+                                    (void)r.read("a");
+                                    (void)r.read("b");
+                                  }),
+                      "unknown or unsupported field 'c' in obj() in f.conf");
+  }
+  SECTION("reading a field marks every field of its name") {
+    CHECK_THROWS_WITH(read_fields(o, "f.conf", [](FieldReader& r) { (void)r.read("a"); }),
+                      ContainsSubstring("field 'b'"));
+  }
+  SECTION("an absent field is no error") {
+    CHECK_NOTHROW(read_fields(o, "f.conf", [](FieldReader& r) {
+      CHECK(r.read("missing") == nullptr);
+      for (const char* k : {"a", "b", "c"}) r.ignore(k);
+    }));
+  }
+  SECTION("nested objects are read with their own reader") {
+    CHECK_THROWS_WITH(read_fields(objs[1], "f.conf",
+                                  [](FieldReader& r) {
+                                    read_fields(r.read("flags")->nested.front(), "f.conf",
+                                                [](FieldReader& n) { (void)n.read("x"); });
+                                  }),
+                      "unknown or unsupported field 'y' in () in f.conf");
+  }
+}
+
+TEST_CASE("a namelist reader lists the keys it neither read nor ignored", "[parser]") {
+  NamelistReader nml({{"store%u", "1"}, {"store%v", "0"}, {"display%ustar", "1"}, {"store%w", "2"}});
+  CHECK(*nml.read("store%u") == "1");
+  CHECK(nml.read("store%absent") == nullptr);
+  nml.ignore("display%ustar");
+  int w = 0;
+  nml.read("store%w", [&](const std::string& v) { w = int(parse_int(v)); });
+  CHECK(w == 2);
+  CHECK(nml.unread() == std::vector<std::string>{"store%v"});
 }
 
 TEST_CASE("scalar conversions follow Fortran list-directed rules", "[parser]") {

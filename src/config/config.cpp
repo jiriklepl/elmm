@@ -23,6 +23,7 @@ namespace elmm {
 namespace {
 
 using conf::downcase;
+using conf::FieldReader;
 using conf::parse_int;
 using conf::parse_logical;
 using conf::parse_real;
@@ -48,11 +49,6 @@ real working(double v) {
 }
 
 real parse_working(const std::string& s) { return working(parse_real(s)); }
-
-template <class F>
-void with_field(const TreeObject& o, const char* name, const F& f) {
-  if (const auto* fld = o.find(name)) f(*fld);
-}
 
 std::array<real, 3> read_vec3(const std::string& v) {
   auto items = split_list(v);
@@ -91,59 +87,60 @@ BcType bc_type_from(const std::string& s0) {
 
 void read_stg(const TreeObject& o, StgConfig& g, int side, const std::string& file) {
   g.enabled = true;
-  std::string profile = "constant";
-  with_field(o, "profile", [&](auto& f) { profile = f.value; });
-  // ELMM compares case-sensitively; anything unknown falls back to constant.
-  if (profile == "log" || profile == "logarithmic") g.profile = 2;
-  else if (profile == "pow" || profile == "power" || profile == "power law" || profile == "power_law") g.profile = 3;
-  else if (profile == "file" || profile == "from file" || profile == "from_file") g.profile = 4;
-  else g.profile = 1;
-  with_field(o, "method", [&](auto& f) {
-    const auto m = downcase(f.value);
-    if (m != "xc" && m != "xiecastro" && m != "default") unsupported("stg method '" + f.value + "'");
-  });
-  with_field(o, "u_star", [&](auto& f) { g.u_star = parse_working(f.value); });
-  with_field(o, "stress_gradeint", [&](auto& f) { g.stress_gradient = parse_working(f.value); });
-  with_field(o, "u_ref", [&](auto& f) { g.U_ref = parse_working(f.value); });
-  with_field(o, "z_ref", [&](auto& f) { g.z_ref = parse_working(f.value); });
-  with_field(o, "z0", [&](auto& f) { g.z0 = parse_working(f.value); });
-  with_field(o, "exponent", [&](auto& f) { g.power_exponent = parse_working(f.value); });
-  with_field(o, "T_Lag", [&](auto& f) { g.T_lag = parse_working(f.value); });
-  with_field(o, "L_y", [&](auto& f) { g.L_y = parse_working(f.value); });
-  with_field(o, "L_z", [&](auto& f) { g.L_z = parse_working(f.value); });
-  std::array<real, 6> stress{0, 0, 0, 0, 0, 0};
-  with_field(o, "stress", [&](auto& f) {
-    auto items = split_list(f.value);
-    for (std::size_t i = 0; i < items.size() && i < 6; ++i) stress[i] = parse_working(items[i]);
-  });
-  real uu = 0, vv = 0, ww = 0, uv = 0, uw = 0, vw = 0;
-  with_field(o, "uu", [&](auto& f) { uu = parse_working(f.value); });
-  with_field(o, "vv", [&](auto& f) { vv = parse_working(f.value); });
-  with_field(o, "ww", [&](auto& f) { ww = parse_working(f.value); });
-  with_field(o, "uv", [&](auto& f) { uv = parse_working(f.value); });
-  with_field(o, "uw", [&](auto& f) { uw = parse_working(f.value); });
-  with_field(o, "vw", [&](auto& f) { vw = parse_working(f.value); });
-  if (uu > 0 && vv > 0 && ww > 0) g.stress = {uu, vv, ww, uv, uw, vw};
-  else if (stress[0] > 0 && stress[1] > 0 && stress[2] > 0) g.stress = stress;
-  else if (g.profile != 4) throw std::runtime_error("stg: Reynolds stress must be given (stress=[...] or uu,vv,ww)");
+  conf::read_fields(o, file, [&](FieldReader& r) {
+    std::string profile = "constant";
+    r.read("profile", [&](auto& f) { profile = f.value; });
+    // ELMM compares case-sensitively; anything unknown falls back to constant.
+    if (profile == "log" || profile == "logarithmic") g.profile = 2;
+    else if (profile == "pow" || profile == "power" || profile == "power law" || profile == "power_law") g.profile = 3;
+    else if (profile == "file" || profile == "from file" || profile == "from_file") g.profile = 4;
+    else g.profile = 1;
+    r.read("method", [&](auto& f) {
+      const auto m = downcase(f.value);
+      if (m != "xc" && m != "xiecastro" && m != "default") unsupported("stg method '" + f.value + "'");
+    });
+    r.read("u_star", [&](auto& f) { g.u_star = parse_working(f.value); });
+    r.read("stress_gradeint", [&](auto& f) { g.stress_gradient = parse_working(f.value); });
+    r.read("u_ref", [&](auto& f) { g.U_ref = parse_working(f.value); });
+    r.read("z_ref", [&](auto& f) { g.z_ref = parse_working(f.value); });
+    r.read("z0", [&](auto& f) { g.z0 = parse_working(f.value); });
+    r.read("exponent", [&](auto& f) { g.power_exponent = parse_working(f.value); });
+    r.read("T_Lag", [&](auto& f) { g.T_lag = parse_working(f.value); });
+    r.read("L_y", [&](auto& f) { g.L_y = parse_working(f.value); });
+    r.read("L_z", [&](auto& f) { g.L_z = parse_working(f.value); });
+    std::array<real, 6> stress{0, 0, 0, 0, 0, 0};
+    r.read("stress", [&](auto& f) {
+      auto items = split_list(f.value);
+      for (std::size_t i = 0; i < items.size() && i < 6; ++i) stress[i] = parse_working(items[i]);
+    });
+    real uu = 0, vv = 0, ww = 0, uv = 0, uw = 0, vw = 0;
+    r.read("uu", [&](auto& f) { uu = parse_working(f.value); });
+    r.read("vv", [&](auto& f) { vv = parse_working(f.value); });
+    r.read("ww", [&](auto& f) { ww = parse_working(f.value); });
+    r.read("uv", [&](auto& f) { uv = parse_working(f.value); });
+    r.read("uw", [&](auto& f) { uw = parse_working(f.value); });
+    r.read("vw", [&](auto& f) { vw = parse_working(f.value); });
+    if (uu > 0 && vv > 0 && ww > 0) g.stress = {uu, vv, ww, uv, uw, vw};
+    else if (stress[0] > 0 && stress[1] > 0 && stress[2] > 0) g.stress = stress;
+    else if (g.profile != 4) throw std::runtime_error("stg: Reynolds stress must be given (stress=[...] or uu,vv,ww)");
 
-  std::array<real, 3> u_vec{0, 0, 0};
-  with_field(o, "Uinlet", [&](auto& f) { u_vec = read_vec3(f.value); });
-  const real un = std::sqrt(u_vec[0] * u_vec[0] + u_vec[1] * u_vec[1] + u_vec[2] * u_vec[2]);
-  if (un > 0) {
-    g.Uinlet_vec = u_vec;
-    g.Uinlet = un;
-    if (side <= 0)
-      side = std::abs(u_vec[0]) >= std::abs(u_vec[1]) ? (u_vec[0] >= 0 ? West + 1 : East + 1)
-                                                      : (u_vec[1] >= 0 ? South + 1 : North + 1);
-  }
-  // side uses ELMM numbering 1..6 here (0 = unknown -> +x)
-  g.direction = (side == 3 || side == 4) ? 2 : 1;
-  // read by ELMM without effect here: stress_type is unused, the inlet plane belongs to the
-  // xcdf method and the profile files to profile=file (both rejected)
-  for (const char* k : {"stress_type", "inlet_plane_i", "inlet_plane_x", "mean_profile", "turbulence_profile"})
-    (void)o.find(k);
-  o.reject_unread_fields(file);
+    std::array<real, 3> u_vec{0, 0, 0};
+    r.read("Uinlet", [&](auto& f) { u_vec = read_vec3(f.value); });
+    const real un = std::sqrt(u_vec[0] * u_vec[0] + u_vec[1] * u_vec[1] + u_vec[2] * u_vec[2]);
+    if (un > 0) {
+      g.Uinlet_vec = u_vec;
+      g.Uinlet = un;
+      if (side <= 0)
+        side = std::abs(u_vec[0]) >= std::abs(u_vec[1]) ? (u_vec[0] >= 0 ? West + 1 : East + 1)
+                                                        : (u_vec[1] >= 0 ? South + 1 : North + 1);
+    }
+    // side uses ELMM numbering 1..6 here (0 = unknown -> +x)
+    g.direction = (side == 3 || side == 4) ? 2 : 1;
+    // read by ELMM without effect here: stress_type is unused, the inlet plane belongs to the
+    // xcdf method and the profile files to profile=file (both rejected)
+    for (const char* k : {"stress_type", "inlet_plane_i", "inlet_plane_x", "mean_profile", "turbulence_profile"})
+      r.ignore(k);
+  });
   if (g.T_lag <= 0) throw std::runtime_error("stg: T_Lag must be positive");
   if (g.L_y <= 0 || g.L_z <= 0) throw std::runtime_error("stg: L_y and L_z must be positive");
 }
@@ -151,62 +148,63 @@ void read_stg(const TreeObject& o, StgConfig& g, int side, const std::string& fi
 void read_boundconds(Config& c, const std::string& file) {
   for (auto& b : c.btype) b = BcType::None;
   for (const TreeObject& o : conf::parse_tree_file(file)) {
-    const std::string name = downcase(o.name);
-    if (name == "bc") {
-      std::vector<int> sides;
-      with_field(o, "side", [&](auto& f) { sides.push_back(side_index(f.value)); });
-      with_field(o, "sides", [&](auto& f) {
-        for (const auto& s : split_list(f.value)) sides.push_back(side_index(s));
-      });
-      if (sides.empty()) throw std::runtime_error("bc() without side(s) in " + file);
-      BcType t = BcType::None;
-      with_field(o, "type", [&](auto& f) { t = bc_type_from(f.value); });
-      real z0 = 0;
-      with_field(o, "z0", [&](auto& f) { z0 = parse_working(f.value); });
-      for (const int s : sides) {
-        c.btype[s] = t;
-        if (z0 > 0) c.z0_side[s] = z0;
-      }
-      if (const auto* stg = o.find("stg"); stg && stg->is_object() && t == BcType::TurbulentInlet) {
-        if (sides.size() > 1)
-          throw std::runtime_error("multiple sides selected for the turbulent inlet boundary condition in " + file);
-        read_stg(stg->nested.front(), c.stg, sides[0] + 1, file);  // get_stg_properties
-      }
-      if (o.find("u")) unsupported("bc(u=...)");
-    } else if (name == "ic") {
-      std::array<real, 3> u_conf{0, 0, 0};
-      with_field(o, "Uinlet", [&](auto& f) { u_conf = read_vec3(f.value); });
-      const real un = std::sqrt(u_conf[0] * u_conf[0] + u_conf[1] * u_conf[1] + u_conf[2] * u_conf[2]);
-      if (const auto* stg = o.find("stg"); stg && stg->is_object()) {
-        int side = 0;  // a side with the turbulent inlet condition, if there is one
-        for (int s = West; s <= North; ++s)
-          if (side == 0 && c.btype[s] == BcType::TurbulentInlet) side = s + 1;
-        if (side == 0 && un > 0) {
-          c.stg.Uinlet_vec = u_conf;
-          c.stg.Uinlet = un;
-          side = std::abs(u_conf[0]) >= std::abs(u_conf[1]) ? 1 : 3;
+    conf::read_fields(o, file, [&](FieldReader& r) {
+      const std::string name = downcase(o.name);
+      if (name == "bc") {
+        std::vector<int> sides;
+        r.read("side", [&](auto& f) { sides.push_back(side_index(f.value)); });
+        r.read("sides", [&](auto& f) {
+          for (const auto& s : split_list(f.value)) sides.push_back(side_index(s));
+        });
+        if (sides.empty()) throw std::runtime_error("bc() without side(s) in " + file);
+        BcType t = BcType::None;
+        r.read("type", [&](auto& f) { t = bc_type_from(f.value); });
+        real z0 = 0;
+        r.read("z0", [&](auto& f) { z0 = parse_working(f.value); });
+        for (const int s : sides) {
+          c.btype[s] = t;
+          if (z0 > 0) c.z0_side[s] = z0;
         }
-        read_stg(stg->nested.front(), c.stg, side, file);
-        c.inlet_type = InletType::Turbulent;
-        (void)o.find("inlet_type");  // get_ic: ignored with stg=(...)
+        if (const auto* stg = r.read("stg"); stg && stg->is_object() && t == BcType::TurbulentInlet) {
+          if (sides.size() > 1)
+            throw std::runtime_error("multiple sides selected for the turbulent inlet boundary condition in " + file);
+          read_stg(stg->nested.front(), c.stg, sides[0] + 1, file);  // get_stg_properties
+        }
+        if (r.read("u")) unsupported("bc(u=...)");
+      } else if (name == "ic") {
+        std::array<real, 3> u_conf{0, 0, 0};
+        r.read("Uinlet", [&](auto& f) { u_conf = read_vec3(f.value); });
+        const real un = std::sqrt(u_conf[0] * u_conf[0] + u_conf[1] * u_conf[1] + u_conf[2] * u_conf[2]);
+        if (const auto* stg = r.read("stg"); stg && stg->is_object()) {
+          int side = 0;  // a side with the turbulent inlet condition, if there is one
+          for (int s = West; s <= North; ++s)
+            if (side == 0 && c.btype[s] == BcType::TurbulentInlet) side = s + 1;
+          if (side == 0 && un > 0) {
+            c.stg.Uinlet_vec = u_conf;
+            c.stg.Uinlet = un;
+            side = std::abs(u_conf[0]) >= std::abs(u_conf[1]) ? 1 : 3;
+          }
+          read_stg(stg->nested.front(), c.stg, side, file);
+          c.inlet_type = InletType::Turbulent;
+          r.ignore("inlet_type");  // get_ic: ignored with stg=(...)
+        } else {
+          // get_ic: only the magnitude of Uinlet is used by the non-turbulent profiles
+          std::string type;
+          r.read("inlet_type", [&](auto& f) { type = downcase(f.value); });
+          if (type.empty() || type == "constant") c.inlet_type = InletType::Constant;
+          else if (type == "zero") c.inlet_type = InletType::Zero;
+          else if (type == "shear") c.inlet_type = InletType::Shear;
+          else if (type == "parabolic") c.inlet_type = InletType::Parabolic;
+          else if (type == "geostrophic") c.inlet_type = InletType::Geostrophic;
+          else if (type == "turbulent") unsupported("ic(inlet_type=turbulent) without stg=(...)");
+          else if (type == "from_file") unsupported("ic(inlet_type=from_file)");
+          else throw std::runtime_error(std::string("unknown inlet_type '").append(type).append("' in ").append(file));
+          if (c.Uinlet < 0) c.Uinlet = un;
+        }
       } else {
-        // get_ic: only the magnitude of Uinlet is used by the non-turbulent profiles
-        std::string type;
-        with_field(o, "inlet_type", [&](auto& f) { type = downcase(f.value); });
-        if (type.empty() || type == "constant") c.inlet_type = InletType::Constant;
-        else if (type == "zero") c.inlet_type = InletType::Zero;
-        else if (type == "shear") c.inlet_type = InletType::Shear;
-        else if (type == "parabolic") c.inlet_type = InletType::Parabolic;
-        else if (type == "geostrophic") c.inlet_type = InletType::Geostrophic;
-        else if (type == "turbulent") unsupported("ic(inlet_type=turbulent) without stg=(...)");
-        else if (type == "from_file") unsupported("ic(inlet_type=from_file)");
-        else throw std::runtime_error(std::string("unknown inlet_type '").append(type).append("' in ").append(file));
-        if (c.Uinlet < 0) c.Uinlet = un;
+        unsupported("object '" + o.name + "' in boundconds.conf");
       }
-    } else {
-      unsupported("object '" + o.name + "' in boundconds.conf");
-    }
-    o.reject_unread_fields(file);
+    });
   }
   for (int s = 0; s < 6; ++s)
     if (c.btype[s] == BcType::None) throw std::runtime_error("boundary condition missing for a side in " + file);
@@ -223,41 +221,42 @@ void read_les(Config& c, const std::string& file) {
         "use subgrid_model(type=none) for a laminar run)");
   {
     for (const TreeObject& o : conf::parse_tree_file(file)) {
-      const std::string name = downcase(o.name);
-      if (name == "subgrid_model") {
-        static const char* names[] = {"none", "smagorinsky", "sigma", "vreman", "sigma_stability", "mts", "wale"};
-        with_field(o, "type", [&](auto& f) {
-          const std::string t = downcase(f.value);
-          int model = -1;
-          for (int i = 0; i < 7; ++i)
-            if (t == names[i]) model = i;
-          if (model < 0) throw std::runtime_error("unknown subgrid model '" + f.value + "'");
-          sgs = model;
-        });
-        with_field(o, "model_constant", [&](auto& f) {
-          const real cm = parse_working(f.value);
-          if (cm > 0 && sgs == 2) c.C_sigma = cm;
-          if (cm > 0 && sgs == 1) c.C_smagorinsky = cm;
-          if (cm > 0 && sgs == 3) c.C_vreman = cm;
-          if (cm > 0 && sgs == 5) c.C_mts = cm;
-          if (cm > 0 && sgs == 6) c.C_wale = cm;
-          // sgs == 4: get_les stores it in C_sigma, which sigma_stability does not use (it keeps 1.04)
-        });
-      } else if (name == "filter" || name == "wall_model") {
-        // NOTE: ELMM (initial.f90, get_les) dispatches *both* filter() and
-        // wall_model() objects to get_filter, so wall_model(type=default) enables
-        // the explicit filter and the wall model type keeps its default. We
-        // reproduce this to stay bit-compatible with the reference.
-        with_field(o, "type", [&](auto& f) {
-          const std::string t = downcase(f.value);
-          if (t == "none") filter = 0;
-          else if (t == "default") filter = 1;
-          else throw std::runtime_error("unknown filter/wall model type '" + f.value + "'");
-        });
-      } else {
-        throw std::runtime_error("unknown object '" + o.name + "' in " + file);
-      }
-      o.reject_unread_fields(file);
+      conf::read_fields(o, file, [&](FieldReader& r) {
+        const std::string name = downcase(o.name);
+        if (name == "subgrid_model") {
+          static const char* names[] = {"none", "smagorinsky", "sigma", "vreman", "sigma_stability", "mts", "wale"};
+          r.read("type", [&](auto& f) {
+            const std::string t = downcase(f.value);
+            int model = -1;
+            for (int i = 0; i < 7; ++i)
+              if (t == names[i]) model = i;
+            if (model < 0) throw std::runtime_error("unknown subgrid model '" + f.value + "'");
+            sgs = model;
+          });
+          r.read("model_constant", [&](auto& f) {
+            const real cm = parse_working(f.value);
+            if (cm > 0 && sgs == 2) c.C_sigma = cm;
+            if (cm > 0 && sgs == 1) c.C_smagorinsky = cm;
+            if (cm > 0 && sgs == 3) c.C_vreman = cm;
+            if (cm > 0 && sgs == 5) c.C_mts = cm;
+            if (cm > 0 && sgs == 6) c.C_wale = cm;
+            // sgs == 4: get_les stores it in C_sigma, which sigma_stability does not use (it keeps 1.04)
+          });
+        } else if (name == "filter" || name == "wall_model") {
+          // NOTE: ELMM (initial.f90, get_les) dispatches *both* filter() and
+          // wall_model() objects to get_filter, so wall_model(type=default) enables
+          // the explicit filter and the wall model type keeps its default. We
+          // reproduce this to stay bit-compatible with the reference.
+          r.read("type", [&](auto& f) {
+            const std::string t = downcase(f.value);
+            if (t == "none") filter = 0;
+            else if (t == "default") filter = 1;
+            else throw std::runtime_error("unknown filter/wall model type '" + f.value + "'");
+          });
+        } else {
+          throw std::runtime_error("unknown object '" + o.name + "' in " + file);
+        }
+      });
     }
   }
   if (sgs == -1) sgs = 0;
@@ -291,25 +290,26 @@ void read_time_stepping(Config& c, const std::string& file) {
   bool constant = false;
   for (const TreeObject& o : conf::parse_tree_file(file)) {
     if (o.name != "time_stepping") continue;
-    with_field(o, "max_number_of_time_steps", [&](auto& f) { t.max_steps = parse_int(f.value); });
-    with_field(o, "variable_time_steps", [&](auto& f) { t.variable = parse_logical(f.value); });
-    with_field(o, "constant_time_steps", [&](auto& f) { constant = parse_logical(f.value); });
-    with_field(o, "dt", [&](auto& f) { t.dt_constant = parse_working(f.value); });
-    with_field(o, "dt_max", [&](auto& f) { t.dt_max = parse_working(f.value); });
-    with_field(o, "dt_min", [&](auto& f) { t.dt_min = parse_working(f.value); });
-    with_field(o, "CFL", [&](auto& f) { t.CFL = parse_working(f.value); });
-    with_field(o, "CFL_max", [&](auto& f) { t.CFL_max = parse_working(f.value); });
-    with_field(o, "start_time", [&](auto& f) { t.start_time = parse_real(f.value); });
-    with_field(o, "end_time", [&](auto& f) { t.end_time = parse_real(f.value); });
-    with_field(o, "U_scaling", [&](auto& f) { t.U_scaling = read_vec3(f.value); });
-    with_field(o, "U_max", [&](auto& f) { t.U_max = read_vec3(f.value); });
-    with_field(o, "U_min", [&](auto& f) { t.U_min = read_vec3(f.value); });
-    with_field(o, "clock_time_limit", [&](auto& f) { t.clock_time_limit = parse_clock_time(f.value); });
-    with_field(o, "check_period", [&](auto& f) { t.check_period = parse_int(f.value); });
-    // ELMM sets both itself for constant time steps (not supported) and does not use them with variable ones
-    for (const char* k : {"enable_U_scaling", "enable_CFL_check"})
-      with_field(o, k, [](auto& f) { (void)parse_logical(f.value); });
-    o.reject_unread_fields(file);
+    conf::read_fields(o, file, [&](FieldReader& r) {
+      r.read("max_number_of_time_steps", [&](auto& f) { t.max_steps = parse_int(f.value); });
+      r.read("variable_time_steps", [&](auto& f) { t.variable = parse_logical(f.value); });
+      r.read("constant_time_steps", [&](auto& f) { constant = parse_logical(f.value); });
+      r.read("dt", [&](auto& f) { t.dt_constant = parse_working(f.value); });
+      r.read("dt_max", [&](auto& f) { t.dt_max = parse_working(f.value); });
+      r.read("dt_min", [&](auto& f) { t.dt_min = parse_working(f.value); });
+      r.read("CFL", [&](auto& f) { t.CFL = parse_working(f.value); });
+      r.read("CFL_max", [&](auto& f) { t.CFL_max = parse_working(f.value); });
+      r.read("start_time", [&](auto& f) { t.start_time = parse_real(f.value); });
+      r.read("end_time", [&](auto& f) { t.end_time = parse_real(f.value); });
+      r.read("U_scaling", [&](auto& f) { t.U_scaling = read_vec3(f.value); });
+      r.read("U_max", [&](auto& f) { t.U_max = read_vec3(f.value); });
+      r.read("U_min", [&](auto& f) { t.U_min = read_vec3(f.value); });
+      r.read("clock_time_limit", [&](auto& f) { t.clock_time_limit = parse_clock_time(f.value); });
+      r.read("check_period", [&](auto& f) { t.check_period = parse_int(f.value); });
+      // ELMM sets both itself for constant time steps (not supported) and does not use them with variable ones
+      for (const char* k : {"enable_U_scaling", "enable_CFL_check"})
+        r.read(k, [](auto& f) { (void)parse_logical(f.value); });
+    });
   }
   if (t.check_period < 1) throw std::runtime_error("time_stepping: check_period must be positive");
   // derived quantities: initial.f90 get_time_stepping/init
@@ -363,34 +363,35 @@ void read_frames(Config& c, const std::string& file) {
     double interval = 0;
     std::string direction;
     int dimension = 0;
-    with_field(o, "label", [&](auto& f) { d.label = f.value; });
-    with_field(o, "direction", [&](auto& f) { direction = f.value; });
-    with_field(o, "dimension", [&](auto& f) { dimension = int(parse_int(f.value)); });
-    with_field(o, "position", [&](auto& f) { d.position = parse_working(f.value); });
-    with_field(o, "start", [&](auto& f) { d.start = parse_real(f.value); });
-    with_field(o, "end", [&](auto& f) { d.end = parse_real(f.value); });
-    with_field(o, "n", [&](auto& f) { d.nframes = parse_int(f.value); });
-    with_field(o, "interval", [&](auto& f) { interval = parse_real(f.value); });
-    if (o.find("bbox")) unsupported("vtk_frame_domain bbox");
-    (void)o.find("distributed");  // parallel I/O only
-    if (const auto* fl = o.find("flags"); fl && fl->is_object()) {
-      const auto& fo = fl->nested.front();
-      with_field(fo, "U", [&](auto& f) { flags.U = int(parse_int(f.value)); });
-      with_field(fo, "Pr", [&](auto& f) { flags.Pr = int(parse_int(f.value)); });
-      with_field(fo, "vorticity", [&](auto& f) { flags.vorticity = int(parse_int(f.value)); });
-      with_field(fo, "lambda2", [&](auto& f) { flags.lambda2 = int(parse_int(f.value)); });
-      with_field(fo, "temperature", [&](auto& f) { flags.temperature = int(parse_int(f.value)); });
-      with_field(fo, "moisture", [&](auto& f) { flags.moisture = int(parse_int(f.value)); });
-      with_field(fo, "scalars", [&](auto& f) { flags.scalars = int(parse_int(f.value)); });
-      with_field(fo, "sumscalars", [&](auto& f) { flags.sumscalars = int(parse_int(f.value)); });
-      (void)fo.find("liquid_water");  // nothing to save without liquid water
-      for (const char* k : {"temperature_flux", "moisture_flux", "scalar_flux"})
-        with_field(fo, k, [&](auto& f) {
-          if (parse_int(f.value) != 0) unsupported(std::string("frame flag ") + k);
+    conf::read_fields(o, file, [&](FieldReader& r) {
+      r.read("label", [&](auto& f) { d.label = f.value; });
+      r.read("direction", [&](auto& f) { direction = f.value; });
+      r.read("dimension", [&](auto& f) { dimension = int(parse_int(f.value)); });
+      r.read("position", [&](auto& f) { d.position = parse_working(f.value); });
+      r.read("start", [&](auto& f) { d.start = parse_real(f.value); });
+      r.read("end", [&](auto& f) { d.end = parse_real(f.value); });
+      r.read("n", [&](auto& f) { d.nframes = parse_int(f.value); });
+      r.read("interval", [&](auto& f) { interval = parse_real(f.value); });
+      if (r.read("bbox")) unsupported("vtk_frame_domain bbox");
+      r.ignore("distributed");  // parallel I/O only
+      if (const auto* fl = r.read("flags"); fl && fl->is_object()) {
+        conf::read_fields(fl->nested.front(), file, [&](FieldReader& fr) {
+          fr.read("U", [&](auto& f) { flags.U = int(parse_int(f.value)); });
+          fr.read("Pr", [&](auto& f) { flags.Pr = int(parse_int(f.value)); });
+          fr.read("vorticity", [&](auto& f) { flags.vorticity = int(parse_int(f.value)); });
+          fr.read("lambda2", [&](auto& f) { flags.lambda2 = int(parse_int(f.value)); });
+          fr.read("temperature", [&](auto& f) { flags.temperature = int(parse_int(f.value)); });
+          fr.read("moisture", [&](auto& f) { flags.moisture = int(parse_int(f.value)); });
+          fr.read("scalars", [&](auto& f) { flags.scalars = int(parse_int(f.value)); });
+          fr.read("sumscalars", [&](auto& f) { flags.sumscalars = int(parse_int(f.value)); });
+          fr.ignore("liquid_water");  // nothing to save without liquid water
+          for (const char* k : {"temperature_flux", "moisture_flux", "scalar_flux"})
+            fr.read(k, [&](auto& f) {
+              if (parse_int(f.value) != 0) unsupported(std::string("frame flag ") + k);
+            });
         });
-      fo.reject_unread_fields(file);
-    }
-    o.reject_unread_fields(file);
+      }
+    });
     if (flags.vorticity || flags.lambda2) unsupported("vorticity/lambda2 frames");
     d.flags = flags;
     if (d.label.empty()) d.label = std::string(1, char('a' + ivtk - 1));
@@ -431,9 +432,9 @@ void read_frames(Config& c, const std::string& file) {
 
 void read_output(Config& c, const std::string& file) {
   if (!conf::file_exists(file)) return;
-  auto kv = conf::parse_namelist_file(file, "output");
+  conf::NamelistReader nml(conf::parse_namelist_file(file, "output"));
   const auto get = [&](const char* key, int& dst) {
-    if (const auto it = kv.find(key); it != kv.end()) dst = int(parse_int(it->second));
+    nml.read(key, [&](const std::string& v) { dst = int(parse_int(v)); });
   };
   get("store%u", c.out.U);
   get("store%v", c.out.V);
@@ -469,48 +470,9 @@ void read_output(Config& c, const std::string& file) {
     get(key, v);
     if (v != 0) unsupported(std::string(key) + " = " + std::to_string(v));
   }
-  for (const auto& [k, v] : kv) {
-    static const char* known[] = {"store%u",
-                                  "store%v",
-                                  "store%w",
-                                  "store%out",
-                                  "store%avg",
-                                  "store%out_u",
-                                  "store%out_pr",
-                                  "store%out_prtype",
-                                  "store%out_viscosity",
-                                  "store%out_divergence",
-                                  "store%avg_u",
-                                  "store%avg_pr",
-                                  "store%avg_prtype",
-                                  "store%avg_uu_prime",
-                                  "store%ustar",
-                                  "store%tstar",
-                                  "store%mstar",
-                                  "store%out_temperature",
-                                  "store%out_moisture",
-                                  "store%avg_temperature",
-                                  "store%avg_moisture",
-                                  "store%scalars",
-                                  "store%scalars_avg",
-                                  "store%scalars_variance",
-                                  "store%avg_flux_scalar",
-                                  "store%scalsum_time",
-                                  "store%scalars_max",
-                                  "store%scalars_intermitency",
-                                  "store%avg_flux_scalar_sgs",
-                                  "store%scaltotsum_time",
-                                  "store%avg_vorticity",
-                                  "store%out_vorticity",
-                                  "store%out_lambda2",
-                                  "store%deposition",
-                                  "store%tke",
-                                  "store%dissip",
-                                  "store%probes_fluxes"};
-    bool ok = false;
-    for (const auto* kn : known) ok |= (k == kn);
+  for (const std::string& k : nml.unread()) {
     // display%... only selects what ELMM prints to the terminal
-    if (!ok && !k.starts_with("display%"))
+    if (!k.starts_with("display%"))
       std::fprintf(stderr, "Warning: output.conf entry '%s' is not supported and ignored.\n", k.c_str());
   }
   // OutputScalarStats writes the variance only into scalars_avg.vtk, which needs the mean
@@ -530,27 +492,27 @@ void read_obstacles(Config& c, const std::string& dir, const std::string& file) 
   const auto objs = conf::parse_tree_file(file);
   if (objs.empty()) throw std::runtime_error("Error, no content in " + file);
   for (const TreeObject& o : objs) {
-    const std::string n = downcase(o.name);
-    if (n == "obstacles_bbox") {
-      // init_bbox: only values that differ from the "unset" sentinels are taken
-      const char* keys[6] = {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"};
-      for (int s = 0; s < 6; ++s)
-        with_field(o, keys[s], [&](auto& f) { c.obstacles_bbox[s] = parse_working(f.value); });
-    } else if (n == "obstacle_file") {
-      ObstacleConfig ob;
-      with_field(o, "file", [&](auto& f) { ob.file = f.value; });
-      if (ob.file.empty()) throw std::runtime_error("Error interpretting obstacle_file fields in " + file);
-      if (ob.file[0] != '/') ob.file = path_in(dir, ob.file);  // ELMM opens it from the case directory
-      if (!conf::file_exists(ob.file))
-        throw std::runtime_error("Error, file " + ob.file +
-                                 " does not exist when interpretting obstacle_file fields in " + file);
-      c.obstacles.push_back(ob);
-    } else if (n == "plane") {
-      unsupported("plane obstacles in obstacles.conf");
-    } else {
-      throw std::runtime_error("Error, unknown object type '" + o.name + "' in file '" + file + "'.");
-    }
-    o.reject_unread_fields(file);
+    conf::read_fields(o, file, [&](FieldReader& r) {
+      const std::string n = downcase(o.name);
+      if (n == "obstacles_bbox") {
+        // init_bbox: only values that differ from the "unset" sentinels are taken
+        const char* keys[6] = {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"};
+        for (int s = 0; s < 6; ++s) r.read(keys[s], [&](auto& f) { c.obstacles_bbox[s] = parse_working(f.value); });
+      } else if (n == "obstacle_file") {
+        ObstacleConfig ob;
+        r.read("file", [&](auto& f) { ob.file = f.value; });
+        if (ob.file.empty()) throw std::runtime_error("Error interpretting obstacle_file fields in " + file);
+        if (ob.file[0] != '/') ob.file = path_in(dir, ob.file);  // ELMM opens it from the case directory
+        if (!conf::file_exists(ob.file))
+          throw std::runtime_error("Error, file " + ob.file +
+                                   " does not exist when interpretting obstacle_file fields in " + file);
+        c.obstacles.push_back(ob);
+      } else if (n == "plane") {
+        unsupported("plane obstacles in obstacles.conf");
+      } else {
+        throw std::runtime_error("Error, unknown object type '" + o.name + "' in file '" + file + "'.");
+      }
+    });
   }
 }
 
@@ -718,12 +680,13 @@ void read_pressure_solution(Config& c, const std::string& file) {
   if (!conf::file_exists(file)) return;
   for (const TreeObject& o : conf::parse_tree_file(file)) {
     if (downcase(o.name) != "pressure_solution") continue;
-    with_field(o, "bottom_pressure", [&](auto& f) { c.bottom_pressure = parse_working(f.value); });
+    FieldReader r(o);
+    r.read("bottom_pressure", [&](auto& f) { c.bottom_pressure = parse_working(f.value); });
     static const char* side_names[6] = {"west", "east", "south", "north", "bottom", "top"};
     for (int s = 0; s < 6; ++s)
-      with_field(o, (std::string("correct_mass_flux_") + side_names[s]).c_str(),
-                 [&](auto& f) { c.correct_mass_flux[std::size_t(s)] = parse_logical(f.value); });
-    with_field(o, "correct_mass_flux", [&](auto& f) {
+      r.read(std::string("correct_mass_flux_") + side_names[s],
+             [&](auto& f) { c.correct_mass_flux[std::size_t(s)] = parse_logical(f.value); });
+    r.read("correct_mass_flux", [&](auto& f) {
       const auto items = split_list(f.value);
       for (std::size_t s = 0; s < items.size() && s < 6; ++s) c.correct_mass_flux[s] = parse_logical(items[s]);
     });
@@ -742,28 +705,29 @@ void read_profiles(Config& c, const std::string& file) {
   auto& p = c.profiles;
   // get_profiles: "end" is a number or the word "end". ELMM reads profiles.conf
   // before time_stepping.conf, so "end" takes the still unset (zero) end time.
-  const auto end_time = [&](const TreeObject& o, real& end) {
-    const auto* f = o.find("end");
-    if (!f) throw std::runtime_error("profiles.conf: " + o.name + "() needs end=");
+  const auto end_time = [&](FieldReader& r, real& end) {
+    const auto* f = r.read("end");
+    if (!f) throw std::runtime_error("profiles.conf: " + r.object().name + "() needs end=");
     end = downcase(f->value) == "end" ? real(0) : parse_working(f->value);
   };
   for (const TreeObject& o : conf::parse_tree_file(file)) {
     const std::string name = downcase(o.name);
-    if (name == "average_profiles") {
-      with_field(o, "start", [&](auto& f) { p.average_start = parse_working(f.value); });
-      end_time(o, p.average_end);
-    } else if (name == "instantaneous_profiles") {
-      with_field(o, "start", [&](auto& f) { p.instant_start = parse_working(f.value); });
-      with_field(o, "interval", [&](auto& f) { p.instant_interval = parse_working(f.value); });
-      end_time(o, p.instant_end);
-    } else if (name == "running_average_profiles") {
-      with_field(o, "start", [&](auto& f) { p.running_start = parse_working(f.value); });
-      with_field(o, "interval", [&](auto& f) { p.running_interval = parse_working(f.value); });
-      end_time(o, p.running_end);
-    } else {
+    if (name != "average_profiles" && name != "instantaneous_profiles" && name != "running_average_profiles")
       continue;  // ELMM only looks the three objects up by name
-    }
-    o.reject_unread_fields(file);
+    conf::read_fields(o, file, [&](FieldReader& r) {
+      if (name == "average_profiles") {
+        r.read("start", [&](auto& f) { p.average_start = parse_working(f.value); });
+        end_time(r, p.average_end);
+      } else if (name == "instantaneous_profiles") {
+        r.read("start", [&](auto& f) { p.instant_start = parse_working(f.value); });
+        r.read("interval", [&](auto& f) { p.instant_interval = parse_working(f.value); });
+        end_time(r, p.instant_end);
+      } else if (name == "running_average_profiles") {
+        r.read("start", [&](auto& f) { p.running_start = parse_working(f.value); });
+        r.read("interval", [&](auto& f) { p.running_interval = parse_working(f.value); });
+        end_time(r, p.running_end);
+      }
+    });
     p.enabled = true;
   }
 }
