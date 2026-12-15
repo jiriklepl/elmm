@@ -129,7 +129,8 @@ and 0 otherwise.
 ```
 src/
   main.cpp                    CLI (cxxopts)
-  config/                     ELMM's 3 config formats -> typed Config (+ validation of the supported subset)
+  config/                     ELMM's 3 config formats -> typed Config (+ validation of the supported subset;
+                              EffectiveConfig::derive checks what needs derived values)
   core/                       precision, CUDA RAII helpers, field Layout + ghost-cell rules, grid geometry
   init/                       bit-exact ports of ELMM's RNG (xoroshiro128+ / ziggurat) and the synthetic
                               turbulence generator; initial velocity, scalar profiles, hydrostatic pressure
@@ -391,8 +392,8 @@ only the values it is asked to.
      and `horseshoe`, and the time step InitialConditions leaves in both `--stg-dt`
      models;
    - the step clock on the host: the step length, the snap to the end time, the order
-     of the stop conditions, the averaging weight (also of the initial state), frames
-     and instantaneous profiles;
+     of the stop conditions, the averaging weight (also of the initial state), frames,
+     the weight of the profile windows and the instantaneous profiles;
    - RNG bit-exactness, and one step of the turbulence generator on the host against
      one on the device;
    - ghost scatter vs gather;
@@ -548,9 +549,9 @@ for a generator with the constant profile. Numbers that ELMM converts but that h
     `geostrophic_wind_profile.conf`; both tables may be given unless both have more
     than one row, which ELMM cannot allocate), Coriolis force. As in ELMM, each axis
     is resolved separately in the order `large_scale.conf`, pressure table, wind
-    table: a one-row table sets both uniform values, a longer one the profile of each
-    axis where it is not zero everywhere, and a profile takes precedence over the
-    uniform value. A table that is present must hold at least one row (ELMM stops on
+    table: a one-row table sets both uniform values, a longer one the input profile of
+    each axis where it is not zero everywhere, and an input profile takes precedence over
+    the uniform value. A table that is present must hold at least one row (ELMM stops on
     an empty one); its rows end at the first line that does not hold three numbers.
 - **Temperature and moisture** (`thermal.conf`, `moisture.conf`, with
   `temp_profile.conf` / `moist_profile.conf`):
@@ -613,7 +614,8 @@ reference, and are worth reporting upstream.
 
 1. **`les.conf`:** `wall_model(...)` objects are handled by `get_filter`
    (`initial.f90`, `get_les`). `wall_model(type=default)` therefore enables the
-   explicit filter (`filtertype=1`, which also doubles the sigma filter width), while
+   explicit filter (`filtertype=1`, which also doubles the filter width of every subgrid
+   model, Vreman's constant and the width in the subgrid TKE, `filter_ratios`), while
    the wall model is enabled anyway by default.
 2. **Flux correction of the turbulence generator:** `turbinlet.f90` *adds* `(sum(Uin) - compat)/N`
    (`call add(g%Uin, p)`), which doubles the deviation of the inlet flux instead of
@@ -725,7 +727,7 @@ Elsewhere elmm-gpu stops with a message where ELMM would go on with NaN: a turbu
 generator whose Reynolds stresses or mean profile are not finite (`u_star` missing with
 the constant profile, `z0` or `z_ref` not positive, a stress tensor that is not positive
 definite). With side walls or obstacles, scalar wall points whose area factor is
-infinite (quirk 23) are reported at start-up. A profile table (`temp_profile.conf`,
+infinite (quirk 23) are reported at start-up. An input profile (`temp_profile.conf`,
 `pressure_gradient_profile.conf`, ...) with two rows at the same height, a jump, gives the
 lower row's value exactly at that height, where ELMM's slope is infinite and its value
 NaN. An area source that contains no cell centre is reported (it releases nothing, as in

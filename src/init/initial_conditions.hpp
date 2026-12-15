@@ -15,8 +15,9 @@ struct InitialFields {
   std::vector<real> T, Q;     // temperature / moisture (empty when disabled); ghosts are filled later
   std::vector<real> Pr;       // initial pressure: hydrostatic with buoyancy, otherwise empty (zero)
   std::vector<real> T_inlet, Q_inlet;  // their undisturbed profiles per level 1..nz (TempIn, MoistIn)
-  // time_stepping%dt as InitialConditions leaves it: the step length the outputs at the start
-  // time see (OutTStep before the time loop weighs the time averages with it)
+  // time_stepping%dt as InitialConditions leaves it (README quirk 3): the step length the
+  // outputs at the start time see (OutTStep before the time loop weighs the time averages with
+  // it), and the turbulent inlet's first generator step
   real dt = 0;
   double top_pressure = 0;    // InitHydrostaticPressure's reference at the top (printed only)
 };

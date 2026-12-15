@@ -929,7 +929,7 @@ Config Config::load(const std::string& dir) {
   }
   if (c.has_scalars() && !(c.Prandtl > 0))
     throw std::runtime_error("thermal.conf: the Prandtl number must be positive");
-  if (c.stg.enabled && c.stg.profile == 4) unsupported("STG profiles read from files");
+  if (c.stg.enabled && c.stg.profile == 4) unsupported("profiles of the turbulence generator read from files");
   if (c.geostrophic_profile.size() > 1 && c.pr_gradient_profile.size() > 1)
     unsupported("both pressure_gradient_profile.conf and geostrophic_wind_profile.conf with profiles");
   if (c.inlet_type == InletType::Geostrophic && c.geostrophic_profile.size() < 2)

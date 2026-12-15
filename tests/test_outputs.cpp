@@ -189,7 +189,8 @@ Config small_cbl() {
 TEST_CASE("the output pipeline writes every frame plane where the writer reads it", "[outputs]") {
   RunOptions o;
   o.batch = 1;
-  const fs::path dir = elmm::test::unique_temp_path("frame_planes");
+  const elmm::test::TempDir tmp("frame_planes");
+  const fs::path& dir = tmp.path();
   o.output_dir = dir.string();
   const Config c = small_cbl();
   REQUIRE((c.enable_buoyancy && c.enable_moisture));
@@ -212,7 +213,6 @@ TEST_CASE("the output pipeline writes every frame plane where the writer reads i
   CHECK(all(v.data[1], 300));
   CHECK(all(v.data[2], float(real(0.01))));
   for (std::size_t q = 0; q < v.data[3].size(); ++q) CHECK(v.data[3][q] == float(1 + q % 3));
-  fs::remove_all(dir);
 }
 
 TEST_CASE("an overflowing frame ring is reported when it is drained", "[outputs]") {
@@ -314,7 +314,8 @@ TEST_CASE("a second run into the same directory keeps none of the first run's sa
       c.out.tstar = tstar;
       c.out.mstar = mstar;
       RunOptions o;
-      const fs::path dir = elmm::test::unique_temp_path("series");
+      const elmm::test::TempDir tmp("series");
+      const fs::path& dir = tmp.path();
       o.output_dir = dir.string();
       const EffectiveConfig e = EffectiveConfig::derive(c, o);
       for (int run = 0; run < 2; ++run) {
@@ -329,7 +330,6 @@ TEST_CASE("a second run into the same directory keeps none of the first run's sa
       if (tstar) CHECK(fs::file_size(dir / "tflux.unf") == 2 * samples * sizeof(real));
       CHECK(fs::exists(dir / "mflux.unf") == (mstar == 1));
       if (mstar) CHECK(fs::file_size(dir / "mflux.unf") == 2 * samples * sizeof(real));
-      fs::remove_all(dir);
     }
   }
 }

@@ -332,7 +332,7 @@ void OutputWriter::init_time_series() const {
   if (c_.num_scalars > 0 && c_.out.scalsum_time) create("scalsumtime.unf");
   if (c_.wallmodeltype > 0 && c_.out.ustar) create("Retau.unf");
   if (tflux_series()) create("tflux.unf");
-  // ELMM creates mflux.unf when store%tstar is set (README, quirk 10), even without moisture, but
+  // ELMM creates mflux.unf when store%tstar is set (README quirk 10), even without moisture, but
   // writes it with store%mstar. Every stream that receives samples starts empty, so that a reused
   // output directory keeps none of an earlier run's.
   if (mflux_series() || (c_.wallmodeltype > 0 && c_.enable_buoyancy && c_.out.mstar && c_.out.tstar))

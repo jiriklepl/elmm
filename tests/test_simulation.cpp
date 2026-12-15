@@ -385,7 +385,7 @@ TEST_CASE("the batch length does not change the results", "[simulation]") {
   CHECK(a.series().back().ustar == b.series().back().ustar);
 }
 
-TEST_CASE("the kernel profile runs with every kernel group of a step", "[simulation]") {
+TEST_CASE("the kernel timings (--profile) run with every kernel group of a step", "[simulation]") {
   // obstacles, scalars and the inlet record the most marks per step
   if (!elmm::test::kWithCgal) SKIP(elmm::test::kNoCgal);
   const Config c = Config::load(variant("inlet_box_scalars"));

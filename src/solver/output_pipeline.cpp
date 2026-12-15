@@ -24,6 +24,12 @@
 namespace elmm {
 
 namespace {
+// The field of the scalar of `kind` in `in` of `f`, or nullptr.
+real* scalar_field(const EffectiveConfig& e, const ScalarFields& f, int kind) {
+  const int q = e.scalar_index(kind);
+  return q < 0 ? nullptr : f.in[std::size_t(q)];
+}
+
 // A ring of `capacity` slots holds at most that many items produced since the last drain.
 void check_ring(const char* what, long produced, long capacity) {
   if (produced > capacity)
@@ -114,13 +120,13 @@ OutputPipeline::OutputPipeline(const EffectiveConfig& e, const RunOptions& o, co
   for (const auto& w : e_.profile_windows) {
     const std::string name = w.running == 0 ? "average_profiles/"
                                             : "average_profiles-" + std::to_string(w.running) + "/";
-    prof_windows_.push_back({.dir = dir + name, .end = w.end});
+    window_files_.push_back({.dir = dir + name, .end = w.end});
     ws.push_back(w.start);
     we.push_back(w.end);
   }
   if (e_.instant_profiles.enabled) prof_inst_dir_ = dir + "instant_profiles/";
   if (o_.write_outputs) {
-    for (const auto& w : prof_windows_) std::filesystem::create_directories(w.dir);
+    for (const auto& w : window_files_) std::filesystem::create_directories(w.dir);
     if (e_.instant_profiles.enabled) std::filesystem::create_directories(prof_inst_dir_);
   }
 
@@ -156,9 +162,9 @@ OutputPipeline::OutputPipeline(const EffectiveConfig& e, const RunOptions& o, co
   pb.tke_width = e_.tke_width;
   pb.ground_tflux = e_.ground_sum.tflux;
   pb.ground_mflux = e_.ground_sum.mflux;
-  pb.n_windows = int(prof_windows_.size());
+  pb.n_windows = int(window_files_.size());
   if (pb.n_windows) {
-    prof_win_.allocate(np * prof_windows_.size());
+    prof_win_.allocate(np * window_files_.size());
     prof_win_.zero();
     prof_win_start_.allocate(ws.size());
     prof_win_end_.allocate(we.size());
@@ -211,10 +217,7 @@ void OutputPipeline::start(const StepState& s) {
 // profiles.
 void OutputPipeline::enqueue_end_of_step(const StepSolution& sol, bool initial, StepState* st, cudaStream_t s) {
   const std::size_t ns = e_.scalar_kind.size();
-  const auto scalar = [&](int kind) -> real* {
-    const int q = e_.scalar_index(kind);
-    return q < 0 ? nullptr : sol.scalars.in[std::size_t(q)];
-  };
+  const auto scalar = [&](int kind) { return scalar_field(e_, sol.scalars, kind); };
   if (e_.profiles) launch_scalar_wall_points(gp_, pp_, sol.u, sol.nu, sol.wm, false, st, s);
   if (ns > 0 && (e_.profiles || e_.scalar_stats)) launch_scalar_bounds(gp_, sol.scalars, st, s);
   launch_end_step(gp_, sol.pr, sol.wm, st, ts_.get(), ts_cap_, frames_, !initial, s, sol.ob);
@@ -338,8 +341,8 @@ void OutputPipeline::drain_profiles(const StepState& s, bool final) {
     save_profiles(e_, buf, prof_inst_dir_, k + 1);
   }
   prof_inst_written_ = s.prof_inst_number;
-  for (std::size_t w = 0; w < prof_windows_.size(); ++w) {
-    auto& win = prof_windows_[w];
+  for (std::size_t w = 0; w < window_files_.size(); ++w) {
+    auto& win = window_files_[w];
     // no later step can add to a window that ended before the current time
     if (win.saved || !(final || s.time > win.end)) continue;
     cuda_check(cudaMemcpy(buf.data(), pb_.win + w * n, n * sizeof(real), cudaMemcpyDeviceToHost));
@@ -361,10 +364,7 @@ HostField OutputPipeline::download(const real* p) const { return download_field(
 void OutputPipeline::finish(const StepSolution& final, const StepState& s) {
   if (!o_.write_outputs) return;
   const std::size_t ns = e_.scalar_kind.size();
-  const auto scalar = [&](int kind) -> const real* {
-    const int q = e_.scalar_index(kind);
-    return q < 0 ? nullptr : final.scalars.in[std::size_t(q)];
-  };
+  const auto scalar = [&](int kind) { return scalar_field(e_, final.scalars, kind); };
   const HostField U = download(final.u.u), V = download(final.u.v), W = download(final.u.w);
   HostField P = download(final.pr);  // shifted by the reference pressure below
   OutputScalars sc;

@@ -383,8 +383,8 @@ fs::path wale_copy(const char* tag) {
 TEST_CASE("Uinlet is ELMM's one module variable, set in the order of boundconds.conf", "[config]") {
   // a generator in bc() without Uinlet, then an ic() without stg=(...): the ic() sets it
   // (get_ic), and the generator uses it for the direction of its mean profile
-  const fs::path dir = elmm::test::unique_temp_path("module_uinlet");
-  fs::remove_all(dir);
+  const elmm::test::TempDir tmp("module_uinlet");
+  const fs::path& dir = tmp.path();
   fs::copy(std::string(ELMM_CASES_DIR) + "/../tests/cases/inlet_walls", dir, fs::copy_options::recursive);
   replace_text(dir / "boundconds.conf", "profile=\"constant\", u_star=0.377, stress_gradeint=-0.0155, Uinlet=[1,0,0],",
                "profile=\"log\", u_star=0.377, z0=0.01,");
@@ -394,7 +394,6 @@ TEST_CASE("Uinlet is ELMM's one module variable, set in the order of boundconds.
   CHECK(c.stg.Uinlet == Approx(std::sqrt(1.04)));
   CHECK(c.stg.Uinlet_vec[1] == Approx(0.2));
   CHECK(c.Uinlet == c.stg.Uinlet);
-  fs::remove_all(dir);
 }
 
 TEST_CASE("the y extent is limited by the launch shape", "[config]") {

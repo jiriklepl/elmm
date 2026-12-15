@@ -23,7 +23,7 @@ struct RunStats {
   double time = 0;
   double wall_seconds = 0;    // time loop only
   double init_seconds = 0;
-  int status = 0;  // StopStatus
+  StopStatus status = kRunning;
 };
 
 class StepProfiler;
@@ -111,9 +111,6 @@ class Simulation {
   }
   DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;
   DeviceBuffer<real> ob_ib_val_;
-  // ---- turbulent inlet (west) with an outflow (east) ----
-  std::unique_ptr<TurbulentInlet> inlet_;  // or nullptr
-  [[nodiscard]] real* inlet_partial() const { return inlet_ ? inlet_->partial() : nullptr; }
   DeviceBuffer<unsigned char> ob_ib_faces_;
   DeviceBuffer<signed char> ob_adv_type_[3];
   DeviceBuffer<WallPointDev> ob_wall_;
@@ -127,6 +124,10 @@ class Simulation {
   int n_solids_ = 0;
   DeviceBuffer<WallRec> ob_wall_rec_;
   void setup_obstacles();
+
+  // ---- turbulent inlet (west) with an outflow (east) ----
+  std::unique_ptr<TurbulentInlet> inlet_;  // or nullptr
+  [[nodiscard]] real* inlet_partial() const { return inlet_ ? inlet_->partial() : nullptr; }
 
   // ---- device step state ----
   DeviceBuffer<StepState> st_;

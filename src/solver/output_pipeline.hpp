@@ -113,12 +113,12 @@ class OutputPipeline {
   ProfileBuffers pb_{};
   DeviceBuffer<real> prof_cur_, prof_part_, prof_flux_, prof_flux_part_, prof_win_, prof_ring_;
   DeviceBuffer<double> prof_win_start_, prof_win_end_;
-  struct ProfileWindow {
+  struct WindowFiles {  // where an averaging window of the profiles goes, and whether it went
     std::string dir;
     real end;
     bool saved = false;
   };
-  std::vector<ProfileWindow> prof_windows_;
+  std::vector<WindowFiles> window_files_;
   std::string prof_inst_dir_;
   long prof_inst_written_ = -1;
 };

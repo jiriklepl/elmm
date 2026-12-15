@@ -417,7 +417,7 @@ void Simulation::setup_obstacles() {
         ft.push_back(w.tflux * w.area_factor);  // TemperatureExtra: flux * area_factor
         fq.push_back(w.mflux * w.area_factor);
       }
-      // ELMM quirk 23 (README): such a point turns the temperature into NaN in the first step
+      // README quirk 23: such a point turns the temperature into NaN in the first step
       const long n_bad_area = std::count_if(os.scalar_wall.begin(), os.scalar_wall.end(),
                                             [](const ScalarWallPoint& w) { return !std::isfinite(w.area_factor); });
       if (n_bad_area > 0 && (cfg_.enable_buoyancy || cfg_.enable_moisture))
@@ -618,7 +618,7 @@ real Simulation::initial_conditions() {
   launch_projection(gp_, u, pr_.get(), phi_.get(), 0, false, st, stream_.get());
   // SubgridModel, the subgrid diffusivity, ComputeViscsWM and ComputeUVWFluxesWM
   PhysicsParams pp0 = pp_;
-  pp0.pr_sgs = real(0.6f);  // InitialConditions uses constPr_sgs for every model
+  pp0.pr_sgs = real(0.6f);  // InitialConditions uses constPr_sgs for every model (README quirk 15)
   if (e_.profiles) pp0.scalar_wall = 0;  // done below, with the wall viscosity the profiles see
   launch_stage_prologue(gp_, pp0, u, tmp3(adv_), nu_.get(), n_scalars() ? tdiff_.get() : nullptr, wm_, false, false, st,
                         stream_.get());
@@ -690,7 +690,7 @@ void Simulation::run() {
   // TMarchRK3, first call: IBMomentum(U, V, W) before the first time step (not
   // part of the initial state, which is output when no step is taken)
   if (ob_.enabled && !st_host_[0].stop && st_host_[0].step == 0) {
-    launch_ib_apply(gp_, vel(0), ob_, false, st_.get(), stream_.get());  // no BoundUVW follows in ELMM
+    launch_ib_apply(gp_, vel(0), ob_, false, st_.get(), stream_.get());  // no BoundUVW follows (README quirk 27)
   }
   stream_.sync();
   const auto t0 = Clock::now();
@@ -722,7 +722,7 @@ void Simulation::run() {
   stats_.wall_seconds = seconds_since(t0);
   stats_.steps = st_host_[0].step;
   stats_.time = st_host_[0].time;
-  stats_.status = clock_stop ? kClockLimit : st_host_[0].status;
+  stats_.status = clock_stop ? kClockLimit : static_cast<StopStatus>(st_host_[0].status);
   if (stats_.status == kEndTime) std::printf(" Time limit reached.\n");
   if (stats_.status == kDiverged) std::printf(" Solution diverged. 1\n");
   if (stats_.status == kClockLimit) std::printf(" Maximum clock time exceeded.\n");
