@@ -335,8 +335,9 @@ void read_time_stepping(Config& c, const std::string& file) {
       t.U_max[i] = std::abs(t.U_max[i]);
       t.U_min[i] = std::abs(t.U_min[i]);
     }
-    if (std::max({t.U_max[0], t.U_max[1], t.U_max[2]}) <= 0 && t.dt_min <= 0)
-      throw std::runtime_error("time_stepping: dt_min or U_max must be set");
+    // ELMM requires U_max also when dt_min is given, although its message says otherwise
+    if (std::max({t.U_max[0], t.U_max[1], t.U_max[2]}) <= 0)
+      throw std::runtime_error("time_stepping: U_max must have a nonzero component (ELMM requires it)");
     if (t.dt_max <= 0 && std::max({t.U_min[0], t.U_min[1], t.U_min[2]}) <= 0)
       throw std::runtime_error("time_stepping: dt_max or U_min must be set");
     if (t.CFL <= 0) throw std::runtime_error("time_stepping: CFL must be positive");

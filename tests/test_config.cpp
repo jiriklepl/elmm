@@ -272,6 +272,10 @@ TEST_CASE("invalid configurations are rejected with a message", "[config]") {
              replace_text(d / "time_stepping.conf", "end_time = 50,", "end_time = 50, check_period = 0,");
            },
        .message = "check_period must be positive"},
+      {.what = "dt_min without U_max",
+       .edit =
+           [](const fs::path& d) { replace_text(d / "time_stepping.conf", "U_max = [30, 0, 0]", "dt_min = 0.001"); },
+       .message = "U_max must have a nonzero component"},
       {.what = "dt_min above dt_max",
        .edit =
            [](const fs::path& d) {
