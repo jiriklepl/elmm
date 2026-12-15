@@ -6,8 +6,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "config/config.hpp"
@@ -51,6 +53,23 @@ __global__ void scatter_kernel(GridParams gp, const real* src, real* u, real* v,
       store_with_ghosts(f[c], L, gp.ghost_vel[c], i, j, k, src[c * L.size + L(i, j, k)]);
 }
 
+// Keeps the multiprocessors busy (contention for the stream-ordering test).
+__global__ void spin_kernel(float* a, std::size_t n) {
+  const std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x;
+  if (i < n)
+    for (int k = 0; k < 200; ++k) a[i] = a[i] * 0.999F + 0.001F;
+}
+
+__global__ void count_unequal_kernel(const float* a, std::size_t n, float expect, unsigned* bad) {
+  const std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x;
+  if (i < n && a[i] != expect) atomicAdd(bad, 1U);
+}
+
+__global__ void fill_kernel(float* a, std::size_t n, float v) {
+  const std::size_t i = blockIdx.x * std::size_t(blockDim.x) + threadIdx.x;
+  if (i < n) a[i] = v;
+}
+
 StepState* active_state() {
   static const DeviceBuffer<StepState> st(1);
   StepState s{};
@@ -60,6 +79,53 @@ StepState* active_state() {
 }
 
 }  // namespace
+
+TEST_CASE("the solver stream is ordered with uploads and downloads", "[kernels]") {
+  // DeviceBuffer copies on the legacy default stream. A non-blocking stream does not wait
+  // for those copies (and a cudaMemcpy from pageable memory may return before its last chunk
+  // has arrived), nor do they wait for the kernels on it. With work on a stream of its own,
+  // as from another process sharing the GPU, a non-blocking solver stream makes the
+  // unsynchronised downloads below read stale values (the stale uploads needed the load of
+  // another process to show).
+  const std::size_t n = std::size_t(1) << 24;
+  const auto blocks = static_cast<unsigned>((n + 255) / 256);
+  struct StreamDeleter {
+    void operator()(cudaStream_t s) const { cudaStreamDestroy(s); }
+  };
+  const std::unique_ptr<std::remove_pointer_t<cudaStream_t>, StreamDeleter> other([] {
+    cudaStream_t s = nullptr;
+    cuda_check(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
+    return s;
+  }());
+  const PinnedBuffer<float> pinned(n);
+  const DeviceBuffer<float> busy_copy(n), busy_kernel(n);
+  DeviceBuffer<float> field(n);
+  const DeviceBuffer<unsigned> bad(1);
+  const Stream s;
+  std::vector<float> host(n);
+  int stale_after_upload = 0, stale_download = 0;
+  for (int t = 1; t <= 10; ++t) {
+    cuda_check(cudaMemcpyAsync(busy_copy.get(), pinned.get(), n * sizeof(float), cudaMemcpyHostToDevice, other.get()));
+    spin_kernel<<<blocks, 256, 0, other.get()>>>(busy_kernel.get(), n);
+    cuda_check_launch();
+    std::ranges::fill(host, float(t));
+    cuda_check(cudaMemsetAsync(bad.get(), 0, sizeof(unsigned), s.get()));
+    field.upload(host.data(), n);
+    count_unequal_kernel<<<blocks, 256, 0, s.get()>>>(field.get(), n, float(t), bad.get());
+    cuda_check_launch();
+    s.sync();
+    unsigned b = 0;
+    bad.download(&b, 1);
+    stale_after_upload += b > 0 ? 1 : 0;
+    fill_kernel<<<blocks, 256, 0, s.get()>>>(field.get(), n, float(-t));
+    cuda_check_launch();
+    field.download(host.data(), n);  // no synchronisation: the stream must order it
+    stale_download += std::ranges::any_of(host, [t](float x) { return x != float(-t); }) ? 1 : 0;
+    cuda_check(cudaStreamSynchronize(other.get()));
+  }
+  CHECK(stale_after_upload == 0);
+  CHECK(stale_download == 0);
+}
 
 TEST_CASE("ghost scatter reproduces BoundUVW (gather)", "[kernels]") {
   const Config c = small_channel(16, 12, 10);

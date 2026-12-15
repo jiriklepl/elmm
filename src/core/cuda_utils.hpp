@@ -113,9 +113,13 @@ class PinnedBuffer {
   std::size_t n_ = 0;
 };
 
+// A blocking stream: the synchronous copies and memsets of DeviceBuffer (and any other work
+// on the legacy default stream) are ordered with the kernels on it. A non-blocking stream
+// could start a kernel before an earlier upload's last chunk has arrived, or overwrite a
+// buffer that a queued kernel still reads.
 class Stream {
  public:
-  Stream() { cuda_check(cudaStreamCreateWithFlags(&s_, cudaStreamNonBlocking)); }
+  Stream() { cuda_check(cudaStreamCreateWithFlags(&s_, cudaStreamDefault)); }
   ~Stream() { cudaStreamDestroy(s_); }
   Stream(const Stream&) = delete;
   Stream& operator=(const Stream&) = delete;
