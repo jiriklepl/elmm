@@ -253,7 +253,7 @@ TEST_CASE("a run stops at the end time with the last step shortened", "[simulati
   sim.run();
   const StepState s = sim.state();
   CHECK(s.status == 1);  // end time reached
-  CHECK(s.time == Approx(0.02).epsilon(1e-12));
+  CHECK(s.time == real(0.02));  // the end time, in the working precision
   CHECK(s.step > 1);
 }
 

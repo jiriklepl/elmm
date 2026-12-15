@@ -34,7 +34,7 @@ __global__ void end_step_kernel(GridParams gp, const real* __restrict__ pr, Wall
                                 const int* __restrict__ ob_ground_pr, int n_ob_ground_pr) {
   if (!st->active) return;
   if (advance && threadIdx.x == 0) {
-    const double t0 = st->time;
+    const real t0 = st->time;
     step_clock::advance(*st);
     TimeSeriesSample& s = ts[st->ts_count % ts_capacity];
     s.step = st->step;

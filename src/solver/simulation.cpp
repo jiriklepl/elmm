@@ -1291,7 +1291,7 @@ void Simulation::finalize() {
     for (auto& f : s_var) fields.push_back(&f);
     for (auto& f : s_fl) fields.push_back(&f);
     if (t < cfg_.timeavg2) {  // OutputAvg, OutputScalarStats, OutputAvgFluxes: rescale an unfinished window
-      const real factor = real((cfg_.timeavg2 - cfg_.timeavg1) / (t - cfg_.timeavg1));
+      const real factor = (cfg_.timeavg2 - cfg_.timeavg1) / (real(t) - cfg_.timeavg1);
       for (auto* f : fields)
         for (auto& x : f->v) x *= factor;
     }

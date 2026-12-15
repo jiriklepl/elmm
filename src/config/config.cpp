@@ -314,8 +314,8 @@ void read_time_stepping(Config& c, const std::string& file) {
       r.read("dt_min", [&](auto& f) { t.dt_min = parse_working(f.value); });
       r.read("CFL", [&](auto& f) { t.CFL = parse_working(f.value); });
       r.read("CFL_max", [&](auto& f) { t.CFL_max = parse_working(f.value); });
-      r.read("start_time", [&](auto& f) { t.start_time = parse_real(f.value); });
-      r.read("end_time", [&](auto& f) { t.end_time = parse_real(f.value); });
+      r.read("start_time", [&](auto& f) { t.start_time = parse_working(f.value); });
+      r.read("end_time", [&](auto& f) { t.end_time = parse_working(f.value); });
       r.read("U_scaling", [&](auto& f) { t.U_scaling = read_vec3(f.value); });
       r.read("U_max", [&](auto& f) { t.U_max = read_vec3(f.value); });
       r.read("U_min", [&](auto& f) { t.U_min = read_vec3(f.value); });
@@ -365,7 +365,7 @@ void read_frames(Config& c, const std::string& file) {
     }
     FrameDomainConfig d;
     ++ivtk;
-    double interval = 0;
+    real interval = 0;
     std::string direction;
     int dimension = 0;
     conf::read_fields(o, file, [&](FieldReader& r) {
@@ -373,10 +373,10 @@ void read_frames(Config& c, const std::string& file) {
       r.read("direction", [&](auto& f) { direction = f.value; });
       r.read("dimension", [&](auto& f) { dimension = int(parse_int(f.value)); });
       r.read("position", [&](auto& f) { d.position = parse_working(f.value); });
-      r.read("start", [&](auto& f) { d.start = parse_real(f.value); });
-      r.read("end", [&](auto& f) { d.end = parse_real(f.value); });
+      r.read("start", [&](auto& f) { d.start = parse_working(f.value); });
+      r.read("end", [&](auto& f) { d.end = parse_working(f.value); });
       r.read("n", [&](auto& f) { d.nframes = parse_int(f.value); });
-      r.read("interval", [&](auto& f) { interval = parse_real(f.value); });
+      r.read("interval", [&](auto& f) { interval = parse_working(f.value); });
       if (r.read("bbox")) unsupported("vtk_frame_domain bbox");
       r.ignore("distributed");  // parallel I/O only
       if (const auto* fl = object_field(r, "flags", file)) {
@@ -415,8 +415,8 @@ void read_frames(Config& c, const std::string& file) {
     if (d.direction < 1 || d.direction > 3)
       throw std::runtime_error("vtk_frame_domain: direction must be x, y, z or 1, 2, 3");
     if (d.nframes == 0 && interval > 0) {
-      d.nframes = long((d.end - d.start) / interval) + 1;
-      d.end = d.start + interval * double(d.nframes - 1);
+      d.nframes = long((d.end - d.start) / interval) + 1;  // in the working precision, as ELMM
+      d.end = d.start + interval * real(d.nframes - 1);
     }
     // TFrameDomain InDomain: a plane outside the domain is not saved at all
     const real lo = d.direction == 1 ? c.x0 : (d.direction == 2 ? c.y0 : c.z0);
@@ -761,8 +761,8 @@ Config Config::load(const std::string& dir) {
     c.steady = int(g.next_int());
     c.task_type = int(g.next_int());
     c.initcondsfromfile = int(g.next_int());
-    c.timeavg1 = g.next_real();
-    c.timeavg2 = g.next_real();
+    c.timeavg1 = working(g.next_real());
+    c.timeavg2 = working(g.next_real());
     // ELMM divides by timeavg2 - timeavg1 (NaN averages for an empty window)
     if (c.timeavg2 > 0 && c.timeavg2 == c.timeavg1)
       throw std::runtime_error("main.conf: the averaging window is empty (end time = start time)");

@@ -108,7 +108,7 @@ struct TimeSteppingConfig {
   std::array<real, 3> U_max{0, 0, 0}, U_min{0, 0, 0}, U_scaling{0, 0, 0};
   real dt_constant = 0;
   real dt_min = 0, dt_max = 0;  // as given; EffectiveConfig::derive fills in those not given
-  double start_time = 0, end_time = 0;
+  real start_time = 0, end_time = 0;  // in the working precision, as ELMM keeps times
   // wall-clock seconds allowed for the time steps (no limit if infinite), checked every
   // check_period steps; the run then stops and writes its outputs (main.f90)
   double clock_time_limit = std::numeric_limits<double>::infinity();
@@ -126,7 +126,7 @@ struct FrameDomainConfig {
   int dimension = 2;
   int direction = 3;  // 1 x, 2 y, 3 z
   real position = 0;
-  double start = 0, end = 0;
+  real start = 0, end = 0;
   long nframes = 0;
   FrameFlags flags;
 };
@@ -153,7 +153,7 @@ struct Config {
   int steady = 0;
   int task_type = 0;
   int initcondsfromfile = 0;
-  double timeavg1 = 0, timeavg2 = 0;
+  real timeavg1 = 0, timeavg2 = 0;
   real Re = 0;
   real molecular_viscosity = 0;
   int discretization_order = 2;  // only settable on the ELMM command line / cmd.conf

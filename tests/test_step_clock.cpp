@@ -15,7 +15,7 @@ namespace elmm {
 using Catch::Approx;
 
 namespace {
-StepState running(double time, double end_time, long max_steps = 1000) {
+StepState running(real time, real end_time, long max_steps = 1000) {
   StepState s{};
   s.time = time;
   s.end_time = end_time;
@@ -37,19 +37,31 @@ TEST_CASE("step clock: the step length", "[clock]") {
   // NaN: the smallest normal number, so that the run counts as diverged
   CHECK(step_clock::step_length(s, real(10), true) == std::numeric_limits<real>::min());
   // the last step ends at the end time
-  CHECK(step_clock::step_length(running(9.97, 10), real(1), false) == Approx(0.03).epsilon(1e-4));
+  CHECK(step_clock::step_length(running(real(9.97), 10), real(1), false) == real(10) - real(9.97));
 }
 
-TEST_CASE("step clock: the time snaps to the end time within 5 single-precision spacings", "[clock]") {
-  const double end = 50, sp = step_clock::float_spacing(end);
-  CHECK(sp == double(std::nextafter(50.0f, 100.0f) - 50.0f));
-  CHECK(step_clock::time_after(49, real(1) - real(4 * sp), end) == end);
-  CHECK(step_clock::time_after(49, real(1) - real(8 * sp), end) < end);
+TEST_CASE("step clock: the time snaps to the end time within 5 spacings", "[clock]") {
+  // in the working precision, as ELMM: spacing(end_time) of real(tim)
+  const real end = 50, sp = step_clock::spacing(end);
+  CHECK(sp == std::nextafter(end, real(100)) - end);
+  CHECK(step_clock::time_after(49, real(1) - 4 * sp, end) == end);
+  CHECK(step_clock::time_after(49, real(1) - 8 * sp, end) < end);
+  if constexpr (sizeof(real) == sizeof(float)) {
+    // TimeStepLength rounds dt + time before comparing it with the end time: 49.9f + 0.1f
+    // exceeds 50 by less than half a spacing, so the step is not shortened, and it lands on
+    // the end time
+    StepState s = running(real(49.9), end);
+    s.dt_max = real(0.1);
+    REQUIRE(double(s.time) + double(s.dt_max) > double(end));
+    const real dt = step_clock::step_length(s, real(1e-6), false);
+    CHECK(dt == s.dt_max);
+    CHECK(step_clock::time_after(s.time, dt, end) == end);
+  }
 }
 
 TEST_CASE("step clock: the order of the stop conditions (main.f90)", "[clock]") {
   struct Row {
-    double t;
+    real t;
     long step;
     real dt;
     long max_steps;
@@ -70,9 +82,9 @@ TEST_CASE("step clock: the order of the stop conditions (main.f90)", "[clock]") 
     CHECK(step_clock::stop_status(r.t, 10, r.step, r.dt, real(0.01), r.max_steps) == r.status);
   }
   // through advance(): the state records the stop
-  StepState s = running(9.99, 10, 1000);
+  StepState s = running(real(9.99), 10, 1000);
   s.step = 4;
-  s.dt = real(0.01);
+  s.dt = real(10) - real(9.99);
   step_clock::advance(s);
   CHECK(s.step == 5);
   CHECK(s.time == 10);
@@ -100,10 +112,10 @@ TEST_CASE("step clock: frames", "[clock]") {
     s.frame_n[0] = 3;  // 1, 1.5, 2
     step_clock::start(s, 1);
     CHECK(s.frame_trigger[0] == 0);
-    const double ends[] = {0.75, 1.0, 1.25, 1.75, 2.0, 2.4, 2.6};
+    const real ends[] = {real(0.75), 1, real(1.25), real(1.75), 2, real(2.4), real(2.6)};
     const int saved[] = {0, 1, 0, 1, 1, 0, 0};
     for (int q = 0; q < 7; ++q) {
-      s.dt = real(ends[q] - s.time);
+      s.dt = ends[q] - s.time;
       step_clock::advance(s);
       INFO("t " << s.time);
       CHECK(s.frame_trigger[0] == saved[q]);
@@ -153,10 +165,10 @@ TEST_CASE("step clock: instantaneous profiles", "[clock]") {
   step_clock::decide_profile(s);  // at the start time
   CHECK(s.prof_inst_trigger == 1);
   CHECK(s.prof_inst_number == 0);
-  const double ends[] = {0.6, 1.2, 1.4, 2.5, 3.5};
+  const real ends[] = {real(0.6), real(1.2), real(1.4), real(2.5), real(3.5)};
   const int saved[] = {0, 1, 0, 1, 0};  // profiles at 1 and 2; 3 is passed after the end
   for (int q = 0; q < 5; ++q) {
-    s.dt = real(ends[q] - s.time);
+    s.dt = ends[q] - s.time;
     step_clock::advance(s);
     step_clock::decide_profile(s);
     INFO("t " << s.time);

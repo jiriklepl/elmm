@@ -14,29 +14,41 @@
 
 namespace elmm::step_clock {
 
-// Fortran spacing() of a single-precision value.
-ELMM_HD double float_spacing(double x) {
-  const float f = static_cast<float>(x);
-  return static_cast<double>(nextafterf(fabsf(f), FLT_MAX) - fabsf(f));
+// Fortran spacing() of a value of the working precision.
+ELMM_HD float spacing(float x) {
+  const float a = x < 0 ? -x : x;
+  return nextafterf(a, FLT_MAX) - a;
 }
+ELMM_HD double spacing(double x) {
+  const double a = x < 0 ? -x : x;
+  return nextafter(a, DBL_MAX) - a;
+}
+
+// The smaller of two values (Fortran min; no NaN reaches it here).
+ELMM_HD real min_of(real a, real b) {
+  return b < a ? b : a;
+}
+
+// The clock works in the working precision throughout, as ELMM, whose times are
+// real(tim) with tim = knd.
 
 // dynamics.f90 TimeStepLength: the length of the next step from the largest sum over the
 // axes of |u| / dx of a cell (`umax`), and whether any velocity was NaN. A NaN gives the
 // smallest normal number, which stops the run below dt_min; the step is shortened to end at
 // the end time.
 ELMM_HD real step_length(const StepState& st, real umax, bool nan) {
-  const real cfl_dt = st.CFL / umax;
-  real dt = umax > 0 && cfl_dt < st.dt_max ? cfl_dt : st.dt_max;  // fmin, in the working precision
+  real dt = umax > 0 ? min_of(st.CFL / umax, st.dt_max) : st.dt_max;
   if (nan) dt = sizeof(real) == 4 ? real(FLT_MIN) : real(DBL_MIN);
-  if (st.time + dt > st.end_time) dt = static_cast<real>(st.end_time - st.time);
+  if (dt + st.time > st.end_time) dt = st.end_time - st.time;
   return dt;
 }
 
 // main.f90: the time after a step from t0 of length dt, set to the end time when it is
-// within 5 single-precision spacings of it.
-ELMM_HD double time_after(double t0, real dt, double end_time) {
-  double t = t0 + double(dt);
-  if (fabs(t - end_time) < 5 * float_spacing(end_time)) t = end_time;
+// within 5 spacings of it.
+ELMM_HD real time_after(real t0, real dt, real end_time) {
+  real t = t0 + dt;
+  const real off = t > end_time ? t - end_time : end_time - t;
+  if (off < 5 * spacing(end_time)) t = end_time;
   return t;
 }
 
@@ -44,7 +56,7 @@ ELMM_HD double time_after(double t0, real dt, double end_time) {
 // The end time comes first (a shortened last step is no divergence), then a divergence,
 // counted from the third step on, then the step cap, which ELMM checks before the next
 // step. Returns StepState::status: 0 none, 1 end time, 2 step cap, 3 diverged.
-ELMM_HD int stop_status(double t, double end_time, long step, real dt, real dt_min, long max_steps) {
+ELMM_HD int stop_status(real t, real end_time, long step, real dt, real dt_min, long max_steps) {
   if (t >= end_time) return 1;
   if (step >= 3 && dt < dt_min) return 3;
   if (step >= max_steps) return 2;
@@ -53,27 +65,25 @@ ELMM_HD int stop_status(double t, double end_time, long step, real dt, real dt_m
 
 // outputs.f90 OutTStep: the weight in the time averages of the state at time t after a step
 // of length dt, which represents [t - dt, t] clipped to the averaging window [t1, t2].
-ELMM_HD real averaging_weight(double t, double dt, double t1, double t2) {
+ELMM_HD real averaging_weight(real t, real dt, real t1, real t2) {
   if (!(t >= t1 && t - dt < t2)) return 0;
-  const double w = fmin(fmin(dt, t - t1), fmin(t2 - (t - dt), t2 - t1)) / (t2 - t1);
-  return static_cast<real>(w);
+  return min_of(min_of(min_of(dt, t - t1), t2 - (t - dt)), t2 - t1) / (t2 - t1);
 }
 
 // frames_common.f90 TFrameBase_Save: whether frame number `next` of a domain of n frames
 // over [start, end] is due at time t. A domain of one frame is never saved, as ELMM divides
 // by n - 1 there (README quirk 26); a call saves at most the next frame.
-ELMM_HD bool frame_due(double t, double start, double end, long n, long next) {
-  const double interval = n > 1 ? (end - start) / double(n - 1) : 0.0;
-  return n > 1 && t >= start && t <= end + interval && t >= start + double(next) * interval;
+ELMM_HD bool frame_due(real t, real start, real end, long n, long next) {
+  if (n <= 1) return false;
+  return t >= start && t <= end + (end - start) / real(n - 1) && t >= start + real(next) * (end - start) / real(n - 1);
 }
 
-// vertical_profiles.f90 InstantaneousProfiles_TimeStep, in the working precision: whether
-// the next instantaneous profile is due at time t after a step of length dt (at most one).
-ELMM_HD bool profile_due(const StepState& st, double t, double dt) {
-  const real tr = real(t), dtr = real(dt);
+// vertical_profiles.f90 InstantaneousProfiles_TimeStep: whether the next instantaneous
+// profile is due at time t after a step of length dt (at most one).
+ELMM_HD bool profile_due(const StepState& st, real t, real dt) {
   const long nth = st.prof_inst_number + 2;
-  const real due = real(st.prof_inst_start) + real(nth - 1) * real(st.prof_inst_interval);
-  return tr - dtr < due && tr >= due && tr <= real(st.prof_inst_end);
+  const real due = st.prof_inst_start + real(nth - 1) * st.prof_inst_interval;
+  return t - dt < due && t >= due && t <= st.prof_inst_end;
 }
 
 // The frames due at the current time: sets frame_trigger, and advances frame_number of
@@ -99,13 +109,13 @@ ELMM_HD void decide_profile(StepState& st) {
 // averaging weight, the frames due and the stop.
 ELMM_HD void advance(StepState& st) {
   const real dt = st.dt;
-  const double t = time_after(st.time, dt, st.end_time);
+  const real t = time_after(st.time, dt, st.end_time);
   st.time = t;
   st.step += 1;
-  st.avg_weight = st.averaging ? averaging_weight(t, double(dt), st.avg_t1, st.avg_t2) : real(0);
+  st.avg_weight = st.averaging ? averaging_weight(t, dt, st.avg_t1, st.avg_t2) : real(0);
   decide_frames(st);
   st.step_dt = dt;
-  const int status = stop_status(t, st.end_time, st.step, st.dt, st.dt_min, st.max_steps);
+  const int status = stop_status(t, st.end_time, st.step, dt, st.dt_min, st.max_steps);
   if (status != 0) {
     st.stop = 1;
     st.status = status;
@@ -116,7 +126,7 @@ ELMM_HD void advance(StepState& st) {
 // time loop): the frames due then. main.f90 enters the time loop only if the end time lies
 // after the start time and at least one step is allowed. `dummy_dt` stands for the time
 // step InitialConditions leaves; the outputs at the start time only need it to be positive.
-ELMM_HD void start(StepState& st, double dummy_dt) {
+ELMM_HD void start(StepState& st, real dummy_dt) {
   st.step_dt = dummy_dt;
   st.avg_weight = 0;
   decide_frames(st);

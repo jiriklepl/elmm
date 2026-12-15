@@ -9,11 +9,12 @@ constexpr int kMaxFrameDomains = 8;
 // Scalar simulation state that lives in device memory, so that whole time steps
 // (including the CFL-based time-step length and all output decisions) can run
 // as CUDA graphs without any host round trip. The host reads it back only
-// between batches of steps.
+// between batches of steps. Times are in the working precision, as ELMM keeps
+// them (real(tim), tim = knd).
 struct StepState {
   // ---- time stepping ----
-  double time;      // time at the start of the current step
-  double end_time;
+  real time;        // time at the start of the current step
+  real end_time;
   real dt;          // length of the current step
   real dt_max, dt_min, CFL;
   long step;        // number of completed steps
@@ -30,12 +31,12 @@ struct StepState {
 
   // ---- outputs ----
   real avg_weight;            // weight of the current state in the time averages
-  double avg_t1, avg_t2;
+  real avg_t1, avg_t2;
   int averaging;
   int n_frames;               // number of frame domains
   int frame_trigger[kMaxFrameDomains];
   long frame_number[kMaxFrameDomains];  // last saved frame (-1 = none)
-  double frame_start[kMaxFrameDomains], frame_end[kMaxFrameDomains];
+  real frame_start[kMaxFrameDomains], frame_end[kMaxFrameDomains];
   long frame_n[kMaxFrameDomains];
   long ts_count;              // number of time-series samples written
 
@@ -43,8 +44,8 @@ struct StepState {
   int prof_inst;              // instantaneous profiles enabled
   int prof_inst_trigger;      // the current step saves one
   long prof_inst_number;      // last saved profile number (nth - 1, -1 = none)
-  double prof_inst_start, prof_inst_end, prof_inst_interval;
-  double step_dt;             // dt the profile windows see (the dummy dt at t = start for the initial call)
+  real prof_inst_start, prof_inst_end, prof_inst_interval;
+  real step_dt;               // dt the profile windows see (the dummy dt at t = start for the initial call)
 };
 
 // One time-series sample per OutTStep call (t = start time is sample 0).

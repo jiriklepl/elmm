@@ -231,7 +231,7 @@ EffectiveConfig EffectiveConfig::derive(Config c, const RunOptions& o) {
   const Config& cfg = e.c;
   e.ts = cfg.ts;
   if (o.max_steps >= 0) e.ts.max_steps = o.max_steps;
-  if (o.end_time >= 0) e.ts.end_time = o.end_time;
+  if (o.end_time >= 0) e.ts.end_time = real(o.end_time);
   derive_time_step_bounds(cfg, e.ts);
   e.batch = std::max(1, o.batch);
   if (int(cfg.frames.size()) > kMaxFrameDomains) throw std::runtime_error("too many frame domains");
@@ -285,8 +285,8 @@ EffectiveConfig EffectiveConfig::derive(Config c, const RunOptions& o) {
 
 void EffectiveConfig::print_summary() const {
   c.print_summary();
-  std::printf(" time: %g .. %g, CFL %g, dt_min %g, dt_max %g\n", ts.start_time, ts.end_time, double(ts.CFL),
-              double(ts.dt_min), double(ts.dt_max));
+  std::printf(" time: %g .. %g, CFL %g, dt_min %g, dt_max %g\n", double(ts.start_time), double(ts.end_time),
+              double(ts.CFL), double(ts.dt_min), double(ts.dt_max));
 }
 
 }  // namespace elmm

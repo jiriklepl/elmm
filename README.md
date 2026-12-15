@@ -278,6 +278,11 @@ different batch length or without CUDA graphs.
 **Precision.** `real` is `float` by default, like ELMM's release build, and
 `double` with `-DELMM_DOUBLE_PRECISION=ON`. Host code is compiled with
 `-ffp-contract=off` so the initial conditions reproduce ELMM's float arithmetic.
+Times are `real` too, as ELMM's `real(tim)` with `tim = knd`: the step clock
+accumulates the time, clips the last step, snaps to the end time within 5
+`spacing`s, weighs the averages and schedules frames in the working precision, so
+that `times.unf` and the frame times of a single-precision run match ELMM's to the
+bit.
 
 ## Validation
 
