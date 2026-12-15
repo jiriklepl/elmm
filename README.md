@@ -159,6 +159,8 @@ src/
   solver/output_pipeline.*    the output pipeline: accumulation buffers, the rings the device fills during a
                               batch (time series, scalar sums, frames, instantaneous profiles), draining
                               them, and the files; one end-of-step sequence for the initial state and steps
+  solver/rk3_step.*           the RK3 step: the launches of the three stages and the order in which ghost
+                              cells are completed between them, for a mode fixed at set-up
   solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching
   solver/turbulent_inlet.*    the turbulent inlet on the device: the generator's state, the normals of a
                               batch drawn on the host with ELMM's random streams

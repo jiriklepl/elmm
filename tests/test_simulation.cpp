@@ -5,8 +5,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <cstddef>
 #include <filesystem>
+#include <string>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
@@ -20,6 +22,8 @@ namespace elmm {
 using Catch::Approx;
 
 namespace {
+std::string variant(const char* name) { return std::string(ELMM_CASES_DIR) + "/../tests/cases/" + name; }
+
 RunOptions test_options() {
   RunOptions o;
   o.write_outputs = false;
@@ -62,19 +66,60 @@ TEST_CASE("channel: initial conditions and first steps match ELMM", "[simulation
   CHECK(double(sim.series().back().ustar) == Approx(6.876404e-02).epsilon(2e-5));
 }
 
-TEST_CASE("graph and eager execution agree", "[simulation]") {
-  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/channel");
-  RunOptions o = test_options();
-  o.max_steps = 5;
-  Simulation a(c, o);
-  o.use_graphs = false;
-  Simulation b(c, o);
-  a.initialize();
-  b.initialize();
-  a.run();
-  b.run();
-  // deterministic: identical kernels in identical order, so every field is bit-identical
-  for (int comp = 0; comp < 3; ++comp) CHECK(a.download_u(comp).v == b.download_u(comp).v);
+namespace {
+// max |div u| of the cells, relative to max |u| / dx. Without periodicity in x the last
+// column is left out: at an outflow its eastern face is a ghost copy, not an unknown of the
+// projection.
+double relative_divergence(const Simulation& sim) {
+  const GridParams& g = sim.grid().p;
+  const HostField U = sim.download_u(0), V = sim.download_u(1), W = sim.download_u(2);
+  double div = 0, scale = 0;
+  for (int k = 1; k <= g.nz; ++k)
+    for (int j = 1; j <= g.ny; ++j)
+      for (int i = 1; i <= g.Un[0]; ++i) {
+        const double d = (U(i, j, k) - U(i - 1, j, k)) / g.dx + (V(i, j, k) - V(i, j - 1, k)) / g.dy +
+                         (W(i, j, k) - W(i, j, k - 1)) / g.dz;
+        div = std::max(div, std::abs(d));
+        scale = std::max({scale, double(std::abs(U(i, j, k)) / g.dx), double(std::abs(V(i, j, k)) / g.dy),
+                          double(std::abs(W(i, j, k)) / g.dz)});
+      }
+  return div / scale;
+}
+}  // namespace
+
+TEST_CASE("the RK3 step gives the same fields with and without CUDA graphs", "[simulation]") {
+  // Two steps (both graph parities) of each family of step modes. The same kernels run in the
+  // same order, so every field is bit-identical. Where the projection is the last thing a
+  // step does to the velocity, it is divergence free.
+  struct Family {
+    const char* name;
+    std::string dir;
+    bool obstacles;
+  };
+  const Family families[] = {
+      {.name = "plain", .dir = variant("channel_wale"), .obstacles = false},
+      {.name = "scalars, explicit filter", .dir = std::string(ELMM_CASES_DIR) + "/cbl", .obstacles = false},
+      {.name = "turbulent inlet, side walls", .dir = variant("inlet_walls"), .obstacles = false},
+      {.name = "obstacles, inlet, scalars", .dir = variant("inlet_box_scalars"), .obstacles = true},
+  };
+  for (const Family& f : families) {
+    INFO(f.name);
+    if (f.obstacles && !elmm::test::kWithCgal) continue;
+    const Config c = Config::load(f.dir);
+    RunOptions o = test_options();
+    o.max_steps = 2;
+    Simulation a(c, o);
+    o.use_graphs = false;
+    Simulation b(c, o);
+    a.initialize();
+    b.initialize();
+    a.run();
+    b.run();
+    REQUIRE(a.state().step == 2);
+    for (int comp = 0; comp < 3; ++comp) CHECK(a.download_u(comp).v == b.download_u(comp).v);
+    if (c.enable_buoyancy) CHECK(a.download_scalar(0).v == b.download_scalar(0).v);
+    if (!f.obstacles) CHECK(relative_divergence(a) < 1e-4);
+  }
 }
 
 TEST_CASE("cbl: buoyant convective boundary layer matches ELMM", "[simulation]") {
@@ -176,7 +221,6 @@ RunOptions variant_options() {
   return o;
 }
 
-std::string variant(const char* name) { return std::string(ELMM_CASES_DIR) + "/../tests/cases/" + name; }
 }  // namespace
 
 TEST_CASE("turbulent inlet with an outflow and the mass flux correction match ELMM", "[simulation][inlet]") {

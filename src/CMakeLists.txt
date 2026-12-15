@@ -21,6 +21,7 @@ add_library(elmm_core STATIC
   solver/effective_config.cpp
   solver/forcing.cpp
   solver/output_pipeline.cpp
+  solver/rk3_step.cpp
   solver/simulation.cpp
   solver/turbulent_inlet.cpp
 )

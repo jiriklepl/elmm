@@ -15,6 +15,7 @@
 #include "physics/state.hpp"
 #include "solver/effective_config.hpp"
 #include "solver/output_pipeline.hpp"
+#include "solver/rk3_step.hpp"
 #include "solver/turbulent_inlet.hpp"
 
 namespace elmm {
@@ -64,8 +65,6 @@ class Simulation {
   [[nodiscard]] static Vel tmp3(const DeviceBuffer<real> (&b)[3]) {
     return {.u = b[0].get(), .v = b[1].get(), .w = b[2].get()};
   }
-  // Scalar field of kind `kind` (see scalar_kind_) in ping-pong buffer `buffer`, or nullptr.
-  [[nodiscard]] real* scalar(int buffer, int kind) const;
   [[nodiscard]] ScalarFields scalars(int in_buffer) const;
   // what the outputs read: velocity `u` and the scalars of buffer `sc_buffer`
   [[nodiscard]] StepSolution solution(CVel u, int sc_buffer) const;
@@ -104,7 +103,6 @@ class Simulation {
   std::vector<DeviceBuffer<real>> sc_tend_;   // tendency kept between stages
   std::vector<DeviceBuffer<real>> area_src_;  // area-source tendencies per scalar (or unallocated)
   DeviceBuffer<real> tdiff_;          // turbulent diffusivity
-  bool tdiff_dynamic_ = false;        // ComputeTDiff every stage (with buoyancy); frozen otherwise
   ScalarFields sf_{};                 // sides, diffusivity; field pointers set per stage
   DeviceBuffer<real> pr_grad_prof_[2];  // pressure-gradient profiles in x and y (per level)
 
@@ -141,6 +139,7 @@ class Simulation {
   std::unique_ptr<StepProfiler> prof_;
 
   std::unique_ptr<OutputPipeline> outputs_;
+  std::unique_ptr<Rk3Step> rk3_;  // built once the inlet exists (after the initial conditions)
 
   cudaGraphExec_t graph_[2] = {nullptr, nullptr};
   RunStats stats_;

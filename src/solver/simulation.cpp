@@ -27,6 +27,7 @@
 #include "physics/step_clock.hpp"
 #include "solver/effective_config.hpp"
 #include "solver/output_pipeline.hpp"
+#include "solver/rk3_step.hpp"
 #include "solver/turbulent_inlet.hpp"
 
 namespace elmm {
@@ -148,18 +149,11 @@ Simulation::Simulation(EffectiveConfig e, RunOptions o) : e_(std::move(e)), opt_
       b.allocate(std::size_t(gp_.nz));  // filled with the initial conditions
       sf_.spec[c].inlet_profile = b.get();
     }
-  tdiff_dynamic_ = e_.tdiff_dynamic;
   profiles_ = e_.profiles;
 
   poisson_ = std::make_unique<PoissonSolver>(cfg_, gp_);
   allocate();
   outputs_ = std::make_unique<OutputPipeline>(e_, opt_, gp_, pp_, sf_);
-}
-
-real* Simulation::scalar(int buffer, int kind) const {
-  for (int c = 0; c < n_scalars_; ++c)
-    if (scalar_kind_[std::size_t(c)] == kind) return sc_[buffer][std::size_t(c)].get();
-  return nullptr;
 }
 
 ScalarFields Simulation::scalars(int in_buffer) const {
@@ -610,6 +604,25 @@ void Simulation::initialize() {
   stream_.sync();
   drain(false);
 
+  Rk3Fields f;
+  f.u[0] = vel(0);
+  f.u[1] = vel(1);
+  f.adv = tmp3(adv_);
+  f.adv_filtered = tmp3(advf_);
+  f.tend = tmp3(tend_);
+  f.pr = pr_.get();
+  f.phi = phi_.get();
+  f.rhs = rhs_.get();
+  f.nu = nu_.get();
+  f.tdiff = tdiff_.get();
+  f.wm = wm_;
+  f.ob = &ob_;
+  f.scalars[0] = scalars(0);
+  f.scalars[1] = scalars(1);
+  f.solids = sc_solids_.get();
+  f.n_solids = n_solids_;
+  f.inlet = inlet_.get();
+  rk3_ = std::make_unique<Rk3Step>(e_, gp_, pp_, *poisson_, std::move(f));
   if (opt_.profile) prof_ = std::make_unique<StepProfiler>();
   if (opt_.use_graphs) build_graphs();
   stats_.init_seconds = seconds_since(t0);
@@ -679,97 +692,12 @@ real Simulation::initial_conditions() {
 }
 
 void Simulation::enqueue_step(int parity, cudaStream_t s) {
-  StepState* st = st_.get();
-  Vel in = vel(parity), out = vel(1 - parity);
-  const Vel adv = tmp3(adv_), advf = tmp3(advf_), tend = tmp3(tend_);
   const auto mark = [&](const char* label) {
     if (prof_) prof_->mark(label, s);
   };
-
-  int sc_in = parity;  // scalar ping-pong buffers swap with the velocity
-  launch_begin_step(st, s);
-  // step_xc before TimeStepLength: the inlet planes of this step, from the previous step's length
-  if (inlet_) launch_inlet_step(inlet_->device(), st, s);
-  mark("begin_step");
-  for (int stage = 1; stage <= 3; ++stage) {
-    const ScalarFields sf = scalars(sc_in);
-    // SubgridStresses + advection (+ TimeStepLength before the first stage)
-    launch_stage_prologue(gp_, pp_, in, adv, nu_.get(), tdiff_dynamic_ ? tdiff_.get() : nullptr, wm_, true, stage == 1,
-                          st, s);
-    mark("prologue");
-    if (ob_.enabled) {
-      // after BoundViscosity, as in SubgridStresses
-      launch_ib_viscosity(gp_, pp_, nu_.get(), tdiff_dynamic_ ? tdiff_.get() : nullptr, ob_, st, s);
-      launch_wall_points(gp_, pp_, in, ob_, st, s);
-      mark("ib_wall");
-    }
-    if (n_scalars_) {
-      launch_scalar_bounds(gp_, sf, st, s);  // BoundTemperature / BoundMoisture at the start of ScalarRK3
-      mark("scalar_bounds");
-    }
-    // Convection (explicit filter) + OtherTerms
-    if (pp_.filter) {
-      launch_replicate_ghosts(gp_, adv, st, s);  // BoundUVW(regime=2) on free-slip walls
-      launch_filter_xy(gp_, adv, advf, st, s);
-      mark("filter_xy");
-    }
-    MomentumArgs m{};
-    m.u = in;
-    m.temperature = scalar(sc_in, 0);
-    m.moisture = scalar(sc_in, 1);
-    m.adv = adv;
-    m.adv_xy = advf;
-    m.nu = nu_.get();
-    m.pr = pr_.get();
-    m.wm = wm_;
-    m.ob = &ob_;
-    m.tend = tend;
-    m.u_new = out;
-    launch_momentum(gp_, pp_, m, stage, st, s);
-    mark("momentum");
-    if (n_scalars_) {
-      launch_scalar_update(gp_, in, sf, stage, st, s);  // ScalarRK3
-      mark("scalars");
-    }
-    // BoundUVW(U2): the forcing-point stencils may read any ghost layer; the inlet's ghost cells
-    if (ob_.enabled || inlet_) launch_replicate_ghosts(gp_, out, st, s);
-    if (ob_.enabled) {
-      launch_ib_apply(gp_, out, ob_, true, st, s);  // IBMomentum(U2), BoundUVW(U2)
-      if (inlet_) launch_replicate_ghosts(gp_, out, st, s);
-      mark("ib_apply");
-    }
-    launch_boundary_flux_correction(gp_, out, inlet_partial(), cfg_.correct_mass_flux[West],
-                                    cfg_.correct_mass_flux[East], st, s);
-    // PressureCorrection (with IBMassSources)
-    launch_divergence(gp_, out, rhs_.get(), stage, st, s, ob_.enabled ? ob_.ib_faces : nullptr);
-    mark("divergence");
-    poisson_->solve(phi_.get(), rhs_.get(), s);
-    mark("poisson");
-    launch_projection(gp_, out, pr_.get(), phi_.get(), stage, true, st, s);
-    launch_replicate_ghosts(gp_, out, st, s);
-    mark("projection");
-    std::swap(in, out);  // exchange_alloc(U, U2)
-    sc_in = 1 - sc_in;
-    if (ob_.enabled) {
-      launch_ib_null(gp_, in, ob_, st, s);  // NullInterior, BoundUVW, IBMomentum, BoundUVW
-      launch_replicate_ghosts(gp_, in, st, s);
-      launch_ib_apply(gp_, in, ob_, true, st, s);
-      launch_replicate_ghosts(gp_, in, st, s);
-      mark("ib_apply");
-    }
-    if (n_solids_ > 0 && (scalar(sc_in, 0) || scalar(sc_in, 1))) {
-      // ScalarRK3 after the stage: temperature of solid cells from their fluid neighbours (which
-      // may be ghost cells of the updated field), moisture_ref in solid cells
-      const ScalarFields upd = scalars(sc_in);
-      launch_scalar_bounds(gp_, upd, st, s);
-      if (real* T = scalar(sc_in, 0))
-        launch_scalar_solids(gp_, T, sf_.mask, sc_solids_.get(), n_solids_, 0, real(0), st, s);
-      if (real* Q = scalar(sc_in, 1))
-        launch_scalar_solids(gp_, Q, sf_.mask, sc_solids_.get(), n_solids_, 1, cfg_.moisture_ref, st, s);
-      mark("scalar_solids");
-    }
-  }
-  outputs_->enqueue_end_of_step(solution(in, sc_in), false, st, s);  // time advance + OutTStep
+  rk3_->enqueue(parity, st_.get(), s, mark);
+  // time advance + OutTStep, on the buffers the step wrote
+  outputs_->enqueue_end_of_step(solution(vel(1 - parity), 1 - parity), false, st_.get(), s);
   mark("step_end");
 }
 
