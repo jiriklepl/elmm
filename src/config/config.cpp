@@ -50,6 +50,17 @@ real working(double v) {
 
 real parse_working(const std::string& s) { return working(parse_real(s)); }
 
+// A field whose value must be an object, name=(...); nullptr if absent. ELMM stops on any
+// other value (get_object_field_values: "Error, wrong field type"), so this throws.
+const TreeObject* object_field(FieldReader& r, const char* name, const std::string& file) {
+  const TreeField* f = r.read(name);
+  if (!f) return nullptr;
+  if (!f->is_object())
+    throw std::runtime_error(std::string("the field '") + name + "' of " + r.object().name + "() in " + file +
+                             " must be an object: " + name + "=(...)");
+  return &f->nested.front();
+}
+
 std::array<real, 3> read_vec3(const std::string& v) {
   auto items = split_list(v);
   std::array<real, 3> r{0, 0, 0};
@@ -137,9 +148,12 @@ void read_stg(const TreeObject& o, StgConfig& g, int side, const std::string& fi
     // side uses ELMM numbering 1..6 here (0 = unknown -> +x)
     g.direction = (side == 3 || side == 4) ? 2 : 1;
     // read by ELMM without effect here: stress_type is unused, the inlet plane belongs to the
-    // xcdf method and the profile files to profile=file (both rejected)
-    for (const char* k : {"stress_type", "inlet_plane_i", "inlet_plane_x", "mean_profile", "turbulence_profile"})
-      r.ignore(k);
+    // xcdf method and the profile files to profile=file (both rejected). ELMM still converts
+    // the numbers and stops on a malformed one.
+    r.read("stress_type", [](auto& f) { (void)parse_int(f.value); });
+    r.read("inlet_plane_i", [](auto& f) { (void)parse_int(f.value); });
+    r.read("inlet_plane_x", [](auto& f) { (void)parse_real(f.value); });
+    for (const char* k : {"mean_profile", "turbulence_profile"}) r.ignore(k);
   });
   if (g.T_lag <= 0) throw std::runtime_error("stg: T_Lag must be positive");
   if (g.L_y <= 0 || g.L_z <= 0) throw std::runtime_error("stg: L_y and L_z must be positive");
@@ -165,17 +179,18 @@ void read_boundconds(Config& c, const std::string& file) {
           c.btype[s] = t;
           if (z0 > 0) c.z0_side[s] = z0;
         }
-        if (const auto* stg = r.read("stg"); stg && stg->is_object() && t == BcType::TurbulentInlet) {
+        // ELMM reads stg=(...) on every side but uses it only for the turbulent inlet
+        if (const auto* stg = object_field(r, "stg", file); stg && t == BcType::TurbulentInlet) {
           if (sides.size() > 1)
             throw std::runtime_error("multiple sides selected for the turbulent inlet boundary condition in " + file);
-          read_stg(stg->nested.front(), c.stg, sides[0] + 1, file);  // get_stg_properties
+          read_stg(*stg, c.stg, sides[0] + 1, file);  // get_stg_properties
         }
         if (r.read("u")) unsupported("bc(u=...)");
       } else if (name == "ic") {
         std::array<real, 3> u_conf{0, 0, 0};
         r.read("Uinlet", [&](auto& f) { u_conf = read_vec3(f.value); });
         const real un = std::sqrt(u_conf[0] * u_conf[0] + u_conf[1] * u_conf[1] + u_conf[2] * u_conf[2]);
-        if (const auto* stg = r.read("stg"); stg && stg->is_object()) {
+        if (const auto* stg = object_field(r, "stg", file)) {
           int side = 0;  // a side with the turbulent inlet condition, if there is one
           for (int s = West; s <= North; ++s)
             if (side == 0 && c.btype[s] == BcType::TurbulentInlet) side = s + 1;
@@ -184,7 +199,7 @@ void read_boundconds(Config& c, const std::string& file) {
             c.stg.Uinlet = un;
             side = std::abs(u_conf[0]) >= std::abs(u_conf[1]) ? 1 : 3;
           }
-          read_stg(stg->nested.front(), c.stg, side, file);
+          read_stg(*stg, c.stg, side, file);
           c.inlet_type = InletType::Turbulent;
           r.ignore("inlet_type");  // get_ic: ignored with stg=(...)
         } else {
@@ -374,8 +389,8 @@ void read_frames(Config& c, const std::string& file) {
       r.read("interval", [&](auto& f) { interval = parse_real(f.value); });
       if (r.read("bbox")) unsupported("vtk_frame_domain bbox");
       r.ignore("distributed");  // parallel I/O only
-      if (const auto* fl = r.read("flags"); fl && fl->is_object()) {
-        conf::read_fields(fl->nested.front(), file, [&](FieldReader& fr) {
+      if (const auto* fl = object_field(r, "flags", file)) {
+        conf::read_fields(*fl, file, [&](FieldReader& fr) {
           fr.read("U", [&](auto& f) { flags.U = int(parse_int(f.value)); });
           fr.read("Pr", [&](auto& f) { flags.Pr = int(parse_int(f.value)); });
           fr.read("vorticity", [&](auto& f) { flags.vorticity = int(parse_int(f.value)); });
@@ -465,16 +480,22 @@ void read_output(Config& c, const std::string& file) {
   // switches of outputs that are not ported: accepted only when off
   for (const char* key : {"store%scalars_max", "store%scalars_intermitency", "store%avg_flux_scalar_sgs",
                           "store%scaltotsum_time", "store%avg_vorticity", "store%out_vorticity", "store%out_lambda2",
-                          "store%deposition", "store%tke", "store%dissip", "store%probes_fluxes"}) {
+                          "store%deposition", "store%tke", "store%dissip", "store%probes_fluxes", "store%u_interp",
+                          "store%v_interp", "store%w_interp", "store%delta_time"}) {
     int v = 0;
     get(key, v);
     if (v != 0) unsupported(std::string(key) + " = " + std::to_string(v));
   }
-  for (const std::string& k : nml.unread()) {
-    // display%... only selects what ELMM prints to the terminal
-    if (!k.starts_with("display%"))
-      std::fprintf(stderr, "Warning: output.conf entry '%s' is not supported and ignored.\n", k.c_str());
-  }
+  // used only by store%scalars_intermitency, which is rejected
+  nml.read("store%scalars_intermitency_threshold", [](const std::string& v) { (void)parse_real(v); });
+  // display%... only selects what ELMM prints to the terminal
+  for (const char* key : {"display%delta", "display%ustar", "display%tstar", "display%mstar"})
+    nml.read(key, [](const std::string& v) { (void)parse_int(v); });
+  // the namelist holds the members of ELMM's store and display (outputs.f90), and ELMM stops
+  // reading output.conf at any other name (read_namelist_output)
+  if (const auto unread = nml.unread(); !unread.empty())
+    throw std::runtime_error("'" + unread.front() + "' in " + file +
+                             " is not a member of ELMM's namelist &output (store%..., display%...)");
   // OutputScalarStats writes the variance only into scalars_avg.vtk, which needs the mean
   if (c.out.scalars_variance && !c.out.scalars_avg) {
     std::fprintf(stderr, "Warning: store%%scalars_variance is ignored without store%%scalars_avg (as in ELMM).\n");
@@ -680,23 +701,20 @@ void read_pressure_solution(Config& c, const std::string& file) {
   if (!conf::file_exists(file)) return;
   for (const TreeObject& o : conf::parse_tree_file(file)) {
     if (downcase(o.name) != "pressure_solution") continue;
-    FieldReader r(o);
-    r.read("bottom_pressure", [&](auto& f) { c.bottom_pressure = parse_working(f.value); });
-    static const char* side_names[6] = {"west", "east", "south", "north", "bottom", "top"};
-    for (int s = 0; s < 6; ++s)
-      r.read(std::string("correct_mass_flux_") + side_names[s],
-             [&](auto& f) { c.correct_mass_flux[std::size_t(s)] = parse_logical(f.value); });
-    r.read("correct_mass_flux", [&](auto& f) {
-      const auto items = split_list(f.value);
-      for (std::size_t s = 0; s < items.size() && s < 6; ++s) c.correct_mass_flux[s] = parse_logical(items[s]);
-    });
-    for (const auto& f : o.fields) {
+    conf::read_fields(o, file, [&](FieldReader& r) {
+      r.read("bottom_pressure", [&](auto& f) { c.bottom_pressure = parse_working(f.value); });
+      static const char* side_names[6] = {"west", "east", "south", "north", "bottom", "top"};
+      for (int s = 0; s < 6; ++s)
+        r.read(std::string("correct_mass_flux_") + side_names[s],
+               [&](auto& f) { c.correct_mass_flux[std::size_t(s)] = parse_logical(f.value); });
+      r.read("correct_mass_flux", [&](auto& f) {
+        const auto items = split_list(f.value);
+        for (std::size_t s = 0; s < items.size() && s < 6; ++s) c.correct_mass_flux[s] = parse_logical(items[s]);
+      });
       // the checks and reports only print
-      if (f.name == "bottom_pressure" || f.name == "check_divergence" || f.name == "check_mass_flux" ||
-          f.name == "report_mass_flux" || f.name == "report_total_mass_flux" || f.name.starts_with("correct_mass_flux"))
-        continue;
-      unsupported("pressure_solution(" + f.name + "=...)");
-    }
+      for (const char* k : {"check_divergence", "check_mass_flux", "report_mass_flux", "report_total_mass_flux"})
+        r.read(k, [](auto& f) { (void)parse_logical(f.value); });
+    });
   }
 }
 

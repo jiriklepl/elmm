@@ -166,6 +166,42 @@ TEST_CASE("invalid configurations are rejected with a message", "[config]") {
       {.what = "an unknown frame flag",
        .edit = [](const fs::path& d) { replace_text(d / "frames.conf", "flags = (Pr=1)", "flags = (Pr=1, p=1)"); },
        .message = "unknown or unsupported field 'p' in ()"},
+      {.what = "an output.conf entry ELMM does not know",
+       .edit =
+           [](const fs::path& d) {
+             replace_text(d / "output.conf", "store%avg_U = 3", "store%avg_U = 3, store%avgu = 1");
+           },
+       .message = "'store%avgu' in"},
+      {.what = "an unknown display switch",
+       .edit =
+           [](const fs::path& d) {
+             replace_text(d / "output.conf", "store%avg_U = 3", "store%avg_U = 3, display%dt = 1");
+           },
+       .message = "'display%dt' in"},
+      {.what = "an output ELMM writes and elmm-gpu does not",
+       .edit =
+           [](const fs::path& d) {
+             replace_text(d / "output.conf", "store%avg_U = 3", "store%avg_U = 3, store%U_interp = 1");
+           },
+       .message = "store%u_interp = 1"},
+      {.what = "stg that is not an object",
+       .edit =
+           [](const fs::path& d) {
+             replace_text(d / "boundconds.conf", "type=noslip,\n)\n\nbc(\n  side=bottom",
+                          "type=noslip,\n  stg=1,\n)\n\nbc(\n  side=bottom");
+           },
+       .message = "the field 'stg' of bc()"},
+      {.what = "a malformed number ELMM converts and does not use",
+       .edit =
+           [](const fs::path& d) { replace_text(d / "boundconds.conf", "T_Lag=0.2,", "T_Lag=0.2, inlet_plane_i=x,"); },
+       .message = "invalid integer"},
+      {.what = "a misspelt mass-flux correction",
+       .edit =
+           [](const fs::path& d) {
+             write_lines(d / "pressure_solution.conf",
+                         {"pressure_solution(", "  correct_mass_flux_wst = .true.,", ")"});
+           },
+       .message = "field 'correct_mass_flux_wst' in pressure_solution()"},
       {.what = "a clock time limit without a unit",
        .edit =
            [](const fs::path& d) {

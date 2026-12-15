@@ -475,7 +475,10 @@ Ideas not yet implemented:
 Anything outside this list is rejected at start-up with a message naming the feature.
 So are fields of the tree-structured files (`time_stepping.conf`, `boundconds.conf`,
 `frames.conf`, ...) that nothing reads: ELMM skips them, so that a misspelt name would
-silently keep its default.
+silently keep its default. As in ELMM, `output.conf` may only hold members of `store`
+and `display`, and `stg=` and `flags=` must be objects, `name=(...)`; ELMM stops on
+anything else. Numbers that ELMM converts but that have no effect here (such as
+`inlet_plane_i` of the turbulence generator) must still be valid numbers.
 
 - **Grid:** uniform (no grid files), at least 8 cells per direction, at most 262140
   in y and 16383 in z (CUDA launches at most 65535 blocks along y and z); with the 3
@@ -536,7 +539,8 @@ silently keep its default.
   profile, or `ic(inlet_type=zero|constant|shear|parabolic|geostrophic)`.
 - **Time stepping:** variable time steps (CFL), with `dt_min` ≤ `dt_max`;
   `clock_time_limit` (with a unit: s, m, h, d or w) and `check_period`.
-- **Other files:** `pressure_solution.conf` (`bottom_pressure`, `check_divergence`,
+- **Other files:** `pressure_solution.conf` (`bottom_pressure`; `check_divergence`,
+  `check_mass_flux`, `report_mass_flux` and `report_total_mass_flux`, which only print;
   and `correct_mass_flux_west` / `correct_mass_flux_east`, which spread the net flux
   through the open sides over them before the Poisson solve; ignored on wall and
   periodic sides, as in ELMM, where it changes nothing on free-slip ones),
@@ -562,7 +566,8 @@ silently keep its default.
   - 4th-order projection and diffusion, implicit diffusion;
   - liquid water, sponges that act, fixed flow rate, probes, staggered frames,
     3D frames, vorticity / lambda2 frames, `scalars_max`, `scalars_intermitency`,
-    `avg_flux_scalar_sgs`, `scaltotsum_time`;
+    `avg_flux_scalar_sgs`, `scaltotsum_time`, the interpolation outputs `U_interp`,
+    `V_interp`, `W_interp`, `delta_time.unf`;
   - grids from files, steady runs, constant time steps, restarts;
   - MPI / multiple domains.
 
