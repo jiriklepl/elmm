@@ -118,9 +118,9 @@ __global__ void frames_kernel(GridParams gp, const real* __restrict__ U, const r
   const int np = na * nb;
   const long slot = st->frame_number[f] % d.capacity;
   real* out = d.data + slot * long(d.nvalues) * np;
-  real* outT = out + long(1 + d.nscal) * np;
-  real* outQ = outT + (d.temperature ? np : 0);
-  real* outU = outQ + (d.moisture ? np : 0);
+  real* outT = out + long(d.temperature_plane()) * np;
+  real* outQ = out + long(d.moisture_plane()) * np;
+  real* outU = out + long(d.velocity_plane()) * np;
   const real ref = st->pr_ref;
   const Layout& L = gp.L;
   for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < np; t += gridDim.x * blockDim.x) {
@@ -150,7 +150,7 @@ __global__ void frame_scalar_kernel(GridParams gp, const real* __restrict__ S, i
   const int nb = d.direction == 3 ? gp.ny : gp.nz;
   const int np = na * nb;
   const long slot = st->frame_number[f] % d.capacity;
-  real* out = d.data + slot * long(d.nvalues) * np + long(1 + (d.sum ? 0 : l)) * np;
+  real* out = d.data + slot * long(d.nvalues) * np + long(d.scalar_plane(l)) * np;
   const Layout& L = gp.L;
   for (int t = blockIdx.x * blockDim.x + threadIdx.x; t < np; t += gridDim.x * blockDim.x) {
     const int a = t % na + 1, b = t / na + 1;

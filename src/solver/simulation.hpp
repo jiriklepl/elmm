@@ -7,12 +7,14 @@
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
 #include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "init/stg.hpp"
 #include "io/outputs.hpp"
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
 #include "physics/state.hpp"
 #include "solver/effective_config.hpp"
+#include "solver/output_pipeline.hpp"
 
 namespace elmm {
 
@@ -49,9 +51,10 @@ class Simulation {
   [[nodiscard]] HostField download_scalar(
       int kind) const;  // current temperature (0), moisture (1), passive scalar l (2 + l)
   [[nodiscard]] StepState state() const;
-  [[nodiscard]] const std::vector<TimeSeriesSample>& series() const { return series_; }
+  // time-series samples not yet written
+  [[nodiscard]] const std::vector<TimeSeriesSample>& series() const { return outputs_->series(); }
   // scalsum_time samples not yet written: [sample][passive scalar]
-  [[nodiscard]] const std::vector<real>& scalar_sums() const { return scalsum_series_; }
+  [[nodiscard]] const std::vector<real>& scalar_sums() const { return outputs_->scalar_sums(); }
 
  private:
   [[nodiscard]] Vel vel(int buffer) const {
@@ -63,6 +66,8 @@ class Simulation {
   // Scalar field of kind `kind` (see scalar_kind_) in ping-pong buffer `buffer`, or nullptr.
   [[nodiscard]] real* scalar(int buffer, int kind) const;
   [[nodiscard]] ScalarFields scalars(int in_buffer) const;
+  // what the outputs read: velocity `u` and the scalars of buffer `sc_buffer`
+  [[nodiscard]] StepSolution solution(CVel u, int sc_buffer) const;
   void allocate();
   void initial_conditions();
   void enqueue_step(int parity, cudaStream_t s);
@@ -80,14 +85,12 @@ class Simulation {
   PhysicsParams pp_;
   Stream stream_;
   std::unique_ptr<PoissonSolver> poisson_;
-  std::unique_ptr<OutputWriter> out_;
 
   // ---- device fields (common Layout) ----
   DeviceBuffer<real> u_[2][3];        // ping-pong velocity (U, V, W)
   DeviceBuffer<real> tend_[3];        // RK tendency kept between stages (Ustar)
   DeviceBuffer<real> adv_[3];         // advection tendency with ghosts
   DeviceBuffer<real> advf_[3];        // xy-filtered advection tendency
-  DeviceBuffer<real> avg_[3], pr_avg_;
   DeviceBuffer<real> pr_, phi_, rhs_, nu_;
   DeviceBuffer<real> wm_ustar_, wm_flux_, wm_ustar_y_, wm_flux_y_;
   WallModel wm_{};
@@ -98,16 +101,11 @@ class Simulation {
   std::vector<int> scalar_kind_;
   std::vector<DeviceBuffer<real>> sc_[2];     // ping-pong per scalar
   std::vector<DeviceBuffer<real>> sc_tend_;   // tendency kept between stages
-  std::vector<DeviceBuffer<real>> sc_avg_;    // time averages (or unallocated)
-  std::vector<DeviceBuffer<real>> sc_var_;    // <s^2> (scalars_variance, passive scalars)
-  std::vector<DeviceBuffer<real>> sc_fl_;     // mean fluxes [3 * scalar + component] (avg_flux_scalar)
   std::vector<DeviceBuffer<real>> area_src_;  // area-source tendencies per scalar (or unallocated)
   DeviceBuffer<real> tdiff_;          // turbulent diffusivity
   bool tdiff_dynamic_ = false;        // ComputeTDiff every stage (with buoyancy); frozen otherwise
   ScalarFields sf_{};                 // sides, diffusivity; field pointers set per stage
   DeviceBuffer<real> pr_grad_prof_[2];  // pressure-gradient profiles in x and y (per level)
-  [[nodiscard]] bool passive(int c) const { return scalar_kind_[std::size_t(c)] >= 2; }
-  bool scalar_stats_ = false;  // passive-scalar statistics read the ghost cells at the step end
 
   // ---- obstacles (immersed boundaries) and general wall-model points ----
   bool general_walls_ = false;  // obstacles, or wall-model walls in x
@@ -116,7 +114,6 @@ class Simulation {
   std::vector<int> utype_[3];  // velocity point types (initial conditions)
   DeviceBuffer<IBPointDev> ob_ib_, ob_scalfl_;
   DeviceBuffer<real> ob_ib_val_;
-  DeviceBuffer<unsigned char> frame_solid_;
   // ---- turbulent inlet (west) with an outflow (east) ----
   std::unique_ptr<SyntheticTurbulenceGenerator> stg_;  // host: random streams of the generator
   InletDev inlet_;
@@ -137,54 +134,15 @@ class Simulation {
   DeviceBuffer<WallRec> ob_wall_rec_;
   void setup_obstacles();
 
-  // ---- avg_UU_prime ----
-  std::vector<DeviceBuffer<real>> stress_buf_;
-  StressStats stress_{};
+  bool profiles_ = false;  // vertical profiles: the initial conditions update the scalar wall points
 
-  // ---- scalsum_time: volume integrals of the passive scalars per sample ----
-  DeviceBuffer<real> scalsum_partial_, scalsum_ring_;
-  PinnedBuffer<real> scalsum_host_;
-  std::vector<real> scalsum_series_;  // [sample][scalar], drained
-  void enqueue_scalar_sums(int sc_buffer, cudaStream_t s);
-
-  // ---- vertical profiles (profiles.conf) ----
-  bool profiles_ = false;
-  ProfileBuffers pb_{};
-  DeviceBuffer<real> prof_cur_, prof_part_, prof_flux_, prof_flux_part_, prof_win_, prof_ring_;
-  DeviceBuffer<double> prof_win_start_, prof_win_end_;
-  struct ProfileWindow {
-    std::string dir;
-    real end;
-    bool saved = false;
-  };
-  std::vector<ProfileWindow> prof_windows_;
-  std::string prof_inst_dir_;
-  struct {
-    bool enabled = false;
-    real start = 0, end = 0, interval = 0;
-  } prof_inst_;
-  long prof_inst_written_ = -1;
-  void setup_profiles();
-  void end_of_step_outputs(CVel u, int sc_buffer, cudaStream_t s);  // ComputeViscsWM + profiles
-  void drain_profiles(bool final);
-
-  // ---- device state, time series and frame rings ----
+  // ---- device step state ----
   DeviceBuffer<StepState> st_;
   PinnedBuffer<StepState> st_host_;
   StepState st0_{};
-  int ts_cap_ = 0;
-  DeviceBuffer<TimeSeriesSample> ts_;
-  PinnedBuffer<TimeSeriesSample> ts_host_;
-  long ts_drained_ = 0;
   std::unique_ptr<StepProfiler> prof_;
-  std::vector<TimeSeriesSample> series_;
-  FrameSet frames_{};
-  std::vector<DeviceBuffer<real>> frame_data_;
-  std::vector<DeviceBuffer<double>> frame_times_;
-  std::vector<PinnedBuffer<real>> frame_host_;
-  std::vector<PinnedBuffer<double>> frame_times_host_;
-  std::vector<long> frames_written_;
-  std::vector<std::vector<double>> frame_time_log_;
+
+  std::unique_ptr<OutputPipeline> outputs_;
 
   cudaGraphExec_t graph_[2] = {nullptr, nullptr};
   RunStats stats_;

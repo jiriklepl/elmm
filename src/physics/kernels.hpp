@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/grid.hpp"
+#include "core/layout.hpp"
 #include "physics/state.hpp"
 
 namespace elmm {
@@ -185,16 +186,27 @@ struct ObstacleDev {
   int n_ground_pr = 0;
 };
 
+// A frame domain and its ring of slots. A slot holds `nvalues` planes in this order: p, the
+// passive scalars (or their sum), temperature, moisture, then u, v, w interleaved.
 struct FrameDesc {
-  int direction;  // 1 x, 2 y, 3 z (normal of the slice)
-  int index;      // cell index of the slice
-  int capacity;   // ring capacity (frames)
-  int nvalues;    // values per point: p, [passive scalars or their sum], [temperature], [moisture], u, v, w
-  int nscal;      // passive-scalar planes: one per scalar, or one for their sum
-  bool sum;       // the single passive-scalar plane is the sum of the scalars
-  bool temperature, moisture;
-  real* data;     // capacity * nvalues * plane values: p, scalars, T, q, then (u,v,w) interleaved
-  double* times;  // capacity
+  int direction = 3;  // 1 x, 2 y, 3 z (normal of the slice)
+  int index = 0;      // cell index of the slice
+  int capacity = 0;   // ring capacity (frames)
+  int nvalues = 0;    // planes of a slot (values per point)
+  int nscal = 0;      // passive-scalar planes: one per scalar, or one for their sum
+  bool sum = false;   // the single passive-scalar plane is the sum of the scalars
+  bool temperature = false, moisture = false;
+  real* data = nullptr;     // capacity * nvalues * plane values
+  double* times = nullptr;  // capacity
+
+  [[nodiscard]] ELMM_HD static int values(int nscal, bool temperature, bool moisture) {
+    return 4 + nscal + int(temperature) + int(moisture);
+  }
+  // first plane of each quantity in a slot
+  [[nodiscard]] ELMM_HD int scalar_plane(int l) const { return 1 + (sum ? 0 : l); }
+  [[nodiscard]] ELMM_HD int temperature_plane() const { return 1 + nscal; }
+  [[nodiscard]] ELMM_HD int moisture_plane() const { return 1 + nscal + int(temperature); }
+  [[nodiscard]] ELMM_HD int velocity_plane() const { return 1 + nscal + int(temperature) + int(moisture); }
 };
 
 struct FrameSet {

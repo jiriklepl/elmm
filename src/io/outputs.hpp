@@ -7,6 +7,7 @@
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "physics/kernels.hpp"
 #include "physics/state.hpp"
 #include "solver/effective_config.hpp"
 
@@ -62,11 +63,11 @@ class OutputWriter {
   void init_time_series() const;
   void append_time_series(const std::vector<TimeSeriesSample>& samples) const;
 
-  [[nodiscard]] int frame_index(int domain) const { return frame_index_[domain]; }
   [[nodiscard]] bool tflux_series() const;
   [[nodiscard]] bool mflux_series() const;
   [[nodiscard]] int frame_plane_size(int domain) const;
-  [[nodiscard]] int frame_scalars(int domain) const;  // passive-scalar planes: one each, or one for their sum
+  // The slice and the slot layout of a frame domain (no ring: capacity and buffers unset).
+  [[nodiscard]] FrameDesc frame_layout(int domain) const;
 
  private:
   struct CellBlock {
@@ -77,8 +78,6 @@ class OutputWriter {
   // `after` are written after the velocity vectors
   void write_cell_vtk(const std::string& path, const std::vector<CellBlock>& scalars, const HostField* U,
                       const HostField* V, const HostField* W, const std::vector<CellBlock>& after = {}) const;
-  [[nodiscard]] bool frame_temperature(int domain) const;
-  [[nodiscard]] bool frame_moisture(int domain) const;
   void write_staggered(const std::string& path, const char* name, int comp, const HostField& F) const;
 
   const Config& c_;

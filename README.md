@@ -156,7 +156,10 @@ src/
   solver/effective_config.*   the effective configuration: command-line overrides and the values ELMM
                               derives (time-step bounds, wall-model mode, SGS constants, scalar sides,
                               ground fluxes, ring capacities), worked out once on the host
-  solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching, outputs
+  solver/output_pipeline.*    the output pipeline: accumulation buffers, the rings the device fills during a
+                              batch (time series, scalar sums, frames, instantaneous profiles), draining
+                              them, and the files; one end-of-step sequence for the initial state and steps
+  solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching
 tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regressions);
                               tests/cases: small variants of the examples for the features they do not use
 cases/                        the four ELMM examples (DIPLOS and horseshoe converted to the current format)

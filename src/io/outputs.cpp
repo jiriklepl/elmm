@@ -14,6 +14,7 @@
 #include "io/out_file.hpp"
 #include "io/vtk.hpp"
 #include "physics/kappa.hpp"
+#include "physics/kernels.hpp"
 #include "physics/state.hpp"
 #include "solver/effective_config.hpp"
 
@@ -272,11 +273,18 @@ void OutputWriter::append_scalar_sums(const std::vector<real>& v) const {
   f.write(v.data(), v.size() * sizeof(real));
 }
 
-bool OutputWriter::frame_temperature(int d) const { return c_.enable_buoyancy && c_.frames[d].flags.temperature; }
-bool OutputWriter::frame_moisture(int d) const { return c_.enable_moisture && c_.frames[d].flags.moisture; }
-int OutputWriter::frame_scalars(int d) const {
-  if (c_.frames[d].flags.scalars == 1) return c_.num_scalars;
-  return c_.frames[d].flags.sumscalars == 1 && c_.num_scalars > 0 ? 1 : 0;
+FrameDesc OutputWriter::frame_layout(int d) const {
+  const FrameFlags& fl = c_.frames[d].flags;
+  FrameDesc fd;
+  fd.direction = c_.frames[d].direction;
+  fd.index = frame_index_[d];
+  // passive scalars one by one, or one plane for their sum
+  fd.nscal = fl.scalars == 1 ? c_.num_scalars : (fl.sumscalars == 1 && c_.num_scalars > 0 ? 1 : 0);
+  fd.sum = fl.scalars != 1;
+  fd.temperature = c_.enable_buoyancy && fl.temperature;
+  fd.moisture = c_.enable_moisture && fl.moisture;
+  fd.nvalues = FrameDesc::values(fd.nscal, fd.temperature, fd.moisture);
+  return fd;
 }
 
 void OutputWriter::write_frame(int d, long number, const real* data) const {
@@ -289,29 +297,19 @@ void OutputWriter::write_frame(int d, long number, const real* data) const {
   const std::string path = dir_ + "frame-" + fr.label + "-" + std::to_string(number) + ".vtk";
   VtkFile f(path, x, y, z);
   const auto np = std::size_t(frame_plane_size(d));
-  const bool ft = frame_temperature(d), fq = frame_moisture(d);
-  const int ns = frame_scalars(d);
-  const std::size_t nv = 4 + std::size_t(ns) + std::size_t(ft) + std::size_t(fq);
-  std::vector<float> buf(nv * np);
-  for (std::size_t t = 0; t < nv * np; ++t) buf[t] = static_cast<float>(data[t]);
-  const float* q = buf.data();
-  if (fr.flags.Pr) f.scalars("p", q, np);
-  q += np;
-  for (int l = 0; l < ns; ++l) {
+  const FrameDesc fd = frame_layout(d);
+  std::vector<float> buf(std::size_t(fd.nvalues) * np);
+  for (std::size_t t = 0; t < buf.size(); ++t) buf[t] = static_cast<float>(data[t]);
+  const auto plane = [&](int k) { return buf.data() + std::size_t(k) * np; };
+  if (fr.flags.Pr) f.scalars("p", plane(0), np);
+  for (int l = 0; l < fd.nscal; ++l) {
     char name[16] = "scalar";
-    if (fr.flags.scalars == 1) std::snprintf(name, sizeof name, "scalar%02d", (l + 1) % 100);
-    f.scalars(name, q, np);
-    q += np;
+    if (!fd.sum) std::snprintf(name, sizeof name, "scalar%02d", (l + 1) % 100);
+    f.scalars(name, plane(fd.scalar_plane(l)), np);
   }
-  if (ft) {
-    f.scalars("temperature", q, np);
-    q += np;
-  }
-  if (fq) {
-    f.scalars("moisture", q, np);
-    q += np;
-  }
-  if (fr.flags.U) f.vectors("u", q, np);
+  if (fd.temperature) f.scalars("temperature", plane(fd.temperature_plane()), np);
+  if (fd.moisture) f.scalars("moisture", plane(fd.moisture_plane()), np);
+  if (fr.flags.U) f.vectors("u", plane(fd.velocity_plane()), np);
 }
 
 void OutputWriter::write_frame_times(int d, const std::vector<double>& times) const {

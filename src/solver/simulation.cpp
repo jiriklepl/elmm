@@ -26,6 +26,7 @@
 #include "physics/state.hpp"
 #include "physics/step_clock.hpp"
 #include "solver/effective_config.hpp"
+#include "solver/output_pipeline.hpp"
 
 namespace elmm {
 
@@ -150,8 +151,8 @@ Simulation::Simulation(EffectiveConfig e, RunOptions o) : e_(std::move(e)), opt_
   profiles_ = e_.profiles;
 
   poisson_ = std::make_unique<PoissonSolver>(cfg_, gp_);
-  out_ = std::make_unique<OutputWriter>(e_, opt_.output_dir, opt_.write_outputs);
   allocate();
+  outputs_ = std::make_unique<OutputPipeline>(e_, opt_, gp_, pp_, sf_);
 }
 
 real* Simulation::scalar(int buffer, int kind) const {
@@ -188,34 +189,23 @@ void Simulation::allocate() {
   };
   for (auto& buf : u_)
     for (auto& c : buf) alloc(c);
-  const bool averaging = e_.averaging;
   for (int c = 0; c < 3; ++c) {
     alloc(tend_[c]);
     alloc(adv_[c]);
     if (pp_.filter) alloc(advf_[c]);  // read by the momentum kernel only with the filter
-    if (averaging) alloc(avg_[c]);
   }
-  if (averaging) alloc(pr_avg_);
   alloc(pr_);
   alloc(phi_);
   alloc(rhs_);
   alloc(nu_);
   const auto ns = std::size_t(n_scalars_);
-  for (const auto& v : {&sc_[0], &sc_[1], &sc_tend_, &sc_avg_, &sc_var_, &area_src_}) v->resize(ns);
-  sc_fl_.resize(3 * ns);
+  for (const auto& v : {&sc_[0], &sc_[1], &sc_tend_, &area_src_}) v->resize(ns);
   for (std::size_t c = 0; c < ns; ++c) {
     alloc(sc_[0][c]);
     alloc(sc_[1][c]);
     alloc(sc_tend_[c]);
-    const int kind = scalar_kind_[c];
-    const bool avg = kind == 0 ? cfg_.out.avg_temperature : kind == 1 ? cfg_.out.avg_moisture : cfg_.out.scalars_avg;
-    if (averaging && avg) alloc(sc_avg_[c]);
-    if (averaging && kind >= 2 && cfg_.out.scalars_variance) alloc(sc_var_[c]);
-    if (averaging && kind >= 2 && cfg_.out.avg_flux_scalar)
-      for (int a = 0; a < 3; ++a) alloc(sc_fl_[3 * c + std::size_t(a)]);
   }
   if (n_scalars_ > 0) alloc(tdiff_);
-  scalar_stats_ = e_.scalar_stats;
 
   // ---- area sources (InitAreaSources): the first fluid cell above the floor in each
   // column whose centre lies in the circle; the total release is spread over their volume ----
@@ -266,17 +256,6 @@ void Simulation::allocate() {
     }
   }
 
-  // ---- avg_UU_prime: <uu>, <vv>, <ww>, <uv>, <uw>, <vw> and their subgrid parts, subgrid TKE ----
-  if (averaging && cfg_.out.avg_UU_prime > 0) {
-    stress_buf_.resize(13);
-    for (auto& b : stress_buf_) alloc(b);
-    real** dst[13] = {&stress_.uu,     &stress_.vv,     &stress_.ww,     &stress_.uv,     &stress_.uw,
-                      &stress_.vw,     &stress_.uu_sgs, &stress_.vv_sgs, &stress_.ww_sgs, &stress_.uv_sgs,
-                      &stress_.uw_sgs, &stress_.vw_sgs, &stress_.tke_sgs};
-    for (int q = 0; q < 13; ++q) *dst[q] = stress_buf_[std::size_t(q)].get();
-    stress_.tke_width = e_.tke_width;
-  }
-
   // ---- imposed pressure gradient: the profiles of the axes that have one ----
   {
     for (std::size_t a = 0; a < 2; ++a) {
@@ -311,51 +290,6 @@ void Simulation::allocate() {
 
   st_.allocate(1);
   st_host_.allocate(1);
-  ts_cap_ = e_.series_capacity;
-  ts_.allocate(std::size_t(ts_cap_));
-  ts_host_.allocate(std::size_t(ts_cap_));
-  if (cfg_.out.scalsum_time && cfg_.num_scalars > 0) {
-    const auto n = std::size_t(cfg_.num_scalars);
-    scalsum_partial_.allocate(n * kScalarSumBlocks);
-    scalsum_ring_.allocate(n * std::size_t(ts_cap_));
-    scalsum_host_.allocate(n * std::size_t(ts_cap_));
-  }
-
-  frames_.n = int(cfg_.frames.size());
-  for (int f = 0; f < frames_.n; ++f) {
-    const auto& fr = cfg_.frames[f];
-    const long fcap = e_.frame_capacity[std::size_t(f)];
-    const auto np = std::size_t(out_->frame_plane_size(f));
-    const bool ft = cfg_.enable_buoyancy && fr.flags.temperature, fq = cfg_.enable_moisture && fr.flags.moisture;
-    const int ns = out_->frame_scalars(f);
-    const int nv = 4 + ns + int(ft) + int(fq);
-    frame_data_.emplace_back(std::size_t(fcap) * nv * np);
-    frame_times_.emplace_back(std::size_t(fcap));
-    frame_host_.emplace_back(std::size_t(fcap) * nv * np);
-    frame_times_host_.emplace_back(std::size_t(fcap));
-    frames_.f[f] = FrameDesc{.direction = fr.direction,
-                             .index = out_->frame_index(f),
-                             .capacity = int(fcap),
-                             .nvalues = nv,
-                             .nscal = ns,
-                             .sum = fr.flags.scalars != 1,
-                             .temperature = ft,
-                             .moisture = fq,
-                             .data = frame_data_.back().get(),
-                             .times = frame_times_.back().get()};
-  }
-  frames_.temperature_ref = cfg_.temperature_ref;
-  frames_.moisture_ref = cfg_.moisture_ref;
-  if (frames_.n > 0 && !prtype_.empty()) {  // obstacles
-    std::vector<unsigned char> solid(prtype_.size());
-    for (std::size_t q = 0; q < solid.size(); ++q) solid[q] = prtype_[q] > 0;
-    frame_solid_.allocate(solid.size());
-    frame_solid_.upload(solid.data(), solid.size());
-    frames_.solid = frame_solid_.get();
-  }
-  frames_written_.assign(frames_.n, -1);
-  frame_time_log_.assign(frames_.n, {});
-  if (profiles_) setup_profiles();
 }
 
 // Immersed boundaries and wall-model points of the obstacles (GetSolidBodiesBC,
@@ -639,119 +573,6 @@ void Simulation::setup_obstacles() {
       e_.obstacle_seconds + seconds_since(t0));
 }
 
-// AllocateOutputs: the averaging windows and the instantaneous profiles.
-void Simulation::setup_profiles() {
-  const auto& pc = cfg_.profiles;
-  const real t0 = real(e_.ts.start_time), t1 = real(e_.ts.end_time);
-  const real avg_end = std::min(pc.average_end, t1), run_end = std::min(pc.running_end, t1);
-  const real inst_end = std::min(pc.instant_end, t1);
-  const real avg_start = std::max(pc.average_start, t0), run_start = std::max(pc.running_start, t0);
-  const real inst_start = std::max(pc.instant_start, t0);
-  std::vector<double> ws, we;
-  const std::string dir = opt_.output_dir + (opt_.output_dir.empty() || opt_.output_dir.back() == '/' ? "" : "/");
-  if (avg_end > avg_start) {
-    prof_windows_.push_back({.dir = dir + "average_profiles/", .end = avg_end});
-    ws.push_back(avg_start);
-    we.push_back(avg_end);
-  }
-  if (run_end > run_start && pc.running_interval > 0) {
-    const long n = long(std::ceil((run_end - run_start) / pc.running_interval));
-    for (long k = 1; k <= n; ++k) {
-      const real a = run_start + real(k - 1) * pc.running_interval, b = run_start + real(k) * pc.running_interval;
-      prof_windows_.push_back({.dir = dir + "average_profiles-" + std::to_string(k) + "/", .end = b});
-      ws.push_back(a);
-      we.push_back(b);
-    }
-  }
-  const bool inst = inst_end > inst_start;
-  if (inst) prof_inst_dir_ = dir + "instant_profiles/";
-  if (opt_.write_outputs) {
-    for (const auto& w : prof_windows_) std::filesystem::create_directories(w.dir);
-    if (inst) std::filesystem::create_directories(prof_inst_dir_);
-  }
-
-  ProfileBuffers& pb = pb_;
-  pb.nlev = gp_.nz + 2;
-  const std::size_t n = std::size_t(kNumProfileQuantities) * std::size_t(pb.nlev);
-  prof_cur_.allocate(n);
-  prof_cur_.zero();
-  pb.cur = prof_cur_.get();
-  {  // about 16 blocks of the column sums per multiprocessor, at least 256 columns each
-    int device = 0, sms = 1;
-    cuda_check(cudaGetDevice(&device));
-    cuda_check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device));
-    const int ncol = gp_.nx * gp_.ny;
-    pb.chunks = std::clamp(div_up(16L * sms, pb.nlev), 1, std::max(1, ncol / 256));
-    prof_part_.allocate(n * std::size_t(pb.chunks));
-    pb.part = prof_part_.get();
-  }
-  if (n_scalars_) {  // temperature (0) and moisture (1); passive scalars have no profiles here
-    prof_flux_.allocate(2 * std::size_t(pb.nlev));
-    prof_flux_.zero();
-    pb.adv_flux = prof_flux_.get();
-    sf_.flux_profile = pb.adv_flux;
-    const std::size_t np = scalar_flux_partial_size(gp_);
-    prof_flux_part_.allocate(2 * np);
-    for (int c = 0; c < n_scalars_; ++c)
-      if (!passive(c)) {
-        const auto kind = static_cast<std::size_t>(scalar_kind_[std::size_t(c)]);
-        sf_.spec[std::size_t(c)].flux_profile = pb.adv_flux + std::ptrdiff_t(kind) * pb.nlev;
-        sf_.spec[std::size_t(c)].flux_partial = prof_flux_part_.get() + kind * np;
-      }
-  }
-  pb.tke_width = e_.tke_width;
-  pb.ground_tflux = e_.ground_sum.tflux;
-  pb.ground_mflux = e_.ground_sum.mflux;
-  pb.n_windows = int(prof_windows_.size());
-  if (pb.n_windows) {
-    prof_win_.allocate(n * prof_windows_.size());
-    prof_win_.zero();
-    prof_win_start_.allocate(ws.size());
-    prof_win_end_.allocate(we.size());
-    prof_win_start_.upload(ws.data(), ws.size());
-    prof_win_end_.upload(we.data(), we.size());
-    pb.win = prof_win_.get();
-    pb.win_start = prof_win_start_.get();
-    pb.win_end = prof_win_end_.get();
-  }
-  pb.inst_capacity = e_.profile_capacity;
-  prof_ring_.allocate(n * std::size_t(pb.inst_capacity));
-  pb.inst_ring = prof_ring_.get();
-
-  prof_inst_ = {.enabled = inst, .start = inst_start, .end = inst_end, .interval = pc.instant_interval};
-}
-
-// OutTStep, before the time series: with profiles, ComputeViscsWM on the
-// end-of-step velocity, the scalar ghost cells, then the profile sums.
-void Simulation::end_of_step_outputs(CVel u, int sc_buffer, cudaStream_t s) {
-  if (!profiles_) return;
-  StepState* st = st_.get();
-  launch_profile_sums(gp_, pp_, u, nu_.get(), n_scalars_ ? tdiff_.get() : nullptr, scalar(sc_buffer, 0),
-                      scalar(sc_buffer, 1), pb_, st, s);
-  launch_profile_accumulate(pb_, st, s);
-}
-
-void Simulation::drain_profiles(bool final) {
-  if (!profiles_ || !opt_.write_outputs) return;
-  const std::size_t n = std::size_t(kNumProfileQuantities) * std::size_t(pb_.nlev);
-  std::vector<real> buf(n);
-  const StepState& s = st_host_[0];
-  for (long k = prof_inst_written_ + 1; k <= s.prof_inst_number; ++k) {
-    const long slot = k % pb_.inst_capacity;
-    cuda_check(cudaMemcpy(buf.data(), pb_.inst_ring + slot * long(n), n * sizeof(real), cudaMemcpyDeviceToHost));
-    save_profiles(e_, buf, prof_inst_dir_, k + 1);
-  }
-  prof_inst_written_ = s.prof_inst_number;
-  for (std::size_t w = 0; w < prof_windows_.size(); ++w) {
-    auto& win = prof_windows_[w];
-    // no later step can add to a window that ended before the current time
-    if (win.saved || !(final || real(s.time) > win.end)) continue;
-    cuda_check(cudaMemcpy(buf.data(), pb_.win + w * n, n * sizeof(real), cudaMemcpyDeviceToHost));
-    save_profiles(e_, buf, win.dir, 0);
-    win.saved = true;
-  }
-}
-
 void Simulation::upload_state() { cuda_check(cudaMemcpy(st_.get(), &st0_, sizeof(StepState), cudaMemcpyHostToDevice)); }
 
 StepState Simulation::state() const {
@@ -773,49 +594,18 @@ void Simulation::initialize() {
   s.CFL = e_.ts.CFL;
   s.max_steps = e_.ts.max_steps;
   s.active = 1;
-  s.averaging = cfg_.averaging() ? 1 : 0;
-  s.avg_t1 = cfg_.timeavg1;
-  s.avg_t2 = cfg_.timeavg2;
-  s.n_frames = frames_.n;
-  s.prof_inst = prof_inst_.enabled ? 1 : 0;
-  s.prof_inst_number = -1;
-  s.prof_inst_start = prof_inst_.start;
-  s.prof_inst_end = prof_inst_.end;
-  s.prof_inst_interval = prof_inst_.interval;
-  for (int f = 0; f < frames_.n; ++f) {
-    s.frame_number[f] = -1;
-    s.frame_start[f] = cfg_.frames[f].start;
-    s.frame_end[f] = cfg_.frames[f].end;
-    s.frame_n[f] = cfg_.frames[f].nframes;
-  }
+  outputs_->schedule(s);
   upload_state();
 
   initial_conditions();
 
   // ---- outputs at the start time (OutTStep before the time loop) ----
-  if (opt_.write_outputs) out_->init_time_series();
-  const double t = s.time;
   step_clock::start(s, 1);  // InitialConditions' placeholder dt: only its sign matters for the outputs at t = start
-  for (int f = 0; f < frames_.n; ++f)
-    if (s.frame_trigger[f])
-      cuda_check(cudaMemcpy(frame_times_[f].get() + s.frame_number[f] % frames_.f[f].capacity, &t, sizeof(double),
-                            cudaMemcpyHostToDevice));
-  TimeSeriesSample s0{.step = 0, .time = t, .time0 = t, .dt = 0, .ustar = 0, .ustar_pr = 0};
-  cuda_check(cudaMemcpy(ts_.get(), &s0, sizeof s0, cudaMemcpyHostToDevice));
+  outputs_->start(s);
   upload_state();
-  const Vel u = vel(0);
-  if (profiles_) {
-    launch_scalar_wall_points(gp_, pp_, u, nu_.get(), wm_, false, st_.get(), stream_.get());
-    launch_scalar_bounds(gp_, scalars(0), st_.get(), stream_.get());
-  }
-  launch_end_step(gp_, pr_.get(), wm_, st_.get(), ts_.get(), ts_cap_, frames_, false, stream_.get(), &ob_);
-  enqueue_scalar_sums(0, stream_.get());
-  launch_frames(gp_, u, pr_.get(), scalar(0, 0), scalar(0, 1), frames_, st_.get(), stream_.get());
-  for (int l = 0; l < cfg_.num_scalars; ++l)
-    launch_frame_scalar(gp_, scalar(0, 2 + l), l, frames_, st_.get(), stream_.get());
-  end_of_step_outputs(u, 0, stream_.get());
+  outputs_->enqueue_end_of_step(solution(vel(0), 0), true, st_.get(), stream_.get());
   // TMarchRK3, first call: BoundUVW(U, V, W) (IBMomentum follows in run())
-  launch_fill_velocity_ghosts(gp_, u, stream_.get());
+  launch_fill_velocity_ghosts(gp_, vel(0), stream_.get());
   stream_.sync();
   drain(false);
 
@@ -970,49 +760,18 @@ void Simulation::enqueue_step(int parity, cudaStream_t s) {
       mark("scalar_solids");
     }
   }
-  // time advance + OutTStep
-  if (profiles_) launch_scalar_wall_points(gp_, pp_, in, nu_.get(), wm_, false, st, s);
-  if (n_scalars_ && (profiles_ || scalar_stats_)) {
-    // the end of ScalarRK3 refreshes the ghosts with the diffusivity of the last stage
-    const ScalarFields fin = scalars(sc_in);
-    launch_scalar_bounds(gp_, fin, st, s);
-  }
-  launch_end_step(gp_, pr_.get(), wm_, st, ts_.get(), ts_cap_, frames_, true, s, &ob_);
-  enqueue_scalar_sums(sc_in, s);
-  if (cfg_.averaging()) {
-    const real* sc[2] = {nullptr, nullptr};
-    real* sca[2] = {nullptr, nullptr};
-    for (std::size_t c = 0; std::cmp_less(c, n_scalars_); ++c) {
-      const int kind = scalar_kind_[c];
-      if (kind < 2 && sc_avg_[c].get()) {
-        sc[kind] = sc_[sc_in][c].get();
-        sca[kind] = sc_avg_[c].get();
-      }
-    }
-    launch_accumulate_averages(gp_, in, pr_.get(), sc, tmp3(avg_), pr_avg_.get(), sca, st, s);
-    if (stress_.uu) launch_accumulate_stresses(gp_, in, nu_.get(), pp_.nu_mol, stress_, st, s);
-    for (std::size_t c = 0; std::cmp_less(c, n_scalars_); ++c) {
-      if (scalar_kind_[c] < 2) continue;
-      ScalarStats ss;
-      ss.s = sc_[sc_in][c].get();
-      ss.avg = sc_avg_[c].get();
-      ss.var = sc_var_[c].get();
-      for (int a = 0; a < 3; ++a) ss.fl[a] = sc_fl_[3 * c + std::size_t(a)].get();
-      if (ss.avg || ss.var || ss.fl[0]) launch_accumulate_scalar_stats(gp_, in, tdiff_.get(), ss, st, s);
-    }
-  }
-  launch_frames(gp_, in, pr_.get(), scalar(sc_in, 0), scalar(sc_in, 1), frames_, st, s);
-  for (int l = 0; l < cfg_.num_scalars; ++l) launch_frame_scalar(gp_, scalar(sc_in, 2 + l), l, frames_, st, s);
-  end_of_step_outputs(in, sc_in, s);
+  outputs_->enqueue_end_of_step(solution(in, sc_in), false, st, s);  // time advance + OutTStep
   mark("step_end");
 }
 
-void Simulation::enqueue_scalar_sums(int sc_buffer, cudaStream_t s) {
-  if (!scalsum_ring_.get()) return;
-  std::vector<const real*> f;
-  for (int c = 0; c < n_scalars_; ++c)
-    if (passive(c)) f.push_back(sc_[sc_buffer][std::size_t(c)].get());
-  launch_scalar_sums(gp_, f, scalsum_partial_.get(), scalsum_ring_.get(), ts_cap_, st_.get(), s);
+StepSolution Simulation::solution(CVel u, int sc_buffer) const {
+  return StepSolution{.u = u,
+                      .pr = pr_.get(),
+                      .nu = nu_.get(),
+                      .tdiff = tdiff_.get(),
+                      .scalars = scalars(sc_buffer),
+                      .wm = wm_,
+                      .ob = &ob_};
 }
 
 void Simulation::build_graphs() {
@@ -1099,73 +858,7 @@ void Simulation::print_profile() const {
   if (prof_) prof_->print(double(gp_.L.size) * sizeof(real) / 1e6);
 }
 
-void Simulation::drain(bool print) {
-  // 1) small state + time-series ring
-  cuda_check(cudaMemcpyAsync(st_host_.get(), st_.get(), sizeof(StepState), cudaMemcpyDeviceToHost, stream_.get()));
-  cuda_check(cudaMemcpyAsync(ts_host_.get(), ts_.get(), sizeof(TimeSeriesSample) * ts_cap_, cudaMemcpyDeviceToHost,
-                             stream_.get()));
-  const auto nsum = std::size_t(cfg_.num_scalars);
-  if (scalsum_ring_.get())
-    cuda_check(cudaMemcpyAsync(scalsum_host_.get(), scalsum_ring_.get(), sizeof(real) * nsum * std::size_t(ts_cap_),
-                               cudaMemcpyDeviceToHost, stream_.get()));
-  stream_.sync();
-  // 2) only the frame slots written since the last drain
-  bool copied = false;
-  for (int f = 0; f < frames_.n; ++f) {
-    const int cap = frames_.f[f].capacity;
-    const std::size_t slot_size = std::size_t(frames_.f[f].nvalues) * std::size_t(out_->frame_plane_size(f));
-    for (long n = frames_written_[f] + 1; n <= st_host_[0].frame_number[f]; ++n) {
-      const long slot = n % cap;
-      cuda_check(cudaMemcpyAsync(frame_host_[f].get() + slot * slot_size, frame_data_[f].get() + slot * slot_size,
-                                 slot_size * sizeof(real), cudaMemcpyDeviceToHost, stream_.get()));
-      cuda_check(cudaMemcpyAsync(frame_times_host_[f].get() + slot, frame_times_[f].get() + slot, sizeof(double),
-                                 cudaMemcpyDeviceToHost, stream_.get()));
-      copied = true;
-    }
-  }
-  if (copied) stream_.sync();
-  const StepState& s = st_host_[0];
-
-  for (long i = ts_drained_; i < s.ts_count; ++i) {
-    const TimeSeriesSample& smp = ts_host_[std::size_t(i % ts_cap_)];
-    if (print && !opt_.quiet && smp.step > 0) {
-      std::printf("tstep: %12ld   time: %12.6f\n", smp.step, smp.time0);
-      std::printf("  dt: %12.6f\n", double(smp.dt));
-    }
-    series_.push_back(smp);
-    if (scalsum_ring_.get()) {
-      const real* row = scalsum_host_.get() + std::size_t(i % ts_cap_) * nsum;
-      scalsum_series_.insert(scalsum_series_.end(), row, row + nsum);
-    }
-  }
-  ts_drained_ = s.ts_count;
-
-  for (int f = 0; f < frames_.n; ++f) {
-    const int cap = frames_.f[f].capacity;
-    const std::size_t slot_size = std::size_t(frames_.f[f].nvalues) * std::size_t(out_->frame_plane_size(f));
-    for (long n = frames_written_[f] + 1; n <= s.frame_number[f]; ++n) {
-      const long slot = n % cap;
-      if (opt_.write_outputs) out_->write_frame(f, n, frame_host_[f].get() + slot * slot_size);
-      frame_time_log_[f].push_back(frame_times_host_[f][std::size_t(slot)]);
-    }
-    frames_written_[f] = s.frame_number[f];
-  }
-  drain_profiles(false);
-  constexpr std::size_t kSeriesChunk = 10000;  // like ELMM's time_series_max_length
-  if (opt_.write_outputs && series_.size() >= kSeriesChunk) {
-    out_->append_time_series(series_);
-    series_.clear();
-    out_->append_scalar_sums(scalsum_series_);
-    scalsum_series_.clear();
-  } else if (!opt_.write_outputs && series_.size() >= 2 * kSeriesChunk) {
-    // nothing is written: keep the initial sample and the latest ones, so that memory stays bounded
-    const auto drop = static_cast<std::ptrdiff_t>(series_.size() - kSeriesChunk - 1);
-    series_.erase(series_.begin() + 1, series_.begin() + 1 + drop);
-    const auto per = static_cast<std::ptrdiff_t>(cfg_.num_scalars);
-    if (per > 0 && std::ssize(scalsum_series_) >= per * (drop + 1))
-      scalsum_series_.erase(scalsum_series_.begin() + per, scalsum_series_.begin() + per * (1 + drop));
-  }
-}
+void Simulation::drain(bool print) { outputs_->drain(st_.get(), st_host_.get(), print, stream_.get()); }
 
 void Simulation::run() {
   // TMarchRK3, first call: IBMomentum(U, V, W) before the first time step (not
@@ -1227,80 +920,8 @@ HostField Simulation::download_scalar(int kind) const {
 
 void Simulation::finalize() {
   stream_.sync();
-  if (!opt_.write_outputs) return;
   const int cur = int(st_host_[0].step % 2);
-  const HostField U = download(u_[cur][0]), V = download(u_[cur][1]), W = download(u_[cur][2]);
-  HostField P = download(pr_);  // shifted by the reference pressure below
-  OutputScalars sc;
-  HostField T, Q, Nu;
-  if (cfg_.enable_buoyancy) sc.T = &(T = download_scalar(0));
-  if (cfg_.enable_moisture) sc.Q = &(Q = download_scalar(1));
-  if (cfg_.out.out_viscosity) sc.visc = &(Nu = download(nu_));
-  {  // FixPressureToReference: zero mean over the top layer (applied lazily, see projection kernel)
-    double sum = 0;
-    for (int j = 1; j <= gp_.ny; ++j)
-      for (int i = 1; i <= gp_.nx; ++i) sum += P(i, j, gp_.nz);
-    const real ref = real(sum / (double(gp_.nx) * gp_.ny));
-    for (auto& x : P.v) x -= ref;
-  }
-  out_->write_final_fields(U, V, W, P, sc);
-  std::vector<HostField> passive_now;
-  for (int c = 0; c < n_scalars_; ++c)
-    if (passive(c)) passive_now.push_back(download(sc_[std::size_t(cur)][std::size_t(c)]));
-  if (cfg_.num_scalars > 0 && cfg_.out.scalars) out_->write_scalars(passive_now);
-  out_->append_time_series(series_);
-  series_.clear();
-  out_->append_scalar_sums(scalsum_series_);
-  scalsum_series_.clear();
-  const double t = st_host_[0].time;
-  if (cfg_.averaging() && t > cfg_.timeavg1) {
-    HostField Ua = download(avg_[0]), Va = download(avg_[1]), Wa = download(avg_[2]), Pa = download(pr_avg_);
-    OutputScalars sa;
-    HostField Ta, Qa;
-    std::vector<HostField*> fields{&Ua, &Va, &Wa, &Pa};
-    std::vector<HostField> s_avg, s_var, s_fl;  // passive scalars
-    for (std::size_t c = 0; std::cmp_less(c, n_scalars_); ++c) {
-      const int kind = scalar_kind_[c];
-      if (kind == 0 && sc_avg_[c].get()) {
-        Ta = download(sc_avg_[c]);
-        fields.push_back(&Ta);
-        sa.T = &Ta;
-      }
-      if (kind == 1 && sc_avg_[c].get()) {
-        Qa = download(sc_avg_[c]);
-        fields.push_back(&Qa);
-        sa.Q = &Qa;
-      }
-      if (kind >= 2 && sc_avg_[c].get()) s_avg.push_back(download(sc_avg_[c]));
-      if (kind >= 2 && sc_var_[c].get()) s_var.push_back(download(sc_var_[c]));
-      if (kind >= 2 && sc_fl_[3 * c].get())
-        for (std::size_t a = 0; a < 3; ++a) s_fl.push_back(download(sc_fl_[3 * c + a]));
-    }
-    std::unique_ptr<StressFields> stress;
-    if (stress_.uu) {
-      stress = std::make_unique<StressFields>();
-      HostField* dst[13] = {&stress->uu,     &stress->vv,     &stress->ww,     &stress->uv,     &stress->uw,
-                            &stress->vw,     &stress->uu_sgs, &stress->vv_sgs, &stress->ww_sgs, &stress->uv_sgs,
-                            &stress->uw_sgs, &stress->vw_sgs, &stress->tke_sgs};
-      for (std::size_t q = 0; q < 13; ++q) {
-        *dst[q] = download(stress_buf_[q]);
-        fields.push_back(dst[q]);
-      }
-    }
-    for (auto& f : s_avg) fields.push_back(&f);
-    for (auto& f : s_var) fields.push_back(&f);
-    for (auto& f : s_fl) fields.push_back(&f);
-    if (t < cfg_.timeavg2) {  // OutputAvg, OutputScalarStats, OutputAvgFluxes: rescale an unfinished window
-      const real factor = (cfg_.timeavg2 - cfg_.timeavg1) / (real(t) - cfg_.timeavg1);
-      for (auto* f : fields)
-        for (auto& x : f->v) x *= factor;
-    }
-    out_->write_averages(Ua, Va, Wa, Pa, sa, stress.get());
-    if (!s_avg.empty()) out_->write_scalar_stats(s_avg, s_var.empty() ? nullptr : &s_var);
-    if (!s_fl.empty()) out_->write_scalar_fluxes(s_fl, s_avg, Ua, Va, Wa);
-  }
-  for (int f = 0; f < frames_.n; ++f) out_->write_frame_times(f, frame_time_log_[f]);
-  drain_profiles(true);  // OutputProfiles: ForceSave of the averaging windows
+  outputs_->finish(solution(vel(cur), cur), st_host_[0]);
 }
 
 }  // namespace elmm

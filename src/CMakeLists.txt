@@ -20,6 +20,7 @@ add_library(elmm_core STATIC
   geometry/obstacles.cpp
   solver/effective_config.cpp
   solver/forcing.cpp
+  solver/output_pipeline.cpp
   solver/simulation.cpp
 )
 target_include_directories(elmm_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
