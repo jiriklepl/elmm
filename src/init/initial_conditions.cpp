@@ -14,6 +14,7 @@
 #include "core/precision.hpp"
 #include "init/rng.hpp"
 #include "init/stg.hpp"
+#include "solver/effective_config.hpp"
 
 namespace elmm {
 
@@ -107,8 +108,11 @@ std::vector<real> init_scalar(const ScalarProfileConfig& p, const std::vector<re
 
 }  // namespace
 
-InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_threads, bool dt_aliased,
+InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, bool dt_aliased,
                                   std::unique_ptr<SyntheticTurbulenceGenerator>* keep) {
+  const Config& c = e.c;
+  const HostGrid& g = e.grid;
+  const TimeSteppingConfig& ts = e.ts;  // with the derived dt_min
   const GridParams& p = g.p;
   const Layout& L = p.L;
   InitialFields iv;
@@ -124,25 +128,24 @@ InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_th
 
     // InitBoundaryConditions: one generator step with time_stepping%dt (= dt_min
     // for variable time steps at that point).
-    real ts_dt = c.ts.dt_min;
+    real ts_dt = ts.dt_min;
     stg.step(ts_dt);
 
     // InitialConditions, turbulent branch
     real U_scale = std::hypot(stg.uin().maxval(), stg.vin().maxval());
-    if (c.ts.variable) U_scale = std::max({U_scale, c.ts.U_min[0], c.ts.U_min[1], c.ts.U_min[2]});
+    if (ts.variable) U_scale = std::max({U_scale, ts.U_min[0], ts.U_min[1], ts.U_min[2]});
     const real dt = std::hypot(p.dx, p.dy) / U_scale;
     if (dt_aliased) {
       // dt and time_stepping%dt are the same storage. gfortran keeps the new dt in a register
       // while `dt = min(dt, time_stepping%dt)` reads the storage, which still holds the
       // "initial dummy value" assigned at the top of InitialConditions.
       real dummy = p.dx;
-      const real umin = std::max({std::fabs(c.ts.U_min[0]), std::fabs(c.ts.U_min[1]), std::fabs(c.ts.U_min[2])});
+      const real umin = std::max({std::fabs(ts.U_min[0]), std::fabs(ts.U_min[1]), std::fabs(ts.U_min[2])});
       const real uin = c.stg.Uinlet;  // the module's Uinlet: -1 unless ic(Uinlet=...) is given
       if (std::fabs(uin) > 0) dummy = std::min({std::fabs(p.dx / uin), std::fabs(p.dy / uin), std::fabs(p.dz / uin)});
       else if (umin > 0)
-        dummy = std::min(
-            {std::fabs(p.dx / c.ts.U_min[0]), std::fabs(p.dy / c.ts.U_min[1]), std::fabs(p.dz / c.ts.U_min[2])});
-      ts_dt = c.ts.variable ? std::min(dt, dummy) : dt;
+        dummy = std::min({std::fabs(p.dx / ts.U_min[0]), std::fabs(p.dy / ts.U_min[1]), std::fabs(p.dz / ts.U_min[2])});
+      ts_dt = ts.variable ? std::min(dt, dummy) : dt;
     }  // else ELMM's `dt = min(dt, time_stepping%dt)` changes only its local copy, which is not used
     iv.stg_dt = ts_dt;
 

@@ -6,6 +6,7 @@
 #include "config/config.hpp"
 #include "core/grid.hpp"
 #include "init/stg.hpp"
+#include "solver/effective_config.hpp"
 
 namespace elmm {
 
@@ -35,7 +36,7 @@ struct InitialFields {
 // dt_min.
 // With `keep`, the generator of a turbulent initial field is handed over in the state the
 // time loop continues from (the turbulent inlet boundary).
-InitialFields make_initial_fields(const Config& c, const HostGrid& g, int rng_threads, bool dt_aliased,
+InitialFields make_initial_fields(const EffectiveConfig& e, int rng_threads, bool dt_aliased,
                                   std::unique_ptr<SyntheticTurbulenceGenerator>* keep = nullptr);
 
 }  // namespace elmm

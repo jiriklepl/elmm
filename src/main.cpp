@@ -11,11 +11,12 @@
 #include <exception>
 #include <filesystem>
 #include <stdexcept>
+#include <utility>
 
 #include "config/config.hpp"
 #include "core/cuda_utils.hpp"
-#include "core/grid.hpp"
 #include "geometry/obstacles.hpp"
+#include "solver/effective_config.hpp"
 #include "solver/simulation.hpp"
 
 int main(int argc, char** argv) {
@@ -80,16 +81,17 @@ int main(int argc, char** argv) {
     opt.quiet = args.contains("quiet");
 
     std::printf(" Reading parameters...\n");
-    const elmm::Config cfg = elmm::Config::load(case_dir);
+    elmm::EffectiveConfig cfg = elmm::EffectiveConfig::derive(elmm::Config::load(case_dir), opt);
     cfg.print_summary();
 
     if (args.contains("dump-obstacles")) {
-      const elmm::HostGrid grid = elmm::HostGrid::make(cfg);
-      elmm::dump_obstacles(elmm::build_obstacles(cfg, grid), args["dump-obstacles"].as<std::string>());
+      // also without obstacles or general walls: the wall-model points of the domain walls
+      const elmm::ObstacleSetup ob = cfg.general_walls ? cfg.obstacles : elmm::build_obstacles(cfg.c, cfg.grid);
+      elmm::dump_obstacles(ob, args["dump-obstacles"].as<std::string>());
       return 0;
     }
 
-    elmm::Simulation sim(cfg, opt);
+    elmm::Simulation sim(std::move(cfg), opt);
     std::printf(" Setting up initial conditions...\n");
     sim.initialize();
     std::printf(" Computing...\n");

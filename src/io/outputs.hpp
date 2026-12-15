@@ -8,6 +8,7 @@
 #include "config/config.hpp"
 #include "core/grid.hpp"
 #include "physics/state.hpp"
+#include "solver/effective_config.hpp"
 
 namespace elmm {
 
@@ -35,7 +36,7 @@ struct OutputScalars {
 class OutputWriter {
  public:
   // `create_dir`: create the output directory (not wanted when nothing is written)
-  OutputWriter(const Config& c, const HostGrid& g, std::string dir, bool create_dir = true);
+  OutputWriter(const EffectiveConfig& e, std::string dir, bool create_dir = true);
 
   // out.vtk (p, temperature, moisture, ptype, div, visc, cell-centred u) and U.vtk / V.vtk / W.vtk
   void write_final_fields(const HostField& U, const HostField& V, const HostField& W, const HostField& Pr,
@@ -62,16 +63,6 @@ class OutputWriter {
   void append_time_series(const std::vector<TimeSeriesSample>& samples) const;
 
   [[nodiscard]] int frame_index(int domain) const { return frame_index_[domain]; }
-  // fluxes of the bottom wall-model points (GroundTFlux, GroundMFlux)
-  void set_ground_fluxes(real tflux, real mflux) {
-    ground_tflux_ = tflux;
-    ground_mflux_ = mflux;
-  }
-  // cell types of the obstacles (Prtype over the Layout) for the ptype fields
-  void set_ptype(const std::vector<int>& prtype) {
-    ptype_.L = &g_.p.L;
-    ptype_.v.assign(prtype.begin(), prtype.end());
-  }
   [[nodiscard]] bool tflux_series() const;
   [[nodiscard]] bool mflux_series() const;
   [[nodiscard]] int frame_plane_size(int domain) const;
@@ -94,8 +85,8 @@ class OutputWriter {
   const HostGrid& g_;
   std::string dir_;
   std::vector<int> frame_index_;
-  real ground_tflux_ = 0, ground_mflux_ = 0;
-  HostField ptype_;  // empty: all cells are fluid
+  GroundFluxes ground_;  // fluxes of the bottom wall-model points (GroundTFlux, GroundMFlux)
+  HostField ptype_;  // cell types of the obstacles (Prtype); empty: all cells are fluid
   [[nodiscard]] const HostField* ptype() const { return ptype_.v.empty() ? nullptr : &ptype_; }
 };
 

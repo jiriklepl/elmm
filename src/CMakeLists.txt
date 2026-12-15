@@ -18,6 +18,7 @@ add_library(elmm_core STATIC
   physics/inlet_kernels.cu
   physics/profile_kernels.cu
   geometry/obstacles.cpp
+  solver/effective_config.cpp
   solver/forcing.cpp
   solver/simulation.cpp
 )

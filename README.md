@@ -151,6 +151,9 @@ src/
   geometry/                   obstacles: OFF polyhedra through CGAL (polyhedron_cgal.cpp), cell types,
                               immersed-boundary stencils and wall-model points (obstacles.cpp)
   io/                         byte-compatible legacy-VTK writer, ELMM output files, profile files
+  solver/effective_config.*   the effective configuration: command-line overrides and the values ELMM
+                              derives (time-step bounds, wall-model mode, SGS constants, scalar sides,
+                              ground fluxes, ring capacities), worked out once on the host
   solver/simulation.*         orchestration: initial conditions, CUDA graphs, batching, outputs
 tests/                        Catch2 tests (parsers, config, RNG, kernels, end-to-end regressions);
                               tests/cases: small variants of the examples for the features they do not use

@@ -24,7 +24,7 @@
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
 #include "physics/state.hpp"
-#include "solver/forcing.hpp"
+#include "solver/effective_config.hpp"
 
 namespace elmm {
 
@@ -123,172 +123,34 @@ class StepProfiler {
   std::vector<Row> rows_;
 };
 
-Simulation::Simulation(Config c, RunOptions o) : cfg_(std::move(c)), opt_(std::move(o)) {
-  if (opt_.max_steps >= 0) cfg_.ts.max_steps = opt_.max_steps;
-  if (opt_.end_time >= 0) cfg_.ts.end_time = opt_.end_time;
-  if (int(cfg_.frames.size()) > kMaxFrameDomains) throw std::runtime_error("too many frame domains");
-  opt_.batch = std::max(1, opt_.batch);
+Simulation::Simulation(const Config& c, const RunOptions& o) : Simulation(EffectiveConfig::derive(c, o), o) {}
+
+Simulation::Simulation(EffectiveConfig e, RunOptions o) : e_(std::move(e)), opt_(std::move(o)) {
+  opt_.batch = e_.batch;
   if (opt_.profile && !opt_.use_graphs)
     std::printf(" --profile records into the CUDA graphs; --no-graphs is ignored\n");
   if (opt_.profile) opt_.use_graphs = true;
 
-  grid_ = HostGrid::make(cfg_);
   gp_ = grid_.p;
-  // With obstacles, or with wall-model walls in x, every wall-model point (also those
-  // on the other domain walls) is a general one (ObstacleDev); the plane-based wall
-  // models of the y and z walls are switched off.
-  // Scalars need the general wall points (and face masks) with any no-slip side wall.
-  const bool x_walls = cfg_.btype[West] == BcType::Noslip || cfg_.btype[East] == BcType::Noslip;
-  const bool y_walls = cfg_.btype[South] == BcType::Noslip || cfg_.btype[North] == BcType::Noslip;
-  general_walls_ = !cfg_.obstacles.empty() || (cfg_.wallmodeltype > 0 && (x_walls || (y_walls && cfg_.has_scalars())));
-  if (general_walls_) gp_.wm_bottom = gp_.wm_top = gp_.wm_south = gp_.wm_north = false;
-
-  // ---- physics parameters ----
-  pp_.nu_mol = cfg_.molecular_viscosity;
-  pp_.sgs = int(cfg_.sgs);
-  {
-    const real filter_ratio = cfg_.filtertype == 1 ? real(2) : real(1);  // filters.f90 filter_ratios
-    const real width = filter_ratio * std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3));
-    switch (cfg_.sgs) {
-      case SgsModel::Sigma: pp_.sgs_C = (cfg_.C_sigma * width) * (cfg_.C_sigma * width); break;
-      case SgsModel::Smagorinsky: pp_.sgs_C = (width * cfg_.C_smagorinsky) * (width * cfg_.C_smagorinsky); break;
-      case SgsModel::Vreman: pp_.sgs_C = cfg_.C_vreman * (filter_ratio * filter_ratio); break;
-      case SgsModel::SigmaStability:  // C_StabSubgrid = 1.04; the stability correction never applies
-        pp_.sgs_C = (real(1.04) * width) * (real(1.04) * width);
-        pp_.pr_sgs = real(0.5);
-        break;
-      case SgsModel::WALE: pp_.sgs_C = (cfg_.C_wale * width) * (cfg_.C_wale * width); break;
-      case SgsModel::MTS: {
-        pp_.sgs_C = cfg_.C_mts;
-        pp_.mts_rec_width = real(1) / std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3));
-        // FilterTopHat_no_Utype: the box of each component steps back from no-slip / Dirichlet sides
-        const auto wall = [&](int side) {
-          return cfg_.btype[side] == BcType::Noslip || cfg_.btype[side] == BcType::Dirichlet;
-        };
-        const int* n[3] = {gp_.Un, gp_.Vn, gp_.Wn};
-        for (int c = 0; c < 3; ++c)
-          for (int a = 0; a < 3; ++a) {
-            pp_.mts_lo[c][a] = 1 + (wall(2 * a) ? 1 : 0);
-            pp_.mts_hi[c][a] = n[c][a] - (wall(2 * a + 1) ? 1 : 0);
-          }
-        break;
-      }
-      default: break;
-    }
-  }
-  pp_.filter = cfg_.filtertype;
-  pp_.advection = cfg_.advection_method;
-  pp_.coriolis = cfg_.coriolis;
-  // wall distance of the first U/V point: |zW(0) - zPr(1)| and |zW(Wnz+1) - zPr(Prnz)|
-  pp_.wm_dist_uv_bottom = std::abs(grid_.zW(0) - grid_.zPr(1));
-  pp_.wm_dist_uv_top = std::abs(grid_.zW(gp_.Wn[2] + 1) - grid_.zPr(gp_.nz));
-  // y walls (GetOutsideBoundariesWM_UVW): yV(0) - y(1) and yV(Vny+1) - y(ny) of each component
-  pp_.wm_dist_uw_south = std::abs(grid_.yV(0) - grid_.yPr(1));
-  pp_.wm_dist_uw_north = std::abs(grid_.yV(gp_.Vn[1] + 1) - grid_.yPr(gp_.ny));
-  pp_.wm_dist_v_south = std::abs(grid_.yV(0) - grid_.yV(1));
-  pp_.wm_dist_v_north = std::abs(grid_.yV(gp_.Vn[1] + 1) - grid_.yV(gp_.Vn[1]));
-  pp_.wm_z0_south = cfg_.z0_side[South];
-  pp_.wm_z0_north = cfg_.z0_side[North];
-  pp_.wm_z0_bottom = cfg_.z0_side[Bottom];
-  pp_.wm_z0_top = cfg_.z0_side[Top];
-  // Surface temperature flux of the wall points (GetOutsideBoundariesWM): the
-  // constant-flux condition of the temperature, pointing into the domain.
-  if (cfg_.enable_buoyancy) {
-    if (cfg_.temperature.btype[Bottom] == int(BcType::ConstFlux)) pp_.wm_tflux_bottom = cfg_.temperature.side[Bottom];
-    if (cfg_.temperature.btype[Top] == int(BcType::ConstFlux)) pp_.wm_tflux_top = -cfg_.temperature.side[Top];
-  }
-  pp_.buoyancy = cfg_.enable_buoyancy ? (cfg_.enable_moisture ? 2 : 1) : 0;
-  pp_.grav_acc = cfg_.grav_acc;
-  pp_.temperature_ref = cfg_.temperature_ref;
-  pp_.diff_mol = cfg_.molecular_diffusivity;
-
-  setup_scalars();
-  pp_.n_scalars = n_scalars_;
-  // TimeStepEuler / dynamics: ComputeTDiff runs only with buoyancy; otherwise the
-  // diffusivity keeps its value from InitialConditions
-  tdiff_dynamic_ = cfg_.enable_buoyancy;
-  profiles_ = cfg_.profiles.enabled;
-  pp_.scalar_wall = (gp_.wm_bottom || gp_.wm_top) && (n_scalars_ > 0 || profiles_);
-
-  poisson_ = std::make_unique<PoissonSolver>(cfg_, gp_);
-  out_ = std::make_unique<OutputWriter>(cfg_, grid_, opt_.output_dir, opt_.write_outputs);
-  {  // GroundTFlux / GroundMFlux: fluxes of the bottom wall points (before the area factor)
-    real tf = 0, mf = 0;
-    if (gp_.wm_bottom) {
-      tf = pp_.wm_tflux_bottom;
-      if (cfg_.enable_moisture && cfg_.moisture.btype[Bottom] == int(BcType::ConstFlux))
-        mf = cfg_.moisture.side[Bottom];
-    }
-    out_->set_ground_fluxes(tf, mf);
-  }
-  allocate();
-}
-
-// Scalar boundary conditions and wall-model surface fluxes
-// (CommonBase, GetOutsideBoundariesWM_Pr, TemperatureExtra/MoistureExtra).
-void Simulation::setup_scalars() {
-  scalar_kind_.clear();
-  if (cfg_.enable_buoyancy) scalar_kind_.push_back(0);
-  if (cfg_.enable_moisture) scalar_kind_.push_back(1);
-  for (int l = 0; l < cfg_.num_scalars; ++l) scalar_kind_.push_back(2 + l);
+  general_walls_ = e_.general_walls;
+  pp_ = e_.physics;
+  scalar_kind_ = e_.scalar_kind;
   n_scalars_ = int(scalar_kind_.size());
   sf_ = ScalarFields{};
   sf_.n = n_scalars_;
-  sf_.spec.resize(std::size_t(n_scalars_));
-  // ComputeAreaFactor for a wall-normal z distance: (sqrt(dx dy))^2 / (dx dy dz)
-  const real d = std::sqrt(gp_.dx * gp_.dy);
-  const real area_factor = (d * (d / real(1))) / (gp_.dx * gp_.dy * gp_.dz);
-  const auto& zPr = grid_.zPr;
-  const int nz = gp_.nz;
-  real stale_moisture_flux = 0;  // the WMPoint template ELMM reuses from the bottom to the top
-  for (int c = 0; c < n_scalars_; ++c) {
-    const int kind = scalar_kind_[std::size_t(c)];
-    const bool moisture = kind == 1;
-    const ScalarFieldConfig& sc = kind == 0 ? cfg_.temperature : (moisture ? cfg_.moisture : cfg_.passive);
-    ScalarSpec& sp = sf_.spec[std::size_t(c)];
-    // x and y sides (uniform spacing h: dxmin, dxU(0) = dxU(nx) = dxmin)
-    for (int side = West; side <= North; ++side) {
-      ScalarSide& ss = side == West ? sp.west : side == East ? sp.east : side == South ? sp.south : sp.north;
-      const real h = side <= East ? gp_.dx : gp_.dy;
-      ss.type = sc.btype[side];
-      ss.value = sc.side[side];
-      ss.d[0] = h;
-      ss.d[1] = 2 * h;
-      ss.d[2] = 3 * h;
-      if (side == East) ss.flux_f2 = 2;
+  sf_.spec = e_.scalar_spec;
+  for (std::size_t c = 0; std::cmp_less(c, n_scalars_); ++c)
+    if (e_.scalar_inlet_profile[c]) {
+      DeviceBuffer<real>& b = sc_inlet_profile_[scalar_kind_[c]];
+      b.allocate(std::size_t(gp_.nz));  // filled with the initial conditions
+      sf_.spec[c].inlet_profile = b.get();
     }
-    if (kind < 2 && cfg_.btype[West] == BcType::TurbulentInlet && sc.btype[West] == int(BcType::Dirichlet)) {
-      sc_inlet_profile_[kind].allocate(std::size_t(nz));  // filled with the initial conditions
-      sp.inlet_profile = sc_inlet_profile_[kind].get();
-    }
-    for (const int side : {int(Bottom), int(Top)}) {
-      const bool bottom = side == Bottom;
-      ScalarSide& ss = bottom ? sp.bottom : sp.top;
-      ss.type = sc.btype[side];
-      ss.value = sc.side[side];
-      if (bottom) {
-        ss.d[0] = zPr(1) - zPr(0);  // dzW(0)
-        ss.d[1] = zPr(1) - zPr(-1);
-        ss.d[2] = zPr(1) - zPr(-2);
-        if (ss.type == int(BcType::ConstFlux)) ss.d[0] = zPr(1) - zPr(0);
-      } else {
-        ss.d[0] = zPr(nz + 2) - zPr(nz + 1);  // dzW(nz+1)
-        ss.d[1] = zPr(nz + 2) - zPr(nz);
-        ss.d[2] = zPr(nz + 3) - zPr(nz);
-        if (ss.type == int(BcType::ConstFlux)) ss.d[0] = zPr(nz + 1) - zPr(nz);  // dzW(nz)
-      }
-      const bool wall_points = cfg_.btype[side] == BcType::Noslip && cfg_.wallmodeltype > 0;
-      ss.wall_points = wall_points;
-      if (!wall_points || kind >= 2) continue;  // ScalarExtra adds no surface flux to passive scalars
-      real flux = 0;
-      if (ss.type == int(BcType::ConstFlux)) flux = bottom ? ss.value : -ss.value;
-      else if (moisture && !bottom) flux = stale_moisture_flux;
-      if (moisture && bottom) stale_moisture_flux = flux;
-      // the wall model takes over the flux: the ghost cells become a plain mirror
-      if (ss.type == int(BcType::ConstFlux)) ss.type = 0;
-      ss.wall_flux = flux * area_factor;
-    }
-  }
+  tdiff_dynamic_ = e_.tdiff_dynamic;
+  profiles_ = e_.profiles;
+
+  poisson_ = std::make_unique<PoissonSolver>(cfg_, gp_);
+  out_ = std::make_unique<OutputWriter>(e_, opt_.output_dir, opt_.write_outputs);
+  allocate();
 }
 
 real* Simulation::scalar(int buffer, int kind) const {
@@ -318,15 +180,6 @@ Simulation::~Simulation() {
 
 void Simulation::allocate() {
   if (general_walls_) setup_obstacles();  // also provides the cell types for the area sources
-  if (cfg_.btype[West] == BcType::TurbulentInlet && !utype_[0].empty()) {
-    // PrePoisson zeroes the boundary velocities inside solid bodies there; not ported
-    for (int k = 1; k <= gp_.Un[2]; ++k)
-      for (int j = 1; j <= gp_.Un[1]; ++j)
-        if (utype_[0][std::size_t(gp_.L(0, j, k))] > 0 || utype_[0][std::size_t(gp_.L(gp_.nx, j, k))] > 0)
-          throw std::runtime_error(
-              "Unsupported configuration: an obstacle that touches the inlet or the outflow "
-              "plane (see README.md, 'Supported configuration subset')");
-  }
   const auto n = std::size_t(gp_.L.size);
   const auto alloc = [&](DeviceBuffer<real>& b) {
     b.allocate(n);
@@ -334,7 +187,7 @@ void Simulation::allocate() {
   };
   for (auto& buf : u_)
     for (auto& c : buf) alloc(c);
-  const bool averaging = cfg_.averaging();
+  const bool averaging = e_.averaging;
   for (int c = 0; c < 3; ++c) {
     alloc(tend_[c]);
     alloc(adv_[c]);
@@ -361,8 +214,7 @@ void Simulation::allocate() {
       for (int a = 0; a < 3; ++a) alloc(sc_fl_[3 * c + std::size_t(a)]);
   }
   if (n_scalars_ > 0) alloc(tdiff_);
-  scalar_stats_ = averaging && cfg_.num_scalars > 0 &&
-                  (cfg_.out.scalars_avg || cfg_.out.scalars_variance || cfg_.out.avg_flux_scalar);
+  scalar_stats_ = e_.scalar_stats;
 
   // ---- area sources (InitAreaSources): the first fluid cell above the floor in each
   // column whose centre lies in the circle; the total release is spread over their volume ----
@@ -421,18 +273,13 @@ void Simulation::allocate() {
                       &stress_.vw,     &stress_.uu_sgs, &stress_.vv_sgs, &stress_.ww_sgs, &stress_.uv_sgs,
                       &stress_.uw_sgs, &stress_.vw_sgs, &stress_.tke_sgs};
     for (int q = 0; q < 13; ++q) *dst[q] = stress_buf_[std::size_t(q)].get();
-    const real filter_ratio = cfg_.filtertype == 1 ? real(2) : real(1);
-    // Ck = 0.1 is a single-precision literal in AddSubgridStresses
-    stress_.tke_width = real(0.1f) * (filter_ratio * std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3)));
+    stress_.tke_width = e_.tke_width;
   }
 
-  // ---- imposed pressure gradient (large_scale.conf and the two tables, per axis) ----
+  // ---- imposed pressure gradient: the profiles of the axes that have one ----
   {
-    const PressureGradient pg = resolve_pressure_gradient(cfg_, grid_);
-    pp_.pr_grad_x = pg.uniform[0];
-    pp_.pr_grad_y = pg.uniform[1];
     for (std::size_t a = 0; a < 2; ++a) {
-      const std::vector<real>& prof = pg.profile[a];
+      const std::vector<real>& prof = e_.pressure_gradient.profile[a];
       if (prof.empty()) continue;
       pr_grad_prof_[a].allocate(prof.size());
       pr_grad_prof_[a].upload(prof.data(), prof.size());
@@ -463,7 +310,7 @@ void Simulation::allocate() {
 
   st_.allocate(1);
   st_host_.allocate(1);
-  ts_cap_ = opt_.batch + 2;
+  ts_cap_ = e_.series_capacity;
   ts_.allocate(std::size_t(ts_cap_));
   ts_host_.allocate(std::size_t(ts_cap_));
   if (cfg_.out.scalsum_time && cfg_.num_scalars > 0) {
@@ -475,17 +322,8 @@ void Simulation::allocate() {
 
   frames_.n = int(cfg_.frames.size());
   for (int f = 0; f < frames_.n; ++f) {
-    // Ring capacity = most frames one batch can produce: one per step, and no
-    // more than the frame times crossed while time advances by batch * dt_max.
     const auto& fr = cfg_.frames[f];
-    // A run that starts after the first frame times catches up with one frame per step.
-    long fcap = opt_.batch + 1;
-    if (fr.nframes > 1 && fr.end > fr.start && cfg_.ts.dt_max > 0) {
-      const double interval = (fr.end - fr.start) / double(fr.nframes - 1);
-      const double behind = std::max(0.0, (cfg_.ts.start_time - fr.start) / interval + 1.0);
-      const double bound = opt_.batch * double(cfg_.ts.dt_max) / interval + 2.0 + behind;
-      if (bound < double(fcap)) fcap = long(bound);
-    }
+    const long fcap = e_.frame_capacity[std::size_t(f)];
     const auto np = std::size_t(out_->frame_plane_size(f));
     const bool ft = cfg_.enable_buoyancy && fr.flags.temperature, fq = cfg_.enable_moisture && fr.flags.moisture;
     const int ns = out_->frame_scalars(f);
@@ -523,7 +361,7 @@ void Simulation::allocate() {
 // GetOutsideBoundariesWM, SetNullifiedPoints), uploaded for the kernels.
 void Simulation::setup_obstacles() {
   const auto t0 = Clock::now();
-  const ObstacleSetup os = build_obstacles(cfg_, grid_);
+  const ObstacleSetup& os = e_.obstacles;
   const Layout& L = gp_.L;
   prtype_ = os.Prtype;
   utype_[0] = os.Utype;
@@ -695,7 +533,6 @@ void Simulation::setup_obstacles() {
     if (n_scalars_ > 0) {
       std::vector<int> cell_wall(std::size_t(L.size), -1);
       std::vector<real> ft, fq;
-      real sum_t = 0, sum_q = 0;
       for (std::size_t q = 0; q < os.scalar_wall.size(); ++q) {
         const ScalarWallPoint& w = os.scalar_wall[q];
         WallPointDev d{};
@@ -707,11 +544,7 @@ void Simulation::setup_obstacles() {
         for (int a = 0; a < 3; ++a) d.dist[a] = w.dist[a];
         d.z0 = w.z0;
         d.tflux = w.tflux;
-        if (w.k == 1) {
-          ground_pr.push_back(int(wp.size()));
-          sum_t += w.tflux;  // GroundTFlux, GroundMFlux: means over the first level
-          sum_q += w.mflux;
-        }
+        if (w.k == 1) ground_pr.push_back(int(wp.size()));
         wp.push_back(d);
         cell_wall[std::size_t(d.id)] = int(q);
         ft.push_back(w.tflux * w.area_factor);  // TemperatureExtra: flux * area_factor
@@ -725,10 +558,6 @@ void Simulation::setup_obstacles() {
             " warning: %ld scalar wall points have an infinite area factor (walls at 45 degrees to the grid);"
             " as in ELMM, temperature and moisture become NaN there\n",
             n_bad_area);
-      if (!ground_pr.empty())
-        out_->set_ground_fluxes(sum_t / real(ground_pr.size()),
-                                cfg_.enable_moisture ? sum_q / real(ground_pr.size()) : real(0));
-      else out_->set_ground_fluxes(0, 0);
       sc_mask_.allocate(os.scalar_mask.size());
       sc_mask_.upload(os.scalar_mask.data(), os.scalar_mask.size());
       sc_wall_.allocate(cell_wall.size());
@@ -802,17 +631,17 @@ void Simulation::setup_obstacles() {
     pp_.adv_type[c] = ob_adv_type_[c].get();
   }
   ob_.enabled = true;
-  if (!cfg_.obstacles.empty()) out_->set_ptype(prtype_);
   std::printf(
       " obstacles: %d IB points, %d nulled points, %zu scalar IB points (%d levels), %d wall-model points"
       " (%.2f s)\n",
-      ob_.n_ib, ob_.n_ib_all - ob_.n_ib, os.scalfl.size(), ob_.n_scalfl_levels, ob_.n_wall, seconds_since(t0));
+      ob_.n_ib, ob_.n_ib_all - ob_.n_ib, os.scalfl.size(), ob_.n_scalfl_levels, ob_.n_wall,
+      e_.obstacle_seconds + seconds_since(t0));
 }
 
 // AllocateOutputs: the averaging windows and the instantaneous profiles.
 void Simulation::setup_profiles() {
   const auto& pc = cfg_.profiles;
-  const real t0 = real(cfg_.ts.start_time), t1 = real(cfg_.ts.end_time);
+  const real t0 = real(e_.ts.start_time), t1 = real(e_.ts.end_time);
   const real avg_end = std::min(pc.average_end, t1), run_end = std::min(pc.running_end, t1);
   const real inst_end = std::min(pc.instant_end, t1);
   const real avg_start = std::max(pc.average_start, t0), run_start = std::max(pc.running_start, t0);
@@ -869,20 +698,9 @@ void Simulation::setup_profiles() {
         sf_.spec[std::size_t(c)].flux_partial = prof_flux_part_.get() + kind * np;
       }
   }
-  const real filter_ratio = cfg_.filtertype == 1 ? real(2) : real(1);
-  // Ck = 0.1 is a single-precision literal in StressProfiles
-  pb.tke_width = real(0.1f) * (filter_ratio * std::pow(gp_.dx * gp_.dy * gp_.dz, real(1) / real(3)));
-  // the flux of every bottom wall point, summed in ELMM's order (not n * flux in floating point)
-  const auto ground_sum = [&](real flux) {
-    real sum = 0;
-    if (gp_.wm_bottom)
-      for (long q = 0; q < long(gp_.nx) * gp_.ny; ++q) sum = sum + flux;
-    return sum;
-  };
-  pb.ground_tflux = ground_sum(pp_.wm_tflux_bottom);
-  pb.ground_mflux = 0;
-  if (cfg_.enable_moisture && cfg_.moisture.btype[Bottom] == int(BcType::ConstFlux))
-    pb.ground_mflux = ground_sum(cfg_.moisture.side[Bottom]);
+  pb.tke_width = e_.tke_width;
+  pb.ground_tflux = e_.ground_sum.tflux;
+  pb.ground_mflux = e_.ground_sum.mflux;
   pb.n_windows = int(prof_windows_.size());
   if (pb.n_windows) {
     prof_win_.allocate(n * prof_windows_.size());
@@ -895,7 +713,7 @@ void Simulation::setup_profiles() {
     pb.win_start = prof_win_start_.get();
     pb.win_end = prof_win_end_.get();
   }
-  pb.inst_capacity = opt_.batch + 2;
+  pb.inst_capacity = e_.profile_capacity;
   prof_ring_.allocate(n * std::size_t(pb.inst_capacity));
   pb.inst_ring = prof_ring_.get();
 
@@ -920,7 +738,7 @@ void Simulation::drain_profiles(bool final) {
   for (long k = prof_inst_written_ + 1; k <= s.prof_inst_number; ++k) {
     const long slot = k % pb_.inst_capacity;
     cuda_check(cudaMemcpy(buf.data(), pb_.inst_ring + slot * long(n), n * sizeof(real), cudaMemcpyDeviceToHost));
-    save_profiles(cfg_, grid_, buf, prof_inst_dir_, k + 1);
+    save_profiles(e_, buf, prof_inst_dir_, k + 1);
   }
   prof_inst_written_ = s.prof_inst_number;
   for (std::size_t w = 0; w < prof_windows_.size(); ++w) {
@@ -928,7 +746,7 @@ void Simulation::drain_profiles(bool final) {
     // no later step can add to a window that ended before the current time
     if (win.saved || !(final || real(s.time) > win.end)) continue;
     cuda_check(cudaMemcpy(buf.data(), pb_.win + w * n, n * sizeof(real), cudaMemcpyDeviceToHost));
-    save_profiles(cfg_, grid_, buf, win.dir, 0);
+    save_profiles(e_, buf, win.dir, 0);
     win.saved = true;
   }
 }
@@ -946,16 +764,16 @@ void Simulation::initialize() {
   // ---- device step state ----
   StepState& s = st0_;
   s = StepState{};
-  s.time = cfg_.ts.start_time;
-  s.end_time = cfg_.ts.end_time;
-  s.dt = cfg_.ts.dt_min;
-  s.dt_max = cfg_.ts.dt_max;
-  s.dt_min = cfg_.ts.dt_min;
-  s.CFL = cfg_.ts.CFL;
-  s.max_steps = cfg_.ts.max_steps;
+  s.time = e_.ts.start_time;
+  s.end_time = e_.ts.end_time;
+  s.dt = e_.ts.dt_min;
+  s.dt_max = e_.ts.dt_max;
+  s.dt_min = e_.ts.dt_min;
+  s.CFL = e_.ts.CFL;
+  s.max_steps = e_.ts.max_steps;
   s.active = 1;
   // main.f90 enters the time loop only if end_time > start_time and max steps >= 1
-  s.stop = (cfg_.ts.max_steps < 1 || cfg_.ts.end_time <= cfg_.ts.start_time) ? 1 : 0;
+  s.stop = (e_.ts.max_steps < 1 || e_.ts.end_time <= e_.ts.start_time) ? 1 : 0;
   s.averaging = cfg_.averaging() ? 1 : 0;
   s.avg_t1 = cfg_.timeavg1;
   s.avg_t2 = cfg_.timeavg2;
@@ -1015,7 +833,7 @@ void Simulation::initialize() {
 
 void Simulation::initial_conditions() {
   const bool inlet = cfg_.btype[West] == BcType::TurbulentInlet;
-  InitialFields iv = make_initial_fields(cfg_, grid_, opt_.rng_threads, opt_.stg_dt_aliased, inlet ? &stg_ : nullptr);
+  InitialFields iv = make_initial_fields(e_, opt_.rng_threads, opt_.stg_dt_aliased, inlet ? &stg_ : nullptr);
   const auto n = std::size_t(gp_.L.size);
   if (inlet) setup_inlet(iv.stg_dt);
   if (sc_inlet_profile_[0].get()) sc_inlet_profile_[0].upload(iv.T_inlet.data(), iv.T_inlet.size());
@@ -1365,8 +1183,8 @@ void Simulation::run() {
   stream_.sync();
   const auto t0 = Clock::now();
   // main.f90: every check_period steps, stop when the time steps took longer than clock_time_limit
-  const bool clock_limit = std::isfinite(cfg_.ts.clock_time_limit);
-  const long period = cfg_.ts.check_period;
+  const bool clock_limit = std::isfinite(e_.ts.clock_time_limit);
+  const long period = e_.ts.check_period;
   bool clock_stop = false;
   while (!st_host_[0].stop) {
     // Steps launched after the run has stopped are skipped on the device, but
@@ -1384,7 +1202,7 @@ void Simulation::run() {
     drain(true);
     // the events hold the timestamps of the last step of the batch
     if (prof_) prof_->collect(s.step > StepProfiler::kBatch && !s.stop);
-    if (clock_limit && !s.stop && s.step % period == 0 && seconds_since(t0) > cfg_.ts.clock_time_limit) {
+    if (clock_limit && !s.stop && s.step % period == 0 && seconds_since(t0) > e_.ts.clock_time_limit) {
       clock_stop = true;
       break;
     }

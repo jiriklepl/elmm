@@ -20,6 +20,7 @@
 #include "core/layout.hpp"
 #include "core/precision.hpp"
 #include "geometry/obstacles.hpp"
+#include "solver/effective_config.hpp"
 #include "solver/forcing.hpp"
 #include "test_util.hpp"
 
@@ -46,8 +47,6 @@ TEST_CASE("channel example configuration", "[config]") {
   CHECK(c.filtertype == 1);
   CHECK(c.wallmodeltype == 1);
   CHECK(c.ts.variable);
-  CHECK(c.ts.dt_min == Approx(0.0015625));
-  CHECK(c.ts.dt_max == Approx(0.046875));
   CHECK(c.ts.end_time == 50);
   CHECK(c.averaging());
   REQUIRE(c.frames.size() == 2);
@@ -59,6 +58,65 @@ TEST_CASE("channel example configuration", "[config]") {
   CHECK(c.stg.enabled);
   CHECK(c.stg.u_star == Approx(0.377));
   CHECK(c.stg.stress[4] == Approx(-1));
+}
+
+TEST_CASE("the effective configuration applies the overrides and derives the time-step bounds", "[config]") {
+  const Config c = Config::load(std::string(ELMM_CASES_DIR) + "/channel");
+  CHECK(c.ts.dt_min == 0);  // not given in time_stepping.conf
+  RunOptions o;
+  o.max_steps = 7;
+  o.end_time = 3;
+  o.batch = 0;
+  const EffectiveConfig e = EffectiveConfig::derive(c, o);
+  CHECK(e.ts.max_steps == 7);
+  CHECK(e.ts.end_time == 3);
+  CHECK(e.batch == 1);
+  CHECK(e.c.ts.end_time == 50);  // the parsed configuration stays as it was
+  // dt_min = CFL / (U_max / dx + ...), dt_max = CFL / (U_min / dx + ...)
+  CHECK(e.ts.dt_min == Approx(0.0015625));
+  CHECK(e.ts.dt_max == Approx(0.046875));
+  // a grid changed after loading changes the bounds with it
+  Config coarse = c;
+  coarse.nx /= 2;
+  coarse.ny /= 2;
+  coarse.nz /= 2;
+  CHECK(EffectiveConfig::derive(coarse, o).ts.dt_min == Approx(2 * 0.0015625));
+  // the rings of a batch: a time-series sample and an instantaneous profile per step, plus two
+  o.batch = 10;
+  const EffectiveConfig b = EffectiveConfig::derive(c, o);
+  CHECK(b.series_capacity == 12);
+  CHECK(b.profile_capacity == 12);
+  // a frame per time unit: at most batch * dt_max / interval + 2, plus one when starting at the
+  // first frame time, instead of one per step: floor(10 * 0.046875 + 3) = 3
+  REQUIRE(b.frame_capacity.size() == 2);
+  CHECK(b.frame_capacity[0] == 3);
+}
+
+TEST_CASE("the effective configuration settles the wall model and its derived values once", "[config]") {
+  SECTION("plane-based walls") {
+    const EffectiveConfig e = EffectiveConfig::derive(Config::load(std::string(ELMM_CASES_DIR) + "/cbl"), {});
+    CHECK_FALSE(e.general_walls);
+    CHECK(e.grid.p.wm_bottom);
+    CHECK(e.scalar_kind == std::vector<int>{0, 1});
+    REQUIRE(e.c.temperature.btype[Bottom] == int(BcType::ConstFlux));
+    CHECK(e.ground_mean.tflux == e.c.temperature.side[Bottom]);
+    // summed point by point, as ELMM does, which rounds differently from n * flux
+    CHECK(e.ground_sum.tflux == Approx(e.ground_mean.tflux * real(e.grid.p.nx * e.grid.p.ny)).epsilon(1e-3));
+    CHECK(e.physics.scalar_wall == 1);
+    // Ck = 0.1 times the filter width; wall_model(type=default) switches the filter on (README quirk 1)
+    REQUIRE(e.c.filtertype == 1);
+    const real width = 2 * std::cbrt(e.grid.p.dx * e.grid.p.dy * e.grid.p.dz);
+    CHECK(e.tke_width == Approx(0.1 * width));
+  }
+  SECTION("general walls") {
+    if (!elmm::test::kWithCgal) SKIP(elmm::test::kNoCgal);
+    const EffectiveConfig e = EffectiveConfig::derive(Config::load(std::string(ELMM_CASES_DIR) + "/horseshoe"), {});
+    CHECK(e.general_walls);
+    CHECK_FALSE((e.grid.p.wm_bottom || e.grid.p.wm_top || e.grid.p.wm_south || e.grid.p.wm_north));
+    CHECK_FALSE(e.obstacles.wall.empty());
+    CHECK(e.ground_mean.tflux == 0);  // no scalars
+    CHECK(e.ground_sum.tflux == 0);
+  }
 }
 
 TEST_CASE("staggered grid sizes and coordinates", "[config]") {
@@ -258,7 +316,8 @@ TEST_CASE("invalid configurations are rejected with a message", "[config]") {
     fs::remove_all(dir);
     fs::copy(std::string(ELMM_CASES_DIR) + "/../tests/cases/channel_wale", dir, fs::copy_options::recursive);
     c.edit(dir);
-    CHECK_THROWS_WITH(Config::load(dir.string()), Catch::Matchers::ContainsSubstring(c.message));
+    CHECK_THROWS_WITH(EffectiveConfig::derive(Config::load(dir.string()), RunOptions{}),
+                      Catch::Matchers::ContainsSubstring(c.message));
     fs::remove_all(dir);
   }
 }

@@ -9,6 +9,7 @@
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "solver/effective_config.hpp"
 
 namespace elmm {
 
@@ -20,6 +21,6 @@ std::string fortran_g0(real x);
 // Horizontal sums [quantity][level] (levels 0..nz+1, see ProfileQuantity) are
 // reduced to means and written into `dir` (which must exist). `nth` > 0 adds
 // the "-<nth>" suffix of instantaneous profiles.
-void save_profiles(const Config& c, const HostGrid& g, std::vector<real> sums, const std::string& dir, long nth);
+void save_profiles(const EffectiveConfig& e, std::vector<real> sums, const std::string& dir, long nth);
 
 }  // namespace elmm

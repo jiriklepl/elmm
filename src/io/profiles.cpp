@@ -13,6 +13,7 @@
 #include "core/precision.hpp"
 #include "io/out_file.hpp"
 #include "physics/kernels.hpp"
+#include "solver/effective_config.hpp"
 
 namespace elmm {
 
@@ -119,7 +120,9 @@ real sign1(real x) { return std::copysign(real(1), x); }
 
 }  // namespace
 
-void save_profiles(const Config& c, const HostGrid& g, std::vector<real> sums, const std::string& dir, long nth) {
+void save_profiles(const EffectiveConfig& e, std::vector<real> sums, const std::string& dir, long nth) {
+  const Config& c = e.c;
+  const HostGrid& g = e.grid;
   const GridParams& p = g.p;
   const int nz = p.nz, nl = nz + 2;
   auto P = [&](int q) { return sums.data() + std::size_t(q) * std::size_t(nl); };  // P(q)[k], k = 0..nz+1

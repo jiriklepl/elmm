@@ -15,6 +15,7 @@
 #include "io/vtk.hpp"
 #include "physics/kappa.hpp"
 #include "physics/state.hpp"
+#include "solver/effective_config.hpp"
 
 namespace elmm {
 
@@ -26,12 +27,17 @@ std::vector<float> slice(const Coord1D& c, int from, int to) {
 }
 }  // namespace
 
-OutputWriter::OutputWriter(const Config& c, const HostGrid& g, std::string dir, bool create_dir)
-    : c_(c), g_(g), dir_(std::move(dir)) {
+OutputWriter::OutputWriter(const EffectiveConfig& e, std::string dir, bool create_dir)
+    : c_(e.c), g_(e.grid), dir_(std::move(dir)), ground_(e.ground_mean) {
   if (!dir_.empty() && dir_.back() != '/') dir_ += '/';
   if (create_dir) std::filesystem::create_directories(dir_);
+  if (!e.c.obstacles.empty()) {
+    ptype_.L = &g_.p.L;
+    ptype_.v.assign(e.obstacles.Prtype.begin(), e.obstacles.Prtype.end());
+  }
+  const HostGrid& g = g_;
   // GridCoords (boundaries.f90): cell containing the position, nint() rounds half away from zero
-  for (const auto& f : c.frames) {
+  for (const auto& f : c_.frames) {
     const GridParams& p = g.p;
     int idx = 0;
     if (f.direction == 1) idx = std::clamp(int(std::lround((f.position - g.xU(0)) / p.dx + real(0.5))), 1, p.nx);
@@ -359,8 +365,8 @@ void OutputWriter::append_time_series(const std::vector<TimeSeriesSample>& sampl
     }
     append(dir_ + name, v);
   };
-  if (tflux_series()) surface("tflux.unf", ground_tflux_);
-  if (mflux_series()) surface("mflux.unf", ground_mflux_);
+  if (tflux_series()) surface("tflux.unf", ground_.tflux);
+  if (mflux_series()) surface("mflux.unf", ground_.mflux);
 }
 
 }  // namespace elmm

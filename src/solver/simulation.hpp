@@ -12,21 +12,9 @@
 #include "physics/kernels.hpp"
 #include "physics/poisson.hpp"
 #include "physics/state.hpp"
+#include "solver/effective_config.hpp"
 
 namespace elmm {
-
-struct RunOptions {
-  std::string output_dir = "output/";
-  int batch = 64;             // time steps per host synchronisation
-  int rng_threads = 1;        // emulate ELMM's random streams of OMP_NUM_THREADS threads
-  bool stg_dt_aliased = true; // time step used for the initial STG planes (see initial_conditions.cpp)
-  long max_steps = -1;        // override time_stepping%max_number_of_time_steps
-  double end_time = -1;       // override time_stepping%end_time
-  bool use_graphs = true;     // capture whole time steps as CUDA graphs
-  bool quiet = false;         // suppress per-step console lines
-  bool write_outputs = true;
-  bool profile = false;       // time each kernel of every step on the device (slower; see StepProfiler)
-};
 
 struct RunStats {
   long steps = 0;
@@ -40,7 +28,8 @@ class StepProfiler;
 
 class Simulation {
  public:
-  Simulation(Config c, RunOptions o);
+  Simulation(const Config& c, const RunOptions& o);
+  Simulation(EffectiveConfig e, RunOptions o);
   ~Simulation();
   // owns device memory, CUDA graphs and a stream
   Simulation(const Simulation&) = delete;
@@ -74,7 +63,6 @@ class Simulation {
   // Scalar field of kind `kind` (see scalar_kind_) in ping-pong buffer `buffer`, or nullptr.
   [[nodiscard]] real* scalar(int buffer, int kind) const;
   [[nodiscard]] ScalarFields scalars(int in_buffer) const;
-  void setup_scalars();
   void allocate();
   void initial_conditions();
   void enqueue_step(int parity, cudaStream_t s);
@@ -84,10 +72,11 @@ class Simulation {
   void upload_state();
   [[nodiscard]] HostField download(const DeviceBuffer<real>& b) const;
 
-  Config cfg_;
+  EffectiveConfig e_;
+  const Config& cfg_ = e_.c;         // as parsed
+  const HostGrid& grid_ = e_.grid;  // with the wall-model flags settled
   RunOptions opt_;
-  HostGrid grid_;
-  GridParams gp_;
+  GridParams gp_;  // grid_.p with the device pointers of the inlet
   PhysicsParams pp_;
   Stream stream_;
   std::unique_ptr<PoissonSolver> poisson_;

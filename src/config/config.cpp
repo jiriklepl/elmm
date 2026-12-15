@@ -327,8 +327,7 @@ void read_time_stepping(Config& c, const std::string& file) {
     });
   }
   if (t.check_period < 1) throw std::runtime_error("time_stepping: check_period must be positive");
-  // derived quantities: initial.f90 get_time_stepping/init
-  const real dx = c.lx / real(c.nx), dy = c.ly / real(c.ny), dz = c.lz / real(c.nz);
+  // initial.f90 get_time_stepping/init
   if (t.dt_constant > 0) constant = true;
   if (constant) t.variable = false;
   if (t.variable) {
@@ -341,21 +340,12 @@ void read_time_stepping(Config& c, const std::string& file) {
     if (t.dt_max <= 0 && std::max({t.U_min[0], t.U_min[1], t.U_min[2]}) <= 0)
       throw std::runtime_error("time_stepping: dt_max or U_min must be set");
     if (t.CFL <= 0) throw std::runtime_error("time_stepping: CFL must be positive");
-    if (t.dt_min <= 0) t.dt_min = t.CFL / (t.U_max[0] / dx + t.U_max[1] / dy + t.U_max[2] / dz);
-    if (t.dt_max <= 0) t.dt_max = t.CFL / (t.U_min[0] / dx + t.U_min[1] / dy + t.U_min[2] / dz);
-    for (const real b : {t.dt_min, t.dt_max})
-      if (!std::isnormal(b) || b < 0)
-        throw std::runtime_error(std::format(
-            "time_stepping: dt_min and dt_max (given, or derived from CFL, U_max, U_min and the grid) must be positive "
-            "and finite in the working precision; they are {} and {}",
-            t.dt_min, t.dt_max));
-    // every step's dt is at most dt_max, so from the third step on the run would count as diverged
-    if (t.dt_min > t.dt_max)
-      throw std::runtime_error(std::format("time_stepping: dt_min ({}) exceeds dt_max ({})", t.dt_min, t.dt_max));
+    // dt_min and dt_max, unless given, follow from the grid: EffectiveConfig::derive
   } else {
     for (auto& u : t.U_scaling) u = std::abs(u);
     if (t.dt_constant <= 0 && std::max({t.U_scaling[0], t.U_scaling[1], t.U_scaling[2]}) > 0) {
       if (t.CFL <= 0) throw std::runtime_error("time_stepping: CFL must be positive with U_scaling");
+      const real dx = c.lx / real(c.nx), dy = c.ly / real(c.ny), dz = c.lz / real(c.nz);
       t.dt_constant = t.CFL / (t.U_scaling[0] / dx + t.U_scaling[1] / dy + t.U_scaling[2] / dz);
     } else if (t.dt_constant <= 0) {
       throw std::runtime_error("time_stepping: dt or U_scaling must be positive");
@@ -983,8 +973,6 @@ void Config::print_summary() const {
   for (int s = 0; s < 6; ++s) std::printf(" %s %s", sides[s], bcn[int(btype[s])]);
   std::printf("\n subgrid model %d, filter %d, wall model %d, advection %d, discretization order %d\n", int(sgs),
               filtertype, wallmodeltype, advection_method, discretization_order);
-  std::printf(" time: %g .. %g, CFL %g, dt_min %g, dt_max %g\n", ts.start_time, ts.end_time, double(ts.CFL),
-              double(ts.dt_min), double(ts.dt_max));
 }
 
 }  // namespace elmm

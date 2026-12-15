@@ -106,7 +106,8 @@ struct TimeSteppingConfig {
   real CFL_max = 0;
   bool enable_CFL_check = false;
   std::array<real, 3> U_max{0, 0, 0}, U_min{0, 0, 0}, U_scaling{0, 0, 0};
-  real dt_constant = 0, dt_min = 0, dt_max = 0;
+  real dt_constant = 0;
+  real dt_min = 0, dt_max = 0;  // as given; EffectiveConfig::derive fills in those not given
   double start_time = 0, end_time = 0;
   // wall-clock seconds allowed for the time steps (no limit if infinite), checked every
   // check_period steps; the run then stops and writes its outputs (main.f90)
@@ -217,7 +218,7 @@ struct Config {
 
   // Reads the case directory. Throws on parse errors or unsupported features.
   static Config load(const std::string& dir);
-  void print_summary() const;
+  void print_summary() const;  // without the time stepping (EffectiveConfig::print_summary adds it)
 };
 
 }  // namespace elmm
