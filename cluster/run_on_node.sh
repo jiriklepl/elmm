@@ -119,6 +119,9 @@ fi
 if [[ -z "$output" ]]; then
     output="$repo/results/$node-$(date -u +%Y%m%dT%H%M%SZ)-$precision${grid:+-$grid}${steps:+-s$steps}$( ((fast)) && echo -fast || true)"
 fi
+for f in case fortran gpu report.json summary.txt; do  # job.sh refuses them as well, but only once queued
+    [[ ! -e "$output/$f" ]] || fail "$output/$f exists from an earlier run; give a new --output-dir"
+done
 mkdir -p "$output" "$cache"
 output="$(cd "$output" && pwd)"
 cache="$(cd "$cache" && pwd)"

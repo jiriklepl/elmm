@@ -55,13 +55,19 @@ gets one thread per core, so that the baseline has the whole machine.
 Results go to `results/NODE-TIMESTAMP-…/` unless `-o DIR` is given:
 
 - `summary.txt` — step counts, loop times and speedup, and per-field relative L2 and
-  max errors. The verdict is PASS when both runs took the same number of steps and
-  every field's rel. L2 error is ≤ 1 %. It ends with the GPU kernel profile (device
-  time per kernel group and step) from a separate short `elmm-gpu --profile` run.
-- `report.json` — the same in machine-readable form, plus the node, GPU architecture
-  and source revisions.
+  max errors. The verdict is PASS when every run is complete (no divergence, no clock
+  time limit, no `STOP` or runtime error), all took the same number of steps, the same
+  final VTK files exist on both sides with the same grid and arrays, every array's rel.
+  L2 error is ≤ 1 % with its non-finite values in the same places, and the time stamps
+  agree to 1e-3; `tools/compare_runs.py` lists every criterion. Frames and profiles are
+  not compared. It ends with the GPU kernel profile (device time per kernel group and
+  step) from a separate short `elmm-gpu --profile` run.
+- `report.json` — the same in machine-readable form, with the reasons of a FAIL under
+  `failures`, plus the node, GPU architecture and source revisions. The speedup is
+  `null` unless every run is complete and all took the same number of steps.
 - `case/` (the configuration both runs used), `fortran/runN/`, `gpu/runN/` (outputs and
-  logs) and `slurm-JOBID.out`.
+  logs) and `slurm-JOBID.out`. An output directory that already holds these from an
+  earlier run is refused, so that no file of another case or run is mixed in.
 
 The Fortran run is ELMM as its authors build and run it, as far as the scripts can
 tell:

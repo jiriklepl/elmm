@@ -38,6 +38,10 @@ for tool in "${FC:-gfortran}" "${CXX:-c++}" nvcc nvidia-smi cmake git flock pyth
     command -v "$tool" > /dev/null || { echo "missing tool: $tool (use the Apptainer image or load modules)" >&2; exit 2; }
 done
 python3 -c 'import numpy' 2> /dev/null || { echo "python3 needs NumPy for the comparison" >&2; exit 2; }
+# every run starts from a clean case and clean run directories (other files in --out are kept)
+for f in case fortran gpu report.json summary.txt; do
+    [[ ! -e "$out/$f" ]] || { echo "$out/$f exists from an earlier run; give a new --out directory" >&2; exit 2; }
+done
 mkdir -p "$out" "$cache/build"
 log() { printf '[%(%H:%M:%S)T] %s\n' -1 "$*"; }
 

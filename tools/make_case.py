@@ -3,8 +3,10 @@
 
 Usage: make_case.py SRC DST [--grid NXxNYxNZ] [--steps N] [--end-time T]
 
---grid   replaces the cell counts in grid.conf (domain size is kept)
---steps  sets time_stepping%max_number_of_time_steps
+DST must not exist or be empty, so that no file of another case is mixed in.
+--grid      replaces the cell counts in grid.conf (domain size is kept)
+--steps     sets time_stepping%max_number_of_time_steps
+--end-time  sets time_stepping%end_time
 """
 
 import argparse
@@ -37,26 +39,53 @@ def set_grid(path: Path, grid):
     path.write_text("\n".join(lines))
 
 
+def set_field(text, obj, key, value):
+    """Sets field `key` of the tree object `obj` (an ELMM .conf text) to `value`.
+
+    Replaces the value of every assignment of the field outside comments (ELMM takes the
+    last one), and keeps everything else on its line; adds the field after "obj(" if no
+    assignment is active."""
+    assign = re.compile(rf"(?<![\w%])({re.escape(key)}\s*=\s*)([^,()\s!#]+)")
+    lines = text.split("\n")
+    found = False
+    for i, line in enumerate(lines):
+        cut = min((p for p in (line.find("!"), line.find("#")) if p >= 0), default=len(line))
+        code, n = assign.subn(lambda m: m.group(1) + str(value), line[:cut])
+        if n:
+            lines[i] = code + line[cut:]
+            found = True
+    if found:
+        return "\n".join(lines)
+    opening = re.compile(rf"(?<![\w%]){re.escape(obj)}\s*\(")
+    for i, line in enumerate(lines):
+        cut = min((p for p in (line.find("!"), line.find("#")) if p >= 0), default=len(line))
+        m = opening.search(line[:cut])
+        if m:
+            lines[i] = line[: m.end()] + f"{key} = {value}, " + line[m.end() :]
+            return "\n".join(lines)
+    raise SystemExit(f"no {obj}( ... ) object to set {key} in")
+
+
 def set_time_stepping(path: Path, steps, end_time):
     text = path.read_text()
     for key, val in (("max_number_of_time_steps", steps), ("end_time", end_time)):
-        if val is None:
-            continue
-        text = re.sub(rf"^\s*!?\s*{key}\s*=.*\n", "", text, flags=re.MULTILINE)
-        text = re.sub(r"time_stepping\s*\(", f"time_stepping(\n  {key} = {val},", text, count=1)
+        if val is not None:
+            text = set_field(text, "time_stepping", key, val)
     path.write_text(text)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("src")
     ap.add_argument("dst")
     ap.add_argument("--grid", help="NXxNYxNZ (or NX,NY,NZ)")
     ap.add_argument("--steps", type=int)
     ap.add_argument("--end-time", type=float)
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
 
     src, dst = Path(a.src), Path(a.dst)
+    if dst.exists() and (not dst.is_dir() or any(dst.iterdir())):
+        raise SystemExit(f"make_case.py: {dst} exists and is not an empty directory; give a new one")
     dst.mkdir(parents=True, exist_ok=True)
     for f in src.glob("*.conf"):
         shutil.copy(f, dst / f.name)

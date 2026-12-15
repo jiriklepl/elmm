@@ -277,7 +277,15 @@ different batch length or without CUDA graphs.
 ## Validation
 
 All comparisons are against the Fortran ELMM built from the same sources; see
-`tools/run_reference.sh`, `tools/compare_vtk.py` and `tools/compare_stats.py`.
+`tools/run_reference.sh`, `tools/compare_runs.py`, `tools/compare_vtk.py` and
+`tools/compare_stats.py`. `compare_runs.py` (used by the cluster jobs) passes a pair
+of runs only when both logs show a complete run (no divergence, `STOP` or runtime
+error), the step counts agree, the same final VTK files exist on both sides with the
+same grid and arrays, every array is within the tolerance with its non-finite values
+in the same places, and `times.unf` agrees; the other time series must have the same
+records and NaN, and their values are informational. Frames and profiles are not
+part of its verdict. `make_case.py` copies a case into a new directory and changes
+only the values it is asked to.
 
 1. **Initial conditions, single precision.** The STG/RNG port reproduces ELMM's
    random initial field exactly: the normal deviates are bit-identical, and a test
@@ -363,6 +371,7 @@ All comparisons are against the Fortran ELMM built from the same sources; see
    - ghost scatter vs gather;
    - the Poisson residual against the discrete Laplacian;
    - divergence after projection;
+   - that host copies and memsets are ordered with the solver stream's kernels;
    - the obstacle set-up of `horseshoe` against ELMM's counts;
    - end-to-end regressions of `channel` (10 steps), `cbl`, `DIPLOS` and `horseshoe`
      (20 steps) against ELMM values;
@@ -373,10 +382,18 @@ All comparisons are against the Fortran ELMM built from the same sources; see
    - bit-identical results with and without CUDA graphs and with different batch
      lengths; the stop at the end time; a run of zero steps; the kernel profile of the
      case with the most kernel groups;
-   - configurations that must be rejected, each with its message;
+   - the order of the stop conditions (a divergence on the step of the step cap, with
+     and without CUDA graphs) and the clock time limit;
+   - configurations that must be rejected, each with its message (unknown fields,
+     numbers out of the working precision's range, grids beyond the launch limits,
+     duplicate frame labels, empty forcing tables, inconsistent time-step bounds);
+   - the per-axis resolution of the pressure-gradient tables;
    - the output files of a short `cbl` run (final fields, averages, frames, time
-     series, profiles), parsed for their layout, and that a write error on closing a
-     file stops the run.
+     series, profiles), parsed for their layout; that a second run into the same
+     directory keeps none of the first run's time-series samples; and that a write
+     error on closing a file stops the run;
+   - (`tools`, Python) the verdicts of `compare_runs.py` and the overrides of
+     `make_case.py` on small synthetic files.
 
 ## Performance
 

@@ -14,3 +14,10 @@ endif()
 
 include(Catch)
 catch_discover_tests(elmm_tests)
+
+# the comparison and case tools (Python, CPU only; skipped without NumPy inside the test)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME tools
+           COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${PROJECT_SOURCE_DIR}/tools/tests)
+endif()
