@@ -81,6 +81,9 @@ clone:
 git config core.hooksPath .githooks
 ```
 
+For changes that must leave the outputs alone, `tools/golden.py` compares every output file
+of 22 case variants, byte for byte, and the CUDA graphs' node counts between two builds.
+
 `ELMM_BUILD_DIR` selects the build directory (default `build`, whose
 `compile_commands.json` clang-tidy reads), `ELMM_SKIP_HOOKS=clang-tidy,ctest` skips
 checks, and `ELMM_HOOKS_STRICT=1` makes a missing tool an error instead of a skipped check.

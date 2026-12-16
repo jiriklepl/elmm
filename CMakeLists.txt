@@ -87,6 +87,11 @@ if(ELMM_FAST_MATH)
 endif()
 
 add_subdirectory(src)
+
+# tools/golden.py preloads it into elmm-gpu to count the nodes of the CUDA graphs
+add_library(elmm_graph_nodes SHARED tools/graph_nodes.cpp)
+target_link_libraries(elmm_graph_nodes PRIVATE CUDA::cudart ${CMAKE_DL_LIBS})
+set_target_properties(elmm_graph_nodes PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 if(ELMM_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

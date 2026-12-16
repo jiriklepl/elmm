@@ -15,6 +15,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
 
+import golden  # noqa: E402
 import make_case  # noqa: E402
 
 try:
@@ -219,6 +220,24 @@ class MakeCaseTest(unittest.TestCase):
             fresh.mkdir()
             make_case.main([str(cases / "channel"), str(fresh), "--steps", "3"])
             self.assertEqual(sorted(os.listdir(fresh)), sorted(p.name for p in (cases / "channel").glob("*.conf")))
+
+
+class GoldenTest(unittest.TestCase):
+    def test_differences(self):
+        a = {"x": {"exit": 0, "nodes": [46, 46], "files": {"out.vtk": "1", "U.vtk": "2"}}}
+        self.assertEqual(golden.differences(a, a), [])
+        b = {"x": {"exit": 2, "nodes": [47, 47], "files": {"out.vtk": "9", "V.vtk": "3"}}, "y": a["x"]}
+        self.assertEqual(
+            golden.differences(a, b),
+            [
+                "x: exit status 0 vs 2",
+                "x: graph nodes [46, 46] vs [47, 47]",
+                "x: U.vtk only in A",
+                "x: V.vtk only in B",
+                "x: out.vtk differs",
+                "y: only in B",
+            ],
+        )
 
 
 if __name__ == "__main__":
