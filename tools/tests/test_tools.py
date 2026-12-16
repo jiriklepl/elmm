@@ -16,6 +16,7 @@ TOOLS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOLS))
 
 import golden  # noqa: E402
+import lint_docs  # noqa: E402
 import make_case  # noqa: E402
 
 try:
@@ -237,6 +238,25 @@ class GoldenTest(unittest.TestCase):
                 "x: out.vtk differs",
                 "y: only in B",
             ],
+        )
+
+
+class LintDocsTest(unittest.TestCase):
+    def test_quirk_citations_and_glossary_terms(self):
+        quirks = {1, 3}
+        code = "// README quirk 3\n// ELMM quirk 1 (README)\n// README quirk 9\n// the STG plane\n"
+        self.assertEqual(
+            lint_docs.problems(Path("a.cpp"), code, quirks),
+            [
+                "a.cpp:2: cite as 'README quirk 1'",
+                "a.cpp:3: README has no quirk 9",
+                "a.cpp:4: say 'turbulence generator' (GLOSSARY.md)",
+            ],
+        )
+        # Markdown: glossary terms only; identifiers are not words
+        self.assertEqual(
+            lint_docs.problems(Path("a.md"), "quirk 9 of StgConfig, a substep", quirks),
+            ["a.md:1: say 'stage' (GLOSSARY.md)"],
         )
 
 

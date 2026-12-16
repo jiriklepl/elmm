@@ -2,6 +2,7 @@
 # Checks of the staged changes before a commit:
 #   - clang-format: changed lines of C++/CUDA files must follow .clang-format;
 #   - clang-tidy: the staged C++ and CUDA files must pass .clang-tidy, whole;
+#   - tools/lint_docs.py: quirk citations and glossary terms of staged sources and Markdown;
 #   - ShellCheck: staged shell scripts;
 #   - ruff: staged Python files, `ruff check` and `ruff format --check` (ruff.toml).
 #
@@ -82,6 +83,17 @@ if ((${#cxx[@]})) && ! skip clang-tidy; then
             echo "pre-commit: clang-tidy reported problems in the staged files" >&2
             failed+=(clang-tidy)
         fi
+    fi
+fi
+
+# ---- documentation rules (tools/lint_docs.py) -----------------------------------------------
+mapfile -d '' docs < <(staged '*.cpp' '*.hpp' '*.h' '*.cu' '*.cuh' '*.md')
+if ((${#docs[@]})) && ! skip docs; then
+    # a change of README.md can break quirk citations anywhere: then check every file
+    if printf '%s\n' "${docs[@]}" | grep -qx 'README.md'; then docs=(); fi
+    if ! python3 tools/lint_docs.py "${docs[@]}"; then
+        echo "pre-commit: documentation rules (tools/lint_docs.py) broken above" >&2
+        failed+=(docs)
     fi
 fi
 

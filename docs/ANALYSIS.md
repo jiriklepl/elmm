@@ -109,7 +109,7 @@ Notes on details that matter for reproducing results:
   (top-layer mean set to zero) is therefore a pure output convention.
 
 **Initial conditions** (`InitBoundaryConditions` + `InitialConditions`):
-1. The STG (`turbinlet.f90`, Xie & Castro) is initialised:
+1. The turbulence generator (`turbinlet.f90`, Xie & Castro) is initialised:
    - two sets of N(0,1) fields on a (y,z) plane with halos, drawn from per-OpenMP-thread
      xoroshiro128+/ziggurat streams (libgomp static schedule);
    - exponential filter kernels from `L_y` and `L_z`;

@@ -73,7 +73,8 @@ Options:
   `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
 
 `.githooks/pre-commit` checks the staged changes with clang-format (the changed lines),
-clang-tidy (the staged files, whole), ShellCheck and ruff (`ruff check`, `ruff format --check`).
+clang-tidy (the staged files, whole), `tools/lint_docs.py` (quirk citations, glossary
+terms), ShellCheck and ruff (`ruff check`, `ruff format --check`).
 `.githooks/pre-push` builds and runs `ctest` (where there is a GPU). Enable them once per
 clone:
 

@@ -29,8 +29,9 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
     : c_(c), g_(g), streams_(rng::make_thread_streams(std::max(1, rng_threads))), T_lag_(c.stg.T_lag) {
   const GridParams& p = g.p;
   const StgConfig& s = c.stg;
-  if (s.direction != 1) throw std::runtime_error("STG: only x-directed generators are supported");
-  if (s.profile < 1 || s.profile > 3) throw std::runtime_error("STG: mean profiles from files are not supported");
+  if (s.direction != 1) throw std::runtime_error("turbulence generator: only x-directed generators are supported");
+  if (s.profile < 1 || s.profile > 3)
+    throw std::runtime_error("turbulence generator: mean profiles from files are not supported");
   const real karman = real(0.41);
 
   ny_ = p.ny;  // direction 1
@@ -143,13 +144,14 @@ SyntheticTurbulenceGenerator::SyntheticTurbulenceGenerator(const Config& c, cons
     for (const auto& t : tt_)
       if (!std::isfinite(t[std::size_t(k)]))
         throw std::runtime_error(
-            "STG: the Reynolds stresses are not finite; check u_star (needed with the constant "
+            "turbulence generator: the Reynolds stresses are not finite; check u_star (needed with the constant "
             "profile), z0, z_ref and that the stress tensor is positive definite");
   for (const Array2* a : {&Uavg_, &Vavg_, &Wavg_})
     for (int k = 1; k <= nz_; ++k)
       for (int j = 1; j <= ny_; ++j)
         if (!std::isfinite((*a)(j, k)))
-          throw std::runtime_error("STG: the mean inlet profile is not finite; check U_ref, z0 and z_ref");
+          throw std::runtime_error(
+              "turbulence generator: the mean inlet profile is not finite; check U_ref, z0 and z_ref");
 
   // ---- filter sizes ----
   const auto nint = [](real x) { return static_cast<int>(std::lround(x)); };
