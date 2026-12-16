@@ -4,6 +4,7 @@
 // Monin-Obukhov similarity law for a prescribed surface temperature flux.
 
 #include <cfloat>
+#include <cmath>
 
 #include "core/precision.hpp"
 

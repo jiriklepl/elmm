@@ -6,10 +6,12 @@
 
 #include <cuda_runtime.h>
 
+#include <cstddef>
 #include <vector>
 
 #include "core/grid.hpp"
 #include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/state.hpp"
 
 namespace elmm {

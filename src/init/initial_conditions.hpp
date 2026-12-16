@@ -3,8 +3,7 @@
 #include <memory>
 #include <vector>
 
-#include "config/config.hpp"
-#include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "init/stg.hpp"
 #include "solver/effective_config.hpp"
 

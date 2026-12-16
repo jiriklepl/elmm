@@ -4,9 +4,12 @@
 // Each returns the total viscosity (subgrid + molecular) at cell (i,j,k).
 
 #include <cfloat>
+#include <cmath>
 #include <numbers>
 
 #include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
 #include "physics/stencil.cuh"
 

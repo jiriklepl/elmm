@@ -4,6 +4,7 @@
 // RECTILINEAR_GRID, BINARY, big-endian float32, fixed 70-character header lines
 // formatted like gfortran's list-directed output.
 
+#include <cstddef>
 #include <string>
 #include <vector>
 

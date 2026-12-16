@@ -7,10 +7,12 @@
 // solver then continues from state() on the device (physics/inlet_kernels.cu) and
 // only draws the normals here (next_random).
 
+#include <cstddef>
 #include <vector>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "init/rng.hpp"
 
 namespace elmm {

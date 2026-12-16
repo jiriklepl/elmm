@@ -3,6 +3,7 @@
 // Small device helpers shared by the stencil kernels.
 
 #include "core/layout.hpp"
+#include "core/precision.hpp"
 
 namespace elmm {
 

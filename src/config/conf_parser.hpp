@@ -8,8 +8,8 @@
 //     with `!` and `#` comments (see ELMM strings.f90, module ParseTrees).
 //  3. Fortran namelists (output.conf: `&output store%avg_U = 3 /`).
 
+#include <cstddef>
 #include <map>
-#include <optional>
 #include <set>
 #include <string>
 #include <utility>

@@ -2,7 +2,6 @@
 
 // Helpers shared by the test files.
 
-#include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <random>
 #include <string>

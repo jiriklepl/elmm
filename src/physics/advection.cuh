@@ -4,6 +4,7 @@
 // advection tendency (already negated) of one velocity component at (i,j,k).
 
 #include "core/grid.hpp"
+#include "core/precision.hpp"
 #include "physics/stencil.cuh"
 
 namespace elmm {

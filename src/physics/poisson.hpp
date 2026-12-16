@@ -6,6 +6,7 @@
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "core/precision.hpp"
 
 namespace elmm {
 

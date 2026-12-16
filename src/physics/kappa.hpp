@@ -3,9 +3,12 @@
 // Kappa scheme with flux limiter for the scalar advection (scalar_advection.f90
 // KappaScalar, AddScalarAdvVector; Hundsdorfer et al. 1995, JCP). Host and device.
 
-#include <math.h>  // fmax, fmin, copysign: exact in any precision
+// <math.h>, not <cmath>: it declares the float overloads of fmax, fmin and copysign in the
+// global namespace, which the host calls here (exact in any precision)
+#include <math.h>  // NOLINT(modernize-deprecated-headers)
 
 #include "core/layout.hpp"
+#include "core/precision.hpp"
 
 namespace elmm {
 

@@ -66,13 +66,14 @@ Options:
   ```bash
   python3 tools/clang_tidy_db.py build
   run-clang-tidy -p build/clang-tidy 'elmm/(src|tests)/'
+  find src tests -name '*.hpp' -o -name '*.cuh' | xargs -P "$(nproc)" -n 1 clang-tidy -p build/clang-tidy --quiet
   ```
 - `ruff.toml` for the Python tools; ShellCheck for the scripts.
 - `.git-blame-ignore-revs` lists the commit that reformatted everything; use it with
   `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
 
-`.githooks/pre-commit` checks the staged changes with clang-format and clang-tidy (on the
-changed lines only), ShellCheck and ruff (`ruff check`, `ruff format --check`).
+`.githooks/pre-commit` checks the staged changes with clang-format (the changed lines),
+clang-tidy (the staged files, whole), ShellCheck and ruff (`ruff check`, `ruff format --check`).
 `.githooks/pre-push` builds and runs `ctest` (where there is a GPU). Enable them once per
 clone:
 

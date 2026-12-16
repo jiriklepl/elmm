@@ -2,11 +2,14 @@
 
 // ELMM-compatible output files (outputs.f90, vtkframes.f90, frames_common.f90).
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
 #include "config/config.hpp"
 #include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/kernels.hpp"
 #include "physics/state.hpp"
 #include "solver/effective_config.hpp"

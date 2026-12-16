@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks of the staged changes before a commit:
 #   - clang-format: changed lines of C++/CUDA files must follow .clang-format;
-#   - clang-tidy: changed lines of C++ and CUDA files must pass .clang-tidy;
+#   - clang-tidy: the staged C++ and CUDA files must pass .clang-tidy, whole;
 #   - ShellCheck: staged shell scripts;
 #   - ruff: staged Python files, `ruff check` and `ruff format --check` (ruff.toml).
 #
@@ -11,7 +11,6 @@
 #   ELMM_BUILD_DIR      configured build directory (default: build); clang-tidy reads the database
 #                       that tools/clang_tidy_db.py derives from its compile_commands.json
 #   ELMM_HOOKS_STRICT=1 fail when a tool is missing (default: skip that check with a note)
-#   CLANG_TIDY_DIFF     path of clang-tidy-diff(.py), if it has another name
 #
 # clang-format, shellcheck and ruff see the staged contents; clang-tidy needs real files and
 # analyses the working tree, so stage whole files before relying on it.
@@ -59,15 +58,11 @@ if ((${#cxx[@]})) && ! skip clang-format; then
     fi
 fi
 
-# ---- clang-tidy: only the changed lines ----------------------------------------------------
+# ---- clang-tidy: the staged files, whole ---------------------------------------------------
+# Whole files, not only the changed lines: a change can leave a line elsewhere in the file
+# stale, such as an include that only the moved code needed.
 if ((${#cxx[@]})) && ! skip clang-tidy; then
-    tidy_diff="${CLANG_TIDY_DIFF:-}"
-    if [[ -z "$tidy_diff" ]]; then
-        for t in clang-tidy-diff clang-tidy-diff.py $(compgen -c clang-tidy-diff- | sort -rV); do
-            if command -v "$t" > /dev/null; then tidy_diff="$t"; break; fi
-        done
-    fi
-    if [[ -z "$tidy_diff" ]] || ! command -v clang-tidy > /dev/null; then
+    if ! command -v clang-tidy > /dev/null; then
         missing clang-tidy
     elif [[ ! -f "$build/compile_commands.json" ]]; then
         echo "pre-commit: no $build/compile_commands.json (configure with CMake first); clang-tidy is skipped" >&2
@@ -78,9 +73,13 @@ if ((${#cxx[@]})) && ! skip clang-tidy; then
         if [[ ! -f "$db" || "$build/compile_commands.json" -nt "$db" ]]; then
             python3 tools/clang_tidy_db.py "$build" > /dev/null
         fi
-        if ! git diff --cached -U0 --no-color -- "${cxx[@]}" |
-            "$tidy_diff" -p1 -path "$build/clang-tidy" -quiet -j "$(nproc)" -iregex '.*\.(cpp|hpp|h|cu|cuh)'; then
-            echo "pre-commit: clang-tidy reported problems in the changed lines" >&2
+        echo "Running clang-tidy on ${#cxx[@]} files..." >&2
+        status=0
+        out="$(printf '%s\0' "${cxx[@]}" |
+            xargs -0 -P "$(nproc)" -n 1 clang-tidy -p "$build/clang-tidy" --quiet 2>&1)" || status=$?
+        printf '%s\n' "$out" | grep -v -e '^[0-9]* warnings\? generated\.$' -e '^$' || true
+        if ((status != 0)); then
+            echo "pre-commit: clang-tidy reported problems in the staged files" >&2
             failed+=(clang-tidy)
         fi
     fi

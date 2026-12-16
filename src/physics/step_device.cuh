@@ -3,7 +3,11 @@
 // Device helpers for the time-step-length reduction (dynamics.f90 TimeStepLength),
 // shared by the fused stage-prologue kernel.
 
+#include <cmath>
+
 #include "core/grid.hpp"
+#include "core/layout.hpp"
+#include "core/precision.hpp"
 #include "physics/reduce.cuh"
 #include "physics/state.hpp"
 #include "physics/step_clock.hpp"
